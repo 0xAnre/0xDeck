@@ -61,6 +61,59 @@ describe('rollingVwapInstances', () => {
     assert.equal(list[0].id, 'b')
   })
 
+  it('keeps each instance band type and percentages independent', () => {
+    const stdev = createRollingVwapInstance({ id: 'std', randomId: () => 'std' })
+    stdev.settings.multipliers = { multiplier1: 2, multiplier2: 0, multiplier3: 0 }
+    const percentage = createRollingVwapInstance({
+      id: 'pct',
+      existingIds: new Set(['std']),
+      randomId: () => 'pct',
+    })
+    percentage.settings.bandType = 'percentage'
+    percentage.settings.bandPercentages = { band1: 1.25, band2: 0, band3: 4 }
+    stdev.settings.bandFillColors = {
+      band1: '#111111',
+      band2: '#222222',
+      band3: '#333333',
+    }
+    stdev.settings.bandFillOpacities = { band1: 10, band2: 20, band3: 30 }
+    percentage.settings.bandFillColors = {
+      band1: '#ff0000',
+      band2: '#00ff00',
+      band3: '#0000ff',
+    }
+    percentage.settings.bandFillOpacities = { band1: 0, band2: 40, band3: 60 }
+    let list = addRollingVwapInstance(addRollingVwapInstance([], stdev), percentage)
+
+    list = updateRollingVwapInstance(list, 'pct', {
+      settings: {
+        ...findRollingVwapInstance(list, 'pct')!.settings,
+        bandPercentages: { band1: 3, band2: 0, band3: 0 },
+      },
+    })
+    const std = findRollingVwapInstance(list, 'std')!
+    const pct = findRollingVwapInstance(list, 'pct')!
+    assert.equal(std.settings.bandType, 'stdev')
+    assert.deepEqual(std.settings.bandPercentages, { band1: 0, band2: 0, band3: 0 })
+    assert.deepEqual(std.settings.multipliers, { multiplier1: 2, multiplier2: 0, multiplier3: 0 })
+    assert.equal(pct.settings.bandType, 'percentage')
+    assert.deepEqual(pct.settings.bandPercentages, { band1: 3, band2: 0, band3: 0 })
+    assert.notEqual(pct.settings.bandPercentages, std.settings.bandPercentages)
+    // Per-band Backgrounds stay with their own instance.
+    assert.deepEqual(std.settings.bandFillColors, {
+      band1: '#111111',
+      band2: '#222222',
+      band3: '#333333',
+    })
+    assert.deepEqual(std.settings.bandFillOpacities, { band1: 10, band2: 20, band3: 30 })
+    assert.deepEqual(pct.settings.bandFillColors, {
+      band1: '#ff0000',
+      band2: '#00ff00',
+      band3: '#0000ff',
+    })
+    assert.deepEqual(pct.settings.bandFillOpacities, { band1: 0, band2: 40, band3: 60 })
+  })
+
   it('does not share mutable settings references between instances or clones', () => {
     const a = createRollingVwapInstance({ id: 'a', randomId: () => 'a' })
     const b = createRollingVwapInstance({ id: 'b', existingIds: new Set(['a']), randomId: () => 'b' })

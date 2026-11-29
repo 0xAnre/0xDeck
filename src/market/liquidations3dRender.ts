@@ -139,7 +139,7 @@ export function liq3dCountsLine(counts: Liq3dVisibleCounts): string {
   const parts = [
     // The visible count is whatever the camera frames right now (zoom changes it),
     // never a fixed 8: 8 is only the home-layout slot count.
-    `visible ${counts.visibleCandles} candles`,
+    `visible ${counts.visibleCandles} ${counts.visibleCandles === 1 ? 'candle' : 'candles'}`,
     `drawn ${counts.drawnBalls}`,
     `retained ${counts.retainedBalls}`,
     `held ${counts.heldBalls}`,
@@ -152,7 +152,7 @@ export function liq3dCountsLine(counts: Liq3dVisibleCounts): string {
 
 /** Tooltip copy for the counts line: what each scope means. */
 export const LIQ3D_COUNTS_HINT =
-  'visible = candles currently drawn in the zoomed frame (8 is only the home-layout slot count; the wheel or − / + changes it, up to 40) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
+  'visible = candles currently drawn in the zoomed frame, including the one-slot frame margin (8 is only the home-layout slot count; the wheel or − / + changes the count, up to the 40-view budget) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
 
 /** Discoverable zoom/history help, shown next to the zoom controls. */
 export const LIQ3D_ZOOM_HINT =

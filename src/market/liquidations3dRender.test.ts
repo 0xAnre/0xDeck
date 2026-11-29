@@ -84,6 +84,13 @@ describe('liq3dCountsLine', () => {
     assert.doesNotMatch(liq3dCountsLine({ ...counts, historyCoverage: null }), /history/)
   })
 
+  it('uses a singular candle for a one-candle frame (Single stage)', () => {
+    assert.match(
+      liq3dCountsLine({ ...counts, visibleCandles: 1 }),
+      /^visible 1 candle · /,
+    )
+  })
+
   it('stays readable for a fresh panel', () => {
     assert.equal(
       liq3dCountsLine({
