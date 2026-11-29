@@ -22,7 +22,11 @@ import {
   type Liq3dTuning,
 } from '@/market/liquidations3dTypes'
 import { clampLiq3dTuningValue } from '@/market/liquidations3dStorage'
-import { liq3dViewRange } from '@/market/liquidations3dViewport'
+import {
+  liq3dBudgetViews,
+  liq3dSlotPaddingSlots,
+  liq3dViewRange,
+} from '@/market/liquidations3dViewport'
 import { BallPool, SPAWN_INTERVAL_S, type PoolBounds } from './ballPool'
 import { CandleView, type CandleStyle } from './candleView'
 import { createSoftBallMaterial, setSoftBallLook } from './softBallMaterial'
@@ -322,7 +326,7 @@ export class Liquidations3DScene {
   /** Eased rightmost-slot candle index everything is laid out from. */
   private shownHead = Number.NaN
   private snapTimer: number | null = null
-  /** Visible-range candles the 40-view budget dropped (0 when everything fits). */
+  /** Visible candles the 192-candle visible-window safety ceiling dropped (0 when everything fits). */
   private clippedViewCandles = 0
   /** The first candles shown pour their balls in; later ones (scrolled in) appear settled. */
   private initialPour = true
@@ -1158,23 +1162,33 @@ export class Liquidations3DScene {
 
     const wanted = new Set<number>()
     if (this.stage === 'chart') {
+      // The frame (plus a geometry-derived edge pad) can hold far more slot positions
+      // than candles: a zoomed-out or orbited view is mostly future/empty slots. The
+      // budget must therefore be spent on **loaded candles the frame intersects**, not
+      // on positions — otherwise real on-screen candles were silently hidden.
+      const paddingSlots = liq3dSlotPaddingSlots({
+        bodyWidth: this.bodyWidth,
+        bodyDepth: this.bodyDepth,
+        slotSpacing: this.slotSpacing,
+        shearX: SHEAR_X,
+      })
       const range = liq3dViewRange({
         frameMin: this.frame.min,
         frameMax: this.frame.max,
         shownHead: this.shownHead,
-        maxViews: MAX_VIEWS,
+        paddingSlots,
         slots: CHART_CANDLES,
       })
+      const loaded: number[] = []
       for (let k = range.firstK; k <= range.lastK; k += 1) {
         const open = k * this.intervalMs
-        if (this.klineAt(open)) wanted.add(open)
+        if (this.klineAt(open)) loaded.push(k)
       }
-      // Only count clipped positions that really hold a loaded candle, so the notice
-      // says "candles", not "slots".
-      this.clippedViewCandles = 0
-      for (let k = range.wantedFirstK; k < range.firstK; k += 1) {
-        if (this.klineAt(k * this.intervalMs)) this.clippedViewCandles += 1
-      }
+      // The budget is the loaded candles this frame intersects, bounded only by the
+      // visible-window safety ceiling — never by an arbitrary 40-candle data window.
+      const budget = liq3dBudgetViews(loaded, MAX_VIEWS)
+      for (const k of budget.kept) wanted.add(k * this.intervalMs)
+      this.clippedViewCandles = budget.clipped
     } else {
       this.clippedViewCandles = 0
       const forming = this.formingOpen()
@@ -1697,6 +1711,8 @@ export class Liquidations3DScene {
       scale <= 0
         ? targetScale
         : scale + (targetScale - scale) * (1 - Math.exp(-BALL_SCALE_EASE * dt))
+    // Physics detail LOD for a crowded zoomed-out frame: fewer substeps, same balls.
+    pool.substepCap = this.views.length > 64 ? 1 : null
     // Pool coordinates are local to the candle (x about its centre); y is shared world y.
     pool.step(dt, bounds, next, BALL_MIN_R, maxR, toY)
     return next

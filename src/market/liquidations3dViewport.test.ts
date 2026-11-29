@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  liq3dBudgetViews,
+  liq3dSlotPaddingSlots,
   liq3dViewRange,
   liq3dVisibleSlots,
   type Liq3dViewRangeInput,
@@ -10,68 +12,118 @@ const HOME: Liq3dViewRangeInput = {
   frameMin: 0,
   frameMax: 8,
   shownHead: 100,
-  maxViews: 40,
   slots: 8,
+  paddingSlots: 1,
 }
 
-function range(overrides: Partial<Liq3dViewRangeInput> = {}) {
-  return liq3dViewRange({ ...HOME, ...overrides })
-}
+const range = (overrides: Partial<Liq3dViewRangeInput> = {}) =>
+  liq3dViewRange({ ...HOME, ...overrides })
 
-describe('liq3dViewRange (what a zoom actually shows)', () => {
-  it('home layout frames the 8 slots plus a one-slot margin on each side', () => {
+describe('liq3dViewRange (frame slot window, no position cap)', () => {
+  it('covers the 8 home slots plus the one-slot sample and the geometry pad', () => {
     const home = range()
-    // head − 8 … head + 2 = 11 slot positions; the old "8 visible" label was wrong.
-    assert.equal(home.wantedFirstK, 92)
-    assert.equal(home.lastK, 102)
-    assert.equal(home.slotsWanted, 11)
-    assert.equal(home.clippedSlots, 0)
-    assert.equal(liq3dVisibleSlots(home).length, 11)
+    // head − 9 … head + 3 (ceil(head + 9) + 1 pad, floor(head − 8) − 1 pad).
+    assert.equal(home.firstK, 91)
+    assert.equal(home.lastK, 103)
+    assert.equal(home.slotsWanted, 13)
+    assert.equal(liq3dVisibleSlots(home).length, 13)
   })
 
-  it('zooming out asks for more candles (monotonic) up to the render budget', () => {
-    const home = range()
-    const wide = range({ frameMin: -12, frameMax: 20 })
-    assert.ok(wide.slotsWanted > home.slotsWanted)
-    assert.equal(wide.clippedSlots, 0)
-
-    const clamped = range({ frameMin: -40, frameMax: 40 })
-    assert.equal(clamped.slotsWanted, 83)
-    // 83 in-frame positions, 40 kept: the older 43 are clipped and reported.
-    assert.equal(clamped.clippedSlots, 43)
-    assert.equal(liq3dVisibleSlots(clamped).length, 40)
-    assert.equal(clamped.lastK - clamped.firstK + 1, 40)
+  it('never truncates positions: a wide zoomed-out frame keeps every slot', () => {
+    const wide = range({ frameMin: -40, frameMax: 40 })
+    // 83 positions before the pad; the old position cap clipped 43 of them here.
+    assert.equal(wide.slotsWanted, 85)
+    assert.equal(liq3dVisibleSlots(wide).length, 85)
   })
 
-  it('zooming in asks for fewer candles', () => {
+  it('zooming in narrows the window; the shown head shifts it without resizing', () => {
     const near = range({ frameMin: 3, frameMax: 5 })
-    assert.equal(near.slotsWanted, 5)
-    assert.equal(near.clippedSlots, 0)
+    assert.equal(near.slotsWanted, 7)
     assert.ok(near.slotsWanted < range().slotsWanted)
+    const live = range({ shownHead: 100 })
+    const scrolled = range({ shownHead: 60 })
+    assert.equal(scrolled.slotsWanted, live.slotsWanted)
+    assert.equal(live.lastK - scrolled.lastK, 40)
   })
 
-  it('keeps only the newest slot positions when the budget clips', () => {
-    const clamped = range({ frameMin: -40, frameMax: 40 })
-    // Clipping drops the older side; the right (live) edge is always kept.
-    // frameMax 40 → the right edge is head + ceil(41 − 7) = head + 34.
-    assert.equal(clamped.lastK, HOME.shownHead + 34)
-    assert.ok(clamped.firstK > clamped.wantedFirstK)
-  })
-
-  it('never returns a negative or zero-width slot range', () => {
-    assert.equal(range({ maxViews: 0 }).clippedSlots >= 0, true)
-    assert.equal(liq3dVisibleSlots(range({ maxViews: 1 })).length, 1)
+  it('guards inverted / non-finite frames', () => {
     const inverted = range({ frameMin: 9, frameMax: 2 })
     assert.equal(inverted.slotsWanted, 0)
     assert.deepEqual(liq3dVisibleSlots(inverted), [])
     const broken = range({ frameMin: Number.NaN })
     assert.equal(broken.slotsWanted, 0)
   })
+})
 
-  it('is driven by the shown head, so history scrolling keeps the same width', () => {
-    const atLive = range({ shownHead: 100 })
-    const scrolled = range({ shownHead: 60 })
-    assert.equal(scrolled.slotsWanted, atLive.slotsWanted)
-    assert.equal(atLive.lastK - scrolled.lastK, 40)
+describe('liq3dSlotPaddingSlots (partial / depth edge candles stay on screen)', () => {
+  it('covers the body half-width plus the oblique depth shear at the default look', () => {
+    const padding = liq3dSlotPaddingSlots({
+      bodyWidth: 40,
+      bodyDepth: 36,
+      slotSpacing: 87,
+      shearX: 0.43,
+    })
+    assert.equal(padding, 1)
+  })
+
+  it('grows in slot units when candles get narrow or tightly spaced (Tune width ×)', () => {
+    const padding = liq3dSlotPaddingSlots({
+      bodyWidth: 12,
+      bodyDepth: 10.8,
+      slotSpacing: 20,
+      shearX: 0.43,
+    })
+    assert.equal(padding, 1)
+    const tighter = liq3dSlotPaddingSlots({
+      bodyWidth: 40,
+      bodyDepth: 36,
+      slotSpacing: 20,
+      shearX: 0.43,
+    })
+    assert.equal(tighter, 2)
+  })
+
+  it('never returns zero padding (a fully degenerate pool still samples one slot)', () => {
+    assert.equal(liq3dSlotPaddingSlots({ bodyWidth: 0, bodyDepth: 0, slotSpacing: 0, shearX: 0 }), 1)
+    assert.equal(liq3dSlotPaddingSlots({ bodyWidth: 0, bodyDepth: 0, slotSpacing: 10, shearX: 0 }), 1)
+  })
+})
+
+describe('liq3dBudgetViews (budget on loaded candles, never on empty future slots)', () => {
+  it('draws all 10 real candles of a 57-position future-heavy frame (the reported 57/10)', () => {
+    // 57 slot positions in frame with only 10 loaded candles: under the old
+    // position-anchored budget the empty future side consumed views and candles
+    // that were on screen went missing.
+    const frame: Liq3dViewRangeInput = { frameMin: -47.95, frameMax: 35.95, shownHead: 30, slots: 8, paddingSlots: 1 }
+    const slots = liq3dVisibleSlots(liq3dViewRange(frame))
+    assert.equal(slots.length, 89)
+    const loaded = slots.slice(-10) // newest 10 loaded candles, the rest future/empty
+    const budget = liq3dBudgetViews(loaded, 192)
+    assert.equal(budget.kept.length, 10)
+    assert.equal(budget.clipped, 0)
+  })
+
+  it('keeps all 57 loaded candles of a frame (no 40-candle data cap)', () => {
+    const slots = Array.from({ length: 57 }, (_, index) => index)
+    const budget = liq3dBudgetViews(slots, 192)
+    assert.equal(budget.kept.length, 57)
+    assert.equal(budget.clipped, 0)
+    assert.equal(budget.kept[0], 0)
+    assert.equal(budget.kept[56], 56)
+  })
+
+  it('only the safety ceiling clips, and it clips the oldest', () => {
+    const slots = Array.from({ length: 200 }, (_, index) => index)
+    const budget = liq3dBudgetViews(slots, 192)
+    assert.equal(budget.kept.length, 192)
+    assert.equal(budget.kept[0], 8)
+    assert.equal(budget.kept[191], 199)
+    assert.equal(budget.clipped, 8)
+  })
+
+  it('leaves small frames untouched and clamps a degenerate cap', () => {
+    assert.deepEqual(liq3dBudgetViews([4, 5, 6], 40), { kept: [4, 5, 6], clipped: 0 })
+    assert.deepEqual(liq3dBudgetViews([], 40), { kept: [], clipped: 0 })
+    assert.deepEqual(liq3dBudgetViews([7, 8], 0), { kept: [8], clipped: 1 })
   })
 })

@@ -89,6 +89,12 @@ export class BallPool {
   instant = false
   /** Seconds between poured balls (a fast replay shortens it so pouring keeps up). */
   spawnInterval = SPAWN_INTERVAL_S
+  /**
+   * Optional per-frame physics detail cap. The scene lowers it when a zoomed-out
+   * frame shows many candles: collisions are the O(n²) cost, and this is a
+   * simulation-detail LOD — it never hides a candle or an event.
+   */
+  substepCap: number | null = null
   private readonly maxBalls: number
 
   constructor(maxBalls: number) {
@@ -197,7 +203,8 @@ export class BallPool {
       ball.target.y = priceToY(ball.price)
     }
 
-    const substeps = this.balls.length > CROWDED_BALLS ? CROWDED_SUBSTEPS : SUBSTEPS
+    const base = this.balls.length > CROWDED_BALLS ? CROWDED_SUBSTEPS : SUBSTEPS
+    const substeps = Math.max(1, Math.min(base, this.substepCap ?? base))
     const h = dt / substeps
     const pinDrag = Math.exp(-PIN_DRAG * h)
     for (let s = 0; s < substeps; s += 1) {

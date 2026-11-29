@@ -31,6 +31,8 @@ describe('scene caps', () => {
       LIQ3D_MAX_RENDERED_BALLS,
       LIQ3D_MAX_RENDERED_CANDLES * LIQ3D_BALLS_PER_CANDLE,
     )
+    // A visible-window ceiling, not a 40-candle data window.
+    assert.equal(LIQ3D_MAX_RENDERED_CANDLES, 192)
   })
 
   it('starts every counter at zero', () => {
@@ -115,9 +117,9 @@ describe('liq3dViewBudgetNotice', () => {
     const notice = liq3dViewBudgetNotice(
       budget({ renderedCandles: 40, viewCappedCandles: 53 }),
     )
-    assert.match(notice ?? '', /contains 93 loaded candles/)
+    assert.match(notice ?? '', /visible window holds 93 loaded candles/)
     assert.match(notice ?? '', /newest 40 are drawn/)
-    assert.match(notice ?? '', /40-candle render budget/)
+    assert.match(notice ?? '', /192-candle ceiling/)
     assert.match(notice ?? '', /retained, not discarded/)
   })
 })

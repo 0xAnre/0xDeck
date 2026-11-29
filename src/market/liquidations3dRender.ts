@@ -12,8 +12,16 @@ import { LIQ3D_MAX_RETAINED_BALLS, type Liq3dLegend } from './liquidations3d.ts'
 
 /** Candles on screen (the forming one included), matching the supplied visual. */
 export const LIQ3D_VISIBLE_CANDLES = 8
-/** Most candles the scene keeps views/pools for when zoomed far out. */
-export const LIQ3D_MAX_RENDERED_CANDLES = 40
+/**
+ * Safety ceiling for the number of candle views/pools the scene will keep at once.
+ *
+ * It is **not** a data window and not 40: the budget is the candles the current
+ * frame actually intersects (bounded by zoom and candle width), which is why a
+ * zoomed-out or orbited frame can legitimately show more than 40 loaded candles.
+ * This ceiling only exists so a pathological zoom/width combination cannot create
+ * unbounded objects; reaching it is disclosed by the view-budget notice.
+ */
+export const LIQ3D_MAX_RENDERED_CANDLES = 192
 /**
  * Balls drawn per candle; one event is one ball, so this is an event cap too.
  * Ball collisions are O(n²) per pool, so the drawn cap is also the frame-cost
@@ -58,8 +66,8 @@ export type Liq3dSceneBudget = {
   /** Rendered frames since the scene started; it stops while the scene is paused. */
   frames: number
   /**
-   * Loaded candles inside the current zoomed frame that the 40-view render budget
-   * dropped (0 when every in-frame candle has a view).
+   * Loaded candles inside the current zoomed frame that the 192-candle visible-window
+   * safety ceiling dropped (0 whenever every intersecting candle has a view).
    */
   viewCappedCandles: number
 }
@@ -152,17 +160,17 @@ export function liq3dCountsLine(counts: Liq3dVisibleCounts): string {
 
 /** Tooltip copy for the counts line: what each scope means. */
 export const LIQ3D_COUNTS_HINT =
-  'visible = candles currently drawn in the zoomed frame, including the one-slot frame margin (8 is only the home-layout slot count; the wheel or − / + changes the count, up to the 40-view budget) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
+  'visible = candles currently drawn in the zoomed frame, including the one-slot frame margin (8 is only the home-layout slot count; the wheel or − / + changes the count, up to the visible-window safety ceiling) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
 
 /** Discoverable zoom/history help, shown next to the zoom controls. */
 export const LIQ3D_ZOOM_HINT =
   'Plain wheel or − / + zooms: out shows more loaded candles (up to 40), in shows fewer. Horizontal or Shift+wheel scrolls history; double-click resets the view and returns to live.'
 
-/** Notice when the 40-view render budget clips candles the zoomed-out frame contains. */
+/** Notice when the visible-window safety ceiling clips candles the zoomed-out frame contains. */
 export function liq3dViewBudgetNotice(budget: Liq3dSceneBudget): string | null {
   if (budget.viewCappedCandles <= 0) return null
   const total = budget.renderedCandles + budget.viewCappedCandles
-  return `View budget: this zoomed-out frame contains ${total} loaded candles; the newest ${budget.renderedCandles} are drawn (${LIQ3D_MAX_RENDERED_CANDLES}-candle render budget). Zoom in to inspect the older ones — they stay retained, not discarded.`
+  return `View safety ceiling: the visible window holds ${total} loaded candles; the newest ${budget.renderedCandles} are drawn (${LIQ3D_MAX_RENDERED_CANDLES}-candle ceiling). Zoom in to inspect the older ones — they stay retained, not discarded.`
 }
 
 /** Honest source scope: what this feed is, and what it is not. */
