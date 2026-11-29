@@ -329,6 +329,8 @@ export class Liquidations3DScene {
   private snapTimer: number | null = null
   /** Loaded candles the current padded frame intersects (selection size). */
   private frameLoadedCandles = 0
+  /** Real visible price range (USD) the last vertical fit covered. */
+  private fitRangeUsd = 0
   /** The first candles shown pour their balls in; later ones (scrolled in) appear settled. */
   private initialPour = true
   /** On-screen candles only, oldest first, with their ball pools. */
@@ -823,6 +825,7 @@ export class Liquidations3DScene {
     budget.viewFirstOpen = this.views.length > 0 ? this.views[0].openTime : 0
     budget.viewLastOpen = this.views.length > 0 ? this.views[this.views.length - 1].openTime : 0
     budget.screenPxPerUsd = this.pxPerUsd * this.camera.zoom
+    budget.priceRangeUsd = this.fitRangeUsd
     budget.renderedBalls = this.drawnBalls
     budget.retainedBalls = this.retainedCount
     let cappedBalls = 0
@@ -1367,7 +1370,11 @@ export class Liquidations3DScene {
         low = Math.min(low, extent.min)
       }
     }
-    if (!Number.isFinite(high) || !Number.isFinite(low)) return { center: 0, scale: 1 }
+    if (!Number.isFinite(high) || !Number.isFinite(low)) {
+      this.fitRangeUsd = 0
+      return { center: 0, scale: 1 }
+    }
+    this.fitRangeUsd = Math.max(0, high - low)
     const forming = this.views[this.views.length - 1]
     // Independent axes: the price fit keeps a readable screen height whatever the
     // horizontal (time) zoom is, so zooming out never squashes the candles.

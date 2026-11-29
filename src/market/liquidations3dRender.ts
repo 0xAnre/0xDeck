@@ -65,6 +65,8 @@ export type Liq3dSceneBudget = {
   viewLastOpen: number
   /** On-screen pixels per USD (world scale × camera zoom): the price-axis height. */
   screenPxPerUsd: number
+  /** Real visible price range (USD) the vertical fit currently covers. */
+  priceRangeUsd: number
 }
 
 export function emptyLiq3dBudget(): Liq3dSceneBudget {
@@ -90,6 +92,7 @@ export function emptyLiq3dBudget(): Liq3dSceneBudget {
     viewFirstOpen: 0,
     viewLastOpen: 0,
     screenPxPerUsd: 0,
+    priceRangeUsd: 0,
   }
 }
 
