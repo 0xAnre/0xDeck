@@ -36,6 +36,7 @@ import {
   Liq3dGenerationGuard,
   fetchLiq3dHistory,
   fillLiq3dGap,
+  liq3dHistoryNotice,
   liq3dShouldWalk,
 } from '@/market/liquidations3dHistory'
 import {
@@ -157,8 +158,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
   const [fatalError, setFatalError] = useState<string | null>(null)
   const [picking, setPicking] = useState(false)
   const [replaySpeed, setReplaySpeed] = useState(1)
-  const replaySpeedRef = useRef(replaySpeed)
-  replaySpeedRef.current = replaySpeed
+  const replaySpeedRef = useRef(1)
   const bufferRef = useRef<Liq3dBuffer>({
     timeframe: settings.timeframe,
     reloadToken: 0,
@@ -175,20 +175,38 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
   const loadOlderRef = useRef<(oldestOpen: number) => void>(() => {})
 
   const timeframe = settings.timeframe
+
   /**
-   * The loaded buffer belongs to exactly one (timeframe, reload) generation. It is
-   * replaced during render, so the freshly mounted scene can never be seeded with
-   * the previous timeframe's candles or events.
+   * Start a new data generation for `nextTimeframe`/`nextToken`.
+   *
+   * The loaded buffer belongs to exactly one (timeframe, reload) generation: it is
+   * replaced here, in the handler that changes the generation, so the freshly
+   * mounted scene can never be seeded with the previous timeframe's candles and the
+   * data effect never has to set state synchronously.
    */
-  if (bufferRef.current.timeframe !== timeframe || bufferRef.current.reloadToken !== reloadToken) {
-    bufferRef.current = {
-      timeframe,
-      reloadToken,
-      candles: [],
-      balls: [],
-      ids: new Set(),
-    }
-  }
+  const startDataGeneration = useCallback(
+    (nextTimeframe: Liq3dTimeframe, nextToken: number) => {
+      bufferRef.current = {
+        timeframe: nextTimeframe,
+        reloadToken: nextToken,
+        candles: [],
+        balls: [],
+        ids: new Set(),
+      }
+      coverageRef.current = null
+      newestBallMsRef.current = null
+      loadingOlderRef.current = false
+      providerExhaustedRef.current = false
+      loadOlderRef.current = () => {}
+      setLoad({ status: 'loading' })
+      setHistoryNotice(null)
+      setGapNotice(null)
+      setCandleNotice(null)
+      setRetentionNotice(null)
+      setStats({ budget: emptyLiq3dBudget(), legend: liq3dLegend([]) })
+    },
+    [],
+  )
 
   const updateSettings = useCallback(
     (patch: Partial<Liq3dSettings>) => {
@@ -286,16 +304,6 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
     if (webgl === 'none') return
     const guard = new Liq3dGenerationGuard()
     const { generation, signal } = guard.begin()
-    coverageRef.current = null
-    newestBallMsRef.current = null
-    loadingOlderRef.current = false
-    providerExhaustedRef.current = false
-    setLoad({ status: 'loading' })
-    setHistoryNotice(null)
-    setGapNotice(null)
-    setCandleNotice(null)
-    setRetentionNotice(null)
-    setStats({ budget: emptyLiq3dBudget(), legend: liq3dLegend([]) })
     const candleMs = liq3dTimeframeMs(timeframe)
 
     const walkEvents = async (oldestCandleMs: number) => {
@@ -472,6 +480,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
   }, [picking])
 
   useEffect(() => {
+    replaySpeedRef.current = replaySpeed
     sceneRef.current?.setReplaySpeed(1 / replaySpeed)
   }, [replaySpeed])
 
@@ -531,7 +540,9 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
           value={settings.timeframe}
           onValueChange={(value) => {
             if (!value) return
-            updateSettings({ timeframe: value as Liq3dTimeframe })
+            const next = value as Liq3dTimeframe
+            updateSettings({ timeframe: next })
+            startDataGeneration(next, reloadToken)
           }}
         >
           {LIQ3D_TIMEFRAMES.map((option) => (
@@ -748,7 +759,11 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => setReloadToken((token) => token + 1)}
+                onClick={() => {
+                  const next = reloadToken + 1
+                  setReloadToken(next)
+                  startDataGeneration(timeframe, next)
+                }}
               >
                 Retry
               </Button>

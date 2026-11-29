@@ -55,6 +55,8 @@ export type Liq3dSceneBudget = {
   /** Draw calls / triangles of the last rendered frame. */
   drawCalls: number
   triangles: number
+  /** Rendered frames since the scene started; it stops while the scene is paused. */
+  frames: number
 }
 
 export function emptyLiq3dBudget(): Liq3dSceneBudget {
@@ -75,6 +77,7 @@ export function emptyLiq3dBudget(): Liq3dSceneBudget {
     textures: 0,
     drawCalls: 0,
     triangles: 0,
+    frames: 0,
   }
 }
 

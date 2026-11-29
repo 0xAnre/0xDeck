@@ -38,10 +38,23 @@ export default function Liquidations3DView(props: Liquidations3DViewProps) {
   const timeRef = useRef<HTMLSpanElement>(null)
   const pressRef = useRef<{ x: number; y: number } | null>(null)
   const sceneRef = useRef<Liquidations3DScene | null>(null)
-  // The mount effect must not re-run when a callback identity changes: the panel
-  // rebuilds them on every settings change.
-  const propsRef = useRef(props)
-  propsRef.current = props
+  // The scene callbacks are stored in a ref (updated by an effect) so the mount
+  // effect never re-runs for a callback identity change.
+  const callbacksRef = useRef({
+    onSceneReady: props.onSceneReady,
+    onViewChange: props.onViewChange,
+    onStats: props.onStats,
+    onFatalError: props.onFatalError,
+  })
+
+  useEffect(() => {
+    callbacksRef.current = {
+      onSceneReady: props.onSceneReady,
+      onViewChange: props.onViewChange,
+      onStats: props.onStats,
+      onFatalError: props.onFatalError,
+    }
+  }, [props.onFatalError, props.onSceneReady, props.onStats, props.onViewChange])
 
   useEffect(() => {
     const host = hostRef.current
@@ -52,36 +65,26 @@ export default function Liquidations3DView(props: Liquidations3DViewProps) {
     const time = timeRef.current
     if (!host || !open || !close || !high || !low || !time) return
 
-    let created: Liquidations3DScene | null = null
+    let scene: Liquidations3DScene
     try {
-      created = new Liquidations3DScene(
+      scene = new Liquidations3DScene(
         host,
         { open, close, high, low, time },
         {
-          onViewChange: (state) => propsRef.current.onViewChange(state),
-          onStats: (stats) => propsRef.current.onStats(stats),
+          onViewChange: (state) => callbacksRef.current.onViewChange(state),
+          onStats: (stats) => callbacksRef.current.onStats(stats),
         },
       )
     } catch (error) {
       // A scene that failed to construct may still have attached a canvas:
       // clear the host instead of leaving a dead element behind.
       host.replaceChildren()
-      propsRef.current.onFatalError(
+      callbacksRef.current.onFatalError(
         error instanceof Error ? error.message : 'The 3D scene could not start',
       )
       return
     }
-    const scene = created
     sceneRef.current = scene
-
-    const current = propsRef.current.settings
-    scene.setStage(current.stage)
-    scene.setBallMode(current.ballMode)
-    scene.setWickBoxes(current.wickBoxes)
-    scene.setBallFadeMode(current.fadeMode)
-    scene.setSoftBalls(current.softBalls)
-    scene.setTuning(current.tuning)
-    scene.setBallColors(current.colors)
     scene.setReplaySpeed(REPLAY_SECONDS_PER_CANDLE)
     scene.refreshTheme()
 
@@ -108,43 +111,29 @@ export default function Liquidations3DView(props: Liquidations3DViewProps) {
       stats: () => scene.stats(),
       dispose: () => scene.dispose(),
     }
-    propsRef.current.onSceneReady(handle)
+    callbacksRef.current.onSceneReady(handle)
 
     return () => {
-      propsRef.current.onSceneReady(null)
+      callbacksRef.current.onSceneReady(null)
       resizeObserver.disconnect()
       scene.dispose()
       sceneRef.current = null
     }
   }, [])
 
+  // Runs after the mount effect (which creates the scene) and on every settings
+  // change. Each setter is idempotent, so re-applying the whole record is cheap.
   useEffect(() => {
-    sceneRef.current?.setStage(props.settings.stage)
-  }, [props.settings.stage])
-
-  useEffect(() => {
-    sceneRef.current?.setBallMode(props.settings.ballMode)
-  }, [props.settings.ballMode])
-
-  useEffect(() => {
-    sceneRef.current?.setWickBoxes(props.settings.wickBoxes)
-  }, [props.settings.wickBoxes])
-
-  useEffect(() => {
-    sceneRef.current?.setBallFadeMode(props.settings.fadeMode)
-  }, [props.settings.fadeMode])
-
-  useEffect(() => {
-    sceneRef.current?.setSoftBalls(props.settings.softBalls)
-  }, [props.settings.softBalls])
-
-  useEffect(() => {
-    sceneRef.current?.setTuning(props.settings.tuning)
-  }, [props.settings.tuning])
-
-  useEffect(() => {
-    sceneRef.current?.setBallColors(props.settings.colors)
-  }, [props.settings.colors])
+    const scene = sceneRef.current
+    if (!scene) return
+    scene.setStage(props.settings.stage)
+    scene.setBallMode(props.settings.ballMode)
+    scene.setWickBoxes(props.settings.wickBoxes)
+    scene.setBallFadeMode(props.settings.fadeMode)
+    scene.setSoftBalls(props.settings.softBalls)
+    scene.setTuning(props.settings.tuning)
+    scene.setBallColors(props.settings.colors)
+  }, [props.settings])
 
   return (
     <div className="relative h-full min-h-0 w-full overflow-hidden">

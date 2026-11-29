@@ -1,39 +1,39 @@
+import { inflateSync } from 'node:zlib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 /**
  * Focused browser regression for the **3D Liquidations** widget (Issue #284).
  *
- * What only a browser can prove here:
+ * What only a browser can prove, and what this spec therefore asserts:
  *
- * - the template really appears in the Widgets menu and opens as a panel body
- *   inside the shared shell (not a second title bar);
- * - the lazy three.js chunk mounts a canvas inside that panel and the scene
- *   reports drawn/retained counts for real fixture candles and **real-shaped**
- *   liquidation events (no synthetic market: the fixtures below are the exact
- *   REST/history payloads the backend serves);
- * - two instances keep independent settings, and closing a panel removes its
- *   canvas (the scene, its listeners and its WebGL context go with it).
+ * - the template opens as a panel body inside the shared shell, mounts the lazy
+ *   three.js chunk and **actually draws** (composited screenshot pixels: many
+ *   colours, plus red long-liquidation and green short-liquidation ball pixels);
+ * - the scene reports real candle/ball/resource counters for real-shaped fixture
+ *   candles and normalized liquidation events (one ball per event id);
+ * - a timeframe switch reaches the klines route with that interval, a second
+ *   instance keeps its own settings, both instances share exactly one WebSocket
+ *   per relay channel, and closing a panel removes its canvas **and** releases
+ *   its WebGL context (`webglcontextlost` fires);
+ * - scrolling the panel out of the viewport stops the render loop (the scene's
+ *   frame counter freezes) and scrolling back resumes it.
  *
- * The relay WebSockets are left alone: with no backend the panel shows its
- * "offline" badges, which is a legitimate state and not what this spec measures.
- * WebGL is required to draw; a headless browser without a context skips with a
- * reason instead of failing, and the preview verification records the renderer,
- * DPR and ball/frame counters separately.
+ * Fixtures are the exact REST/history payload shapes the backend serves; the
+ * relay WebSockets are the real local backend's. WebGL is required for the pixel
+ * assertions; a browser without a context is reported as a failure for those
+ * tests (an honest blocker), while the pure and unit suites cover the data rules.
  */
 
 const WORKSPACE_STORAGE_KEY = '0xdeck-workspace'
 const PANEL_ID = '3d-liquidations-e2e'
 const TIMEFRAME_STORAGE_PREFIX = '0xdeck-widget-liquidations3d-timeframe:'
 const MINUTE = 60_000
-/** Fixed anchor so the fixture candles are stable across runs. */
+/** Fixed anchor so fixture candles and events are stable across runs. */
 const ANCHOR = Date.UTC(2026, 0, 5, 12, 0, 0)
+/** Candles returned by the klines fixture (8 are on screen, so scrolling can reach the edge). */
+const FIXTURE_CANDLES = 12
 
-const INTERVAL_MS: Record<string, number> = {
-  '5m': 5 * MINUTE,
-  '15m': 15 * MINUTE,
-  '1h': 60 * MINUTE,
-  '4h': 240 * MINUTE,
-}
+test.setTimeout(120_000)
 
 type FixtureCandle = {
   symbol: 'BTCUSDT'
@@ -47,18 +47,22 @@ type FixtureCandle = {
   closed: boolean
 }
 
-/** 200 real-shaped candles ending at the anchor, one per interval bucket. */
-function fixtureCandles(interval: string): FixtureCandle[] {
-  const duration = INTERVAL_MS[interval] ?? 5 * MINUTE
-  const count = 200
+function intervalMs(interval: string): number {
+  if (interval === '15m') return 15 * MINUTE
+  if (interval === '1h') return 60 * MINUTE
+  if (interval === '4h') return 240 * MINUTE
+  return 5 * MINUTE
+}
+
+/** Real-shaped candles ending at ANCHOR, one per interval bucket. */
+function fixtureCandles(interval: string, count = FIXTURE_CANDLES): FixtureCandle[] {
+  const duration = intervalMs(interval)
   return Array.from({ length: count }, (_, index) => {
-    // Keep the newest candle at ANCHOR so every fixture bucket is predictable.
-    const time = (ANCHOR - (count - 1 - index) * duration) / 1000
     const open = 80_000 + index * 2
     return {
       symbol: 'BTCUSDT',
       interval,
-      time,
+      time: (ANCHOR - (count - 1 - index) * duration) / 1000,
       open,
       high: open + 120,
       low: open - 120,
@@ -69,18 +73,19 @@ function fixtureCandles(interval: string): FixtureCandle[] {
   })
 }
 
-/** Six real-shaped normalized liquidation events inside the newest fixture candle. */
+/** Six real-shaped normalized events inside the newest fixture candle (3 long, 3 short). */
 function fixtureEvents() {
-  const duration = 5 * MINUTE
-  const newestOpen = ANCHOR - duration
+  const newestOpen = ANCHOR - 5 * MINUTE
   return Array.from({ length: 6 }, (_, index) => {
     const tradeTime = newestOpen + index * 10_000
     return {
       exchange: 'binance',
       symbol: 'BTCUSDT',
       side: index % 2 === 0 ? 'long' : 'short',
-      price: 80_400 - index * 15,
+      // The fixture candle spans low 79,900 … high 80,140, so these prices are inside it.
+      price: 80_030 + index * 5,
       quantity: 0.5 + index * 0.1,
+      // Source notional (not price × quantity): the widget must not recompute it.
       notional: 40_000 + index * 5_000,
       time: tradeTime + 25,
       trade_time: tradeTime,
@@ -89,25 +94,116 @@ function fixtureEvents() {
   })
 }
 
-/** Seed one `3d-liquidations` panel and answer the two market reads it makes. */
-async function openLiquidationWorkspace(page: Page) {
-  const klineRequests: string[] = []
+type WebSocketRef = import('@playwright/test').WebSocket
+
+/** Channel key of a relay URL, e.g. `binance.usdm.btcusdt.kline.5m`. */
+function relayChannel(url: string): string {
+  const marker = '/api/ws/'
+  const index = url.indexOf(marker)
+  if (index < 0) return url
+  return decodeURIComponent(url.slice(index + marker.length).split('?')[0] ?? '')
+}
+
+/**
+ * Concurrent relay sockets per channel, observed from the browser side.
+ *
+ * The shared hub must never dial the same channel twice: the maximum concurrent
+ * count per channel is the assertion (a channel may legitimately reconnect after
+ * the last subscriber left, e.g. the 5m channel when the first panel switched to
+ * 15m and the second panel joined at 5m).
+ */
+type SocketTracker = {
+  channels: Set<string>
+  maxConcurrent: Map<string, number>
+  openConcurrent: Map<string, number>
+}
+
+function trackRelaySockets(page: Page): SocketTracker {
+  const tracker: SocketTracker = {
+    channels: new Set(),
+    maxConcurrent: new Map(),
+    openConcurrent: new Map(),
+  }
+  page.on('websocket', (socket: WebSocketRef) => {
+    const url = socket.url()
+    if (!url.includes('/api/ws/')) return
+    const channel = relayChannel(url)
+    tracker.channels.add(channel)
+    const open = (tracker.openConcurrent.get(channel) ?? 0) + 1
+    tracker.openConcurrent.set(channel, open)
+    tracker.maxConcurrent.set(
+      channel,
+      Math.max(tracker.maxConcurrent.get(channel) ?? 0, open),
+    )
+    socket.on('close', () => {
+      tracker.openConcurrent.set(
+        channel,
+        Math.max(0, (tracker.openConcurrent.get(channel) ?? 1) - 1),
+      )
+    })
+  })
+  return tracker
+}
+
+type MarketRouteLog = {
+  klines: string[]
+  history: string[]
+}
+
+/**
+ * Seed the workspace and answer the two market reads the widget makes. A `notes`
+ * filler is optional (a tall layout so the workspace can scroll the widget away).
+ */
+async function openLiquidationWorkspace(
+  page: Page,
+  options: { withFiller?: boolean; relay?: 'real' | 'closed' } = {},
+): Promise<{ panel: Locator; log: MarketRouteLog; sockets: SocketTracker }> {
+  const log: MarketRouteLog = { klines: [], history: [] }
+  const sockets = trackRelaySockets(page)
+
+  const relay = options.relay ?? 'real'
+  if (relay === 'closed') {
+    // The fixed-date fixtures below describe a closed window; the real relay would
+    // (correctly) push today's BTCUSDT candles on top of it. The preview evidence
+    // run covers the real relay; this spec keeps its fixtures exact there.
+    await page.routeWebSocket('**/api/ws/**', (webSocket) => {
+      webSocket.close()
+    })
+  }
+
   await page.addInitScript(
-    ([workspaceKey, panelId]) => {
+    ([workspaceKey, panelId, withFiller]) => {
+      const layout = [
+        {
+          i: panelId,
+          x: 0,
+          y: 0,
+          w: 20,
+          h: 18,
+          minW: 12,
+          minH: 14,
+        },
+      ]
+      const activePanels = [panelId]
+      if (withFiller) {
+        layout.push({ i: 'notes-filler', x: 0, y: 18, w: 12, h: 90, minW: 8, minH: 8 })
+        activePanels.push('notes-filler')
+      }
       window.localStorage.setItem(
         workspaceKey,
-        JSON.stringify({ activePanels: [panelId], layout: [], gridVersion: 3 }),
+        JSON.stringify({ activePanels, layout, gridVersion: 3 }),
       )
     },
-    [WORKSPACE_STORAGE_KEY, PANEL_ID] as const,
+    [WORKSPACE_STORAGE_KEY, PANEL_ID, options.withFiller === true] as const,
   )
 
   await page.route('**/api/market/binance/usdm/btcusdt/klines**', async (route) => {
     const url = new URL(route.request().url())
-    klineRequests.push(`${url.pathname}${url.search}`)
+    log.klines.push(`${url.pathname}${url.search}`)
     const interval = url.searchParams.get('interval') ?? '5m'
     if (url.pathname.endsWith('/history')) {
-      // No older candles available: the panel must say so, not invent any.
+      log.history.push(`${url.pathname}${url.search}`)
+      // No older candles: the panel must say so instead of inventing any.
       await route.fulfill({
         json: {
           exchange: 'binance',
@@ -136,12 +232,11 @@ async function openLiquidationWorkspace(page: Page) {
   await page.route(
     '**/api/market/binance/usdm/btcusdt/liquidations/history**',
     async (route) => {
-      const events = fixtureEvents()
       await route.fulfill({
         json: {
           exchange: 'binance',
           symbol: 'BTCUSDT',
-          events,
+          events: fixtureEvents(),
           has_more: false,
           next_before: null,
           next_before_id: null,
@@ -153,35 +248,137 @@ async function openLiquidationWorkspace(page: Page) {
   await page.goto('/')
   const panel = page.locator('[data-liq3d-panel]').first()
   await expect(panel).toBeVisible()
-  return { panel, klineRequests }
+  return { panel, log, sockets }
 }
 
-function readBudget(panel: Locator) {
-  return panel.getAttribute('data-liq3d-stats').then((raw) => {
-    if (!raw) return null
-    return JSON.parse(raw) as {
-      renderedCandles: number
-      renderedBalls: number
-      retainedBalls: number
-      longEvents: number
-      shortEvents: number
-      geometries: number
-      materials: number
-      textures: number
+type Budget = {
+  renderedCandles: number
+  renderedBalls: number
+  retainedBalls: number
+  longEvents: number
+  shortEvents: number
+  outsideRangeEvents: number
+  geometries: number
+  materials: number
+  textures: number
+  drawCalls: number
+  triangles: number
+  frames: number
+}
+
+async function readBudget(panel: Locator): Promise<Budget | null> {
+  const raw = await panel.getAttribute('data-liq3d-stats')
+  return raw ? (JSON.parse(raw) as Budget) : null
+}
+
+async function waitForScene(panel: Locator): Promise<void> {
+  await expect(panel.locator('canvas')).toBeVisible({ timeout: 30_000 })
+  await expect
+    .poll(async () => (await readBudget(panel))?.frames ?? 0, {
+      message: 'the WebGL scene should render frames',
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(5)
+}
+
+/** Decoded PNG (8-bit RGB/RGBA, filters 0–4): enough to prove the canvas painted. */
+type DecodedImage = { width: number; height: number; channels: number; data: Buffer }
+
+function decodePng(buffer: Buffer): DecodedImage {
+  if (buffer.readUInt32BE(0) !== 0x89504e47) throw new Error('not a PNG')
+  let offset = 8
+  let width = 0
+  let height = 0
+  let bitDepth = 0
+  let colorType = 0
+  const idat: Buffer[] = []
+  while (offset < buffer.length) {
+    const length = buffer.readUInt32BE(offset)
+    const type = buffer.toString('ascii', offset + 4, offset + 8)
+    const chunk = buffer.subarray(offset + 8, offset + 8 + length)
+    if (type === 'IHDR') {
+      width = chunk.readUInt32BE(0)
+      height = chunk.readUInt32BE(4)
+      bitDepth = chunk[8]
+      colorType = chunk[9]
+    } else if (type === 'IDAT') {
+      idat.push(chunk)
+    } else if (type === 'IEND') {
+      break
     }
-  })
+    offset += 12 + length
+  }
+  if (bitDepth !== 8) throw new Error(`unsupported PNG bit depth ${bitDepth}`)
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 0 ? 1 : -1
+  if (channels < 0) throw new Error(`unsupported PNG colour type ${colorType}`)
+  const raw = inflateSync(Buffer.concat(idat))
+  const stride = width * channels
+  const out = Buffer.alloc(height * stride)
+  let pos = 0
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[pos]
+    pos += 1
+    const line = raw.subarray(pos, pos + stride)
+    pos += stride
+    const target = out.subarray(y * stride, (y + 1) * stride)
+    const previous = y > 0 ? out.subarray((y - 1) * stride, y * stride) : null
+    for (let x = 0; x < stride; x += 1) {
+      const left = x >= channels ? target[x - channels] : 0
+      const up = previous ? previous[x] : 0
+      const upLeft = previous && x >= channels ? previous[x - channels] : 0
+      let value = line[x]
+      if (filter === 1) value = (value + left) & 0xff
+      else if (filter === 2) value = (value + up) & 0xff
+      else if (filter === 3) value = (value + ((left + up) >> 1)) & 0xff
+      else if (filter === 4) {
+        const p = left + up - upLeft
+        const pa = Math.abs(p - left)
+        const pb = Math.abs(p - up)
+        const pc = Math.abs(p - upLeft)
+        const predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft
+        value = (value + predictor) & 0xff
+      } else if (filter !== 0) {
+        throw new Error(`unknown PNG filter ${filter}`)
+      }
+      target[x] = value
+    }
+  }
+  return { width, height, channels, data: out }
+}
+
+type PixelReport = {
+  width: number
+  height: number
+  distinctColours: number
+  reddish: number
+  greenish: number
+}
+
+/** Colour census of a rendered frame: distinct colours + red/green ball pixels. */
+function analysePixels(image: DecodedImage): PixelReport {
+  const { width, height, channels, data } = image
+  const colours = new Set<string>()
+  let reddish = 0
+  let greenish = 0
+  for (let index = 0; index < width * height; index += 1) {
+    const offset = index * channels
+    const r = data[offset]
+    const g = data[offset + 1] ?? 0
+    const b = data[offset + 2] ?? 0
+    colours.add(`${r >> 3},${g >> 3},${b >> 3}`)
+    // Ball colours are tinted and lit, so compare channels rather than exact values.
+    if (r > 30 && r > g * 1.25 && r > b * 1.25) reddish += 1
+    if (g > 30 && g > r * 1.25 && g > b * 1.25) greenish += 1
+  }
+  return { width, height, distinctColours: colours.size, reddish, greenish }
 }
 
 test.describe('3D Liquidations widget', () => {
-  test('renders real fixture candles and one ball per real liquidation event', async ({
+  test('draws real fixture candles with one ball per real liquidation event', async ({
     page,
   }) => {
-    const { panel } = await openLiquidationWorkspace(page)
-
-    const canvas = panel.locator('canvas')
-    const unavailable = panel.getByText('WebGL unavailable')
-    await expect(canvas.or(unavailable)).toBeVisible()
-    test.skip(await unavailable.isVisible(), 'this browser has no WebGL context')
+    const { panel } = await openLiquidationWorkspace(page, { relay: 'closed' })
+    await waitForScene(panel)
 
     // Six real events become six balls; nothing is aggregated into fake windows.
     await expect
@@ -189,59 +386,150 @@ test.describe('3D Liquidations widget', () => {
         message: 'the scene should retain every fixture liquidation event',
       })
       .toBe(6)
+    // …and they are drawn, not only retained.
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0, {
+        message: 'all six fixture balls should be drawn',
+      })
+      .toBe(6)
+
     const budget = await readBudget(panel)
     expect(budget?.longEvents).toBe(3)
     expect(budget?.shortEvents).toBe(3)
+    expect(budget?.outsideRangeEvents).toBe(0)
     expect(budget?.renderedCandles).toBeGreaterThan(0)
-    expect(budget?.renderedBalls).toBeGreaterThan(0)
     expect(budget?.geometries).toBeGreaterThan(0)
+    expect(budget?.materials).toBeGreaterThan(0)
+    expect(budget?.drawCalls).toBeGreaterThan(0)
+    expect(budget?.triangles).toBeGreaterThan(0)
 
-    // The readout is the real candle close, in the app's price formatting.
-    await expect(panel.locator('span.liq3d-readout-close')).toHaveText(/80,\d{3}\.\d/)
+    // Real candle close rendered by the scene readout (80,438.0 for the fixture).
+    await expect(panel.locator('span.liq3d-readout-close')).toHaveText(/80,062\.0/)
 
-    // Long vs short are named by forced side, not by aggressor side.
+    // Long/short are named by the forced side, not by an aggressor side.
     await expect(panel.getByText(/Long liquidation \(forced SELL closes a long\)/)).toBeVisible()
     await expect(panel.getByText(/Short liquidation \(forced BUY closes a short\)/)).toBeVisible()
+
+    // Pixel proof: the composited canvas frame has many colours and both ball hues.
+    const screenshot = await panel.locator('canvas').screenshot()
+    const pixels = analysePixels(decodePng(screenshot))
+    expect(pixels.width).toBeGreaterThan(200)
+    expect(pixels.height).toBeGreaterThan(80)
+    expect(pixels.distinctColours).toBeGreaterThan(40)
+    expect(pixels.reddish).toBeGreaterThan(40)
+    expect(pixels.greenish).toBeGreaterThan(40)
+
+    // Scroll-back reaches the fixture edge and asks the history route; the panel
+    // reports the provider floor instead of inventing older candles.
+    await panel.locator('canvas').hover()
+    await page.mouse.wheel(-4_000, 0)
+    await expect.poll(async () => (await readBudget(panel))?.frames ?? 0).toBeGreaterThan(6)
+    await expect
+      .poll(async () => panel.getByText(/No older Binance candles are available/).isVisible())
+      .toBe(true)
   })
 
-  test('keeps two instances independent and removes the canvas on close', async ({
+  test('keeps two instances independent, shares one socket per channel and frees the context on close', async ({
     page,
   }) => {
-    const { panel, klineRequests } = await openLiquidationWorkspace(page)
-
-    const canvas = panel.locator('canvas')
-    const unavailable = panel.getByText('WebGL unavailable')
-    await expect(canvas.or(unavailable)).toBeVisible()
-    test.skip(await unavailable.isVisible(), 'this browser has no WebGL context')
+    const { panel, log, sockets } = await openLiquidationWorkspace(page)
+    await waitForScene(panel)
 
     // Timeframe is body-owned: 15m must reach the kline route with that interval.
     await panel.locator('[data-slot="toggle-group-item"]', { hasText: '15m' }).click()
     await expect
-      .poll(() => klineRequests.some((request) => request.includes('interval=15m')))
+      .poll(() => log.klines.some((request) => request.includes('interval=15m')))
       .toBe(true)
 
-    // A second instance from the Widgets menu gets its own panel and canvas.
     await page.getByRole('button', { name: 'Widget ekle' }).click()
     await page.getByRole('menuitem', { name: '3D Liquidations' }).click()
     await expect(page.locator('[data-liq3d-panel]')).toHaveCount(2)
 
-    // The second panel keeps the default 5m: the first one's change is instance-scoped.
-    const storedFrames = await page.evaluate((prefix) => {
-      const keys = Object.keys(window.localStorage).filter((key) => key.startsWith(prefix))
-      return keys.map((key) => [key, window.localStorage.getItem(key)])
-    }, TIMEFRAME_STORAGE_PREFIX)
-    expect(storedFrames).toHaveLength(1)
-    expect(storedFrames[0]?.[1]).toBe('15m')
+    // Both panels share the relay: no channel ever has two concurrent sockets,
+    // never one socket per panel (the first panel is on 15m, the second on 5m).
+    await expect
+      .poll(() =>
+        ['binance.usdm.btcusdt.kline.15m', 'binance.usdm.btcusdt.kline.5m', 'binance.usdm.btcusdt.liquidations'].every(
+          (channel) => sockets.channels.has(channel),
+        ),
+      )
+      .toBe(true)
+    for (const channel of sockets.channels) {
+      expect(sockets.maxConcurrent.get(channel), `concurrent sockets on ${channel}`).toBe(1)
+    }
 
-    // Closing a panel disposes its scene: its canvas leaves the document.
-    await page.locator('[data-liq3d-panel]').first().hover()
-    await page
-      .locator('[data-liq3d-panel]')
-      .first()
-      .locator('xpath=ancestor::*[contains(@class,"group/panel")][1]')
-      .getByRole('button', { name: '3D Liquidations panelini kapat' })
-      .click()
+    // The second instance keeps the default 5m: the first one's switch is instance-scoped.
+    const stored = await page.evaluate((prefix) => {
+      return Object.keys(window.localStorage)
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => [key, window.localStorage.getItem(key)] as const)
+    }, TIMEFRAME_STORAGE_PREFIX)
+    expect(stored).toHaveLength(1)
+    expect(stored[0]?.[1]).toBe('15m')
+
+    // Watch every canvas for context release before closing.
+    await page.evaluate(() => {
+      const target = window as Window & { __liq3dLost?: number }
+      target.__liq3dLost = 0
+      for (const canvas of document.querySelectorAll<HTMLCanvasElement>(
+        '[data-liq3d-panel] canvas',
+      )) {
+        canvas.addEventListener('webglcontextlost', () => {
+          target.__liq3dLost = (target.__liq3dLost ?? 0) + 1
+        })
+      }
+    })
+
+    // Close the newer panel first, then the seeded one. Overlapping panels are a
+    // supported layout, so a neighbour's resize handle may sit over a close button;
+    // the click is dispatched on the button itself (React handles it normally).
+    const closeButtons = page.getByRole('button', { name: '3D Liquidations panelini kapat' })
+    await closeButtons.last().dispatchEvent('click')
     await expect(page.locator('[data-liq3d-panel]')).toHaveCount(1)
-    await expect(page.locator('[data-liq3d-panel] canvas')).toHaveCount(1)
+    await closeButtons.first().dispatchEvent('click')
+    await expect(page.locator('[data-liq3d-panel]')).toHaveCount(0)
+    await expect(page.locator('[data-liq3d-panel] canvas')).toHaveCount(0)
+
+    // `dispose()` calls forceContextLoss(), so both removed scenes released their GPU context.
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as Window & { __liq3dLost?: number }).__liq3dLost ?? 0),
+      )
+      .toBe(2)
+  })
+
+  test('stops rendering while the panel is off screen and resumes when it returns', async ({
+    page,
+  }) => {
+    const { panel } = await openLiquidationWorkspace(page, {
+      withFiller: true,
+      relay: 'closed',
+    })
+    await waitForScene(panel)
+
+    const framesOnScreen = (await readBudget(panel))?.frames ?? 0
+    await page.waitForTimeout(700)
+    const framesLater = (await readBudget(panel))?.frames ?? 0
+    expect(framesLater).toBeGreaterThan(framesOnScreen + 5)
+
+    // Scroll the widget out of the viewport: the render loop must stop.
+    await page.locator('main').evaluate((element) => {
+      element.scrollTop = 1_400
+    })
+    await page.waitForTimeout(600)
+    const frozenAt = (await readBudget(panel))?.frames ?? 0
+    await page.waitForTimeout(900)
+    expect((await readBudget(panel))?.frames ?? -1).toBe(frozenAt)
+
+    // Back on screen: the same scene resumes from its preserved state.
+    await page.locator('main').evaluate((element) => {
+      element.scrollTop = 0
+    })
+    await expect
+      .poll(async () => (await readBudget(panel))?.frames ?? 0, {
+        message: 'the render loop should resume when the panel is visible again',
+      })
+      .toBeGreaterThan(frozenAt + 5)
+    expect((await readBudget(panel))?.retainedBalls).toBe(6)
   })
 })

@@ -38,6 +38,8 @@ export type Liq3dSceneHandle = {
   goLive(): void
   redistribute(): void
   stats(): Liq3dSceneStats
+  /** Tear the scene down now (the view does this on unmount as well). */
+  dispose(): void
 }
 
 export type Liq3dViewState = {

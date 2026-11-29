@@ -356,6 +356,7 @@ export class Liquidations3DScene {
   private themeObserver: MutationObserver | null = null
   private lastStatsMs = 0
   private lastStatsKey = ''
+  private frames = 0
 
   constructor(
     container: HTMLElement,
@@ -789,6 +790,7 @@ export class Liquidations3DScene {
     const render = this.renderer.info.render
     budget.drawCalls = render.calls
     budget.triangles = render.triangles
+    budget.frames = this.frames
     return {
       budget,
       legend: {
@@ -848,6 +850,7 @@ export class Liquidations3DScene {
     const geometries = new Set<string>()
     const materials = new Set<string>()
     const textures = new Set<string>()
+    if (this.envMap) textures.add(this.envMap.uuid)
     this.scene.traverse((object) => {
       const renderable = object as unknown as {
         geometry?: THREE.BufferGeometry
@@ -1286,6 +1289,7 @@ export class Liquidations3DScene {
     this.controls.update()
     this.update(dt)
     this.renderer.render(this.scene, this.camera)
+    this.frames += 1
     this.publishStats(now)
     this.scheduleFrame()
   }
@@ -1304,10 +1308,13 @@ export class Liquidations3DScene {
       stats.budget.shortEvents,
       Math.round(stats.budget.longNotionalUsd),
       Math.round(stats.budget.shortNotionalUsd),
+      stats.budget.outsideRangeEvents,
+      stats.budget.outsideRangeCandles,
       stats.budget.geometries,
       stats.budget.materials,
       stats.budget.textures,
       stats.budget.drawCalls,
+      Math.floor(stats.budget.frames / 10),
     ].join('|')
     if (key === this.lastStatsKey) return
     this.lastStatsKey = key
