@@ -446,7 +446,7 @@ test.describe('3D Liquidations widget', () => {
     await waitForScene(panel)
 
     // Timeframe is body-owned: 15m must reach the kline route with that interval.
-    await panel.locator('[data-slot="toggle-group-item"]', { hasText: '15m' }).click()
+    await panel.locator('[data-slot="toggle-group-item"]', { hasText: /^15m$/ }).click()
     await expect
       .poll(() => log.klines.some((request) => request.includes('interval=15m')))
       .toBe(true)
@@ -506,6 +506,116 @@ test.describe('3D Liquidations widget', () => {
         page.evaluate(() => (window as Window & { __liq3dLost?: number }).__liq3dLost ?? 0),
       )
       .toBe(2)
+  })
+
+  test('1m buckets real events into their own minute candle and survives a fast switch back', async ({
+    page,
+  }) => {
+    const { panel, log } = await openLiquidationWorkspace(page, { relay: 'closed' })
+    await waitForScene(panel)
+
+    await panel.locator('[data-slot="toggle-group-item"]', { hasText: /^1m$/ }).click()
+    await expect
+      .poll(() => log.klines.some((request) => request.includes('interval=1m')))
+      .toBe(true)
+
+    // The six fixture events sit in one 12-minute window and their 1m buckets are
+    // 11:55:00…11:55:50, so a 1m chart keeps all six in a single candle and draws them.
+    await expect
+      .poll(async () => (await readBudget(panel))?.retainedBalls ?? 0, {
+        message: '1m generation should retain the fixture events',
+      })
+      .toBe(6)
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0)
+      .toBe(6)
+    const minute = await readBudget(panel)
+    expect(minute?.renderedCandles).toBeGreaterThan(0)
+    expect(minute?.cappedBalls).toBe(0)
+
+    // Fast switch back to 5m: the old generation is aborted, never merged.
+    await panel.locator('[data-slot="toggle-group-item"]', { hasText: /^5m$/ }).click()
+    await expect
+      .poll(() => log.klines.some((request) => request.includes('interval=5m')))
+      .toBe(true)
+    await expect
+      .poll(async () => (await readBudget(panel))?.retainedBalls ?? 0)
+      .toBe(6)
+
+    // The counts line labels every scope; the loaded/retained split is explicit.
+    await expect(
+      panel.getByText(/visible \d+ candles · drawn \d+ · retained 6 · held 0 · evicted 0 · loaded 6/),
+    ).toBeVisible()
+  })
+
+  test('zooming changes the visible candle count without refetching or re-walking history', async ({
+    page,
+  }) => {
+    const { panel, log } = await openLiquidationWorkspace(page, { relay: 'closed' })
+    await waitForScene(panel)
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0)
+      .toBe(6)
+
+    const initial = await readBudget(panel)
+    const initialCandles = initial?.renderedCandles ?? 0
+    const plainKlineRequests = () =>
+      log.klines.filter((request) => !request.includes('/history')).length
+    const plainBefore = plainKlineRequests()
+    // At the home layout the frame includes a one-slot margin, so the real count is
+    // a few more than the 8 slots — and never a hardcoded 8 in the label.
+    expect(initialCandles).toBeGreaterThan(0)
+    expect(initialCandles).toBeLessThanOrEqual(12)
+
+    await panel.locator('canvas').hover()
+
+    // Zoom in (wheel up): fewer in-frame candles.
+    for (let step = 0; step < 6; step += 1) await page.mouse.wheel(0, -240)
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedCandles ?? initialCandles, {
+        message: 'zooming in should draw fewer candles',
+      })
+      .toBeLessThan(initialCandles)
+    const zoomedIn = (await readBudget(panel))?.renderedCandles ?? 0
+
+    // Zoom out: wheel first, then the compounding buttons (deterministic), until the
+    // frame shows more candles than the default — and never past the 40-view budget.
+    for (let step = 0; step < 12; step += 1) await page.mouse.wheel(0, 240)
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedCandles ?? 0, {
+        message: 'zooming out should draw more candles',
+      })
+      .toBeGreaterThan(zoomedIn)
+    for (let step = 0; step < 4; step += 1) {
+      await panel.getByRole('button', { name: 'Zoom out (show more candles)' }).click()
+    }
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedCandles ?? 0, {
+        message: 'a fully zoomed-out frame should show more candles than the default',
+      })
+      .toBeGreaterThan(initialCandles)
+    const zoomedOut = (await readBudget(panel))?.renderedCandles ?? 0
+    expect(zoomedOut).toBeLessThanOrEqual(40)
+
+    // A zoom is a camera change: no new plain klines request, no re-walk, same events.
+    expect(plainKlineRequests()).toBe(plainBefore)
+    const after = await readBudget(panel)
+    expect(after?.retainedBalls).toBe(initial?.retainedBalls)
+    expect(after?.longEvents).toBe(initial?.longEvents)
+    expect(after?.shortEvents).toBe(initial?.shortEvents)
+
+    // The buttons are discoverable equivalents of the wheel (compounding zoom), and
+    // Reset restores framing. Several clicks are needed because the wheel reached MIN_ZOOM.
+    for (let step = 0; step < 6; step += 1) {
+      await panel.getByRole('button', { name: 'Zoom in (show fewer candles)' }).click()
+    }
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedCandles ?? zoomedOut)
+      .toBeLessThan(zoomedOut)
+    await panel.getByRole('button', { name: 'Reset camera and return to live' }).click()
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedCandles ?? 0)
+      .toBeGreaterThan(0)
   })
 
   test('stops rendering while the panel is off screen and resumes when it returns', async ({

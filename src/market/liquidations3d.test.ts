@@ -68,6 +68,7 @@ function candle(
 
 describe('liq3dTimeframeMs', () => {
   it('matches each supported timeframe in milliseconds', () => {
+    assert.equal(liq3dTimeframeMs('1m'), MINUTE)
     assert.equal(liq3dTimeframeMs('5m'), 5 * MINUTE)
     assert.equal(liq3dTimeframeMs('15m'), 15 * MINUTE)
     assert.equal(liq3dTimeframeMs('1h'), 60 * MINUTE)
@@ -82,6 +83,16 @@ describe('liq3dBucketOpenMs (UTC candle buckets)', () => {
     assert.equal(liq3dBucketOpenMs(time, '15m'), BASE_MS)
     assert.equal(liq3dBucketOpenMs(time, '1h'), BASE_MS)
     assert.equal(liq3dBucketOpenMs(BASE_MS + 61 * MINUTE, '4h'), BASE_MS)
+  })
+
+  it('floors exact UTC minute boundaries for 1m (59.999 stays, 00.000 moves)', () => {
+    // The 1m bucket is the whole point of the extension: an event at 12:00:59.999
+    // belongs to the 12:00 candle, one millisecond later it belongs to 12:01.
+    assert.equal(liq3dBucketOpenMs(BASE_MS + MINUTE - 1, '1m'), BASE_MS)
+    assert.equal(liq3dBucketOpenMs(BASE_MS + MINUTE, '1m'), BASE_MS + MINUTE)
+    assert.equal(liq3dBucketOpenMs(BASE_MS + 90_000, '1m'), BASE_MS + MINUTE)
+    // A 1m bucket never collapses into the 5m bucket of the same minute.
+    assert.equal(liq3dBucketOpenMs(BASE_MS + MINUTE, '5m'), BASE_MS)
   })
 
   it('never returns a second-precision timestamp', () => {
@@ -220,7 +231,7 @@ describe('mergeLiq3dBalls', () => {
     assert.equal(merged.added, 1)
   })
 
-  it('bounds the buffer and reports the dropped oldest events', () => {
+  it('bounds the buffer, reports and returns the evicted oldest events', () => {
     const balls = [0, 1, 2, 3].map((index) =>
       liq3dBallFromEvent(event(`e-${index}`, BASE_MS + index * MINUTE), '5m'),
     )
@@ -229,8 +240,42 @@ describe('mergeLiq3dBalls', () => {
       merged.balls.map((ball) => ball.id),
       ['e-2', 'e-3'],
     )
-    assert.equal(merged.dropped, 2)
+    // The evicted events are named, oldest first, so the scene can forget them and
+    // the UI can report an honest cumulative count instead of claiming all are kept.
+    assert.deepEqual(
+      merged.droppedBalls.map((ball) => ball.id),
+      ['e-0', 'e-1'],
+    )
+    assert.equal(merged.dropped, merged.droppedBalls.length)
     assert.ok(LIQ3D_MAX_RETAINED_BALLS >= 2)
+  })
+
+  it('keeps every valid side and notional: no intentional filter beyond parsing', () => {
+    // 1 USD and 50M USD, both sides: a deliberate filter would hide small or
+    // one-sided events. The only rejections are the parser's malformed/non-positive
+    // fields (see aggregatedLiquidations.ts).
+    const tiny = liq3dBallFromEvent(
+      event('e-tiny', BASE_MS, { notional: 1, quantity: 0.00001 }),
+      '5m',
+    )
+    const huge = liq3dBallFromEvent(
+      event('e-huge', BASE_MS, {
+        notional: 50_000_000,
+        price: 100_000,
+        quantity: 500,
+        side: 'short',
+      }),
+      '5m',
+    )
+    const merged = mergeLiq3dBalls([], [tiny, huge])
+    // Same execution time, ordered by event id (the stable tie-break).
+    assert.deepEqual(
+      merged.balls.map((ball) => [ball.id, ball.side, ball.notionalUsd]),
+      [
+        ['e-huge', 'short', 50_000_000],
+        ['e-tiny', 'long', 1],
+      ],
+    )
   })
 })
 

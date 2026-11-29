@@ -89,6 +89,14 @@ describe('loadLiq3dSettings', () => {
     assert.equal(three.timeframe, '5m')
   })
 
+  it('accepts 1m as a saved timeframe without changing the default', () => {
+    const { storage } = memoryStorage()
+    saveLiq3dSettings('panel-1m', { timeframe: '1m' }, storage)
+    assert.equal(loadLiq3dSettings('panel-1m', storage).timeframe, '1m')
+    // The default for a panel that never chose a timeframe stays 5m.
+    assert.equal(loadLiq3dSettings('panel-default', storage).timeframe, '5m')
+  })
+
   it('round-trips tuning, colours and mode toggles', () => {
     const { storage } = memoryStorage()
     saveLiq3dSettings(

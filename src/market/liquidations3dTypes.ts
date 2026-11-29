@@ -20,8 +20,12 @@
  */
 import type { LiquidationSide } from './aggregatedLiquidations.ts'
 
-/** Candle buckets this widget can render. A subset of the chart intervals. */
-export const LIQ3D_TIMEFRAMES = ['5m', '15m', '1h', '4h'] as const
+/**
+ * Candle buckets this widget can render. A subset of the chart intervals; the
+ * backend has served `1m` klines and the shared relay all along, so adding it needs
+ * no backend change.
+ */
+export const LIQ3D_TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h'] as const
 
 export type Liq3dTimeframe = (typeof LIQ3D_TIMEFRAMES)[number]
 

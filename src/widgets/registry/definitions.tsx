@@ -164,6 +164,7 @@ export const WIDGET_REGISTRY = [
       kind: 'query-and-stream',
       queries: ['candles'],
       channels: [
+        BTC_USDM_KLINE_CHANNELS['1m'],
         BTC_USDM_KLINE_CHANNELS['5m'],
         BTC_USDM_KLINE_CHANNELS['15m'],
         BTC_USDM_KLINE_CHANNELS['1h'],

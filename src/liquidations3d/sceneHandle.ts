@@ -22,6 +22,8 @@ export type Liq3dSceneHandle = {
   upsertBall(ball: Liq3dBall): void
   /** Bulk form of `upsertBall` for the retained buffer at mount. */
   upsertBalls(balls: readonly Liq3dBall[]): void
+  /** Forget events the panel's retention buffer evicted (oldest-first). */
+  dropBalls(balls: readonly Liq3dBall[]): void
   setBallMode(mode: Liq3dBallMode): void
   setStage(stage: Liq3dStage): void
   setWickBoxes(show: boolean): void
@@ -38,6 +40,10 @@ export type Liq3dSceneHandle = {
   goLive(): void
   redistribute(): void
   stats(): Liq3dSceneStats
+  /** Zoom the camera by a factor (<1 shows more candles, >1 fewer). */
+  zoomBy(factor: number): void
+  /** Reset the camera framing and return to the live candle. */
+  resetCamera(): void
   /** Tear the scene down now (the view does this on unmount as well). */
   dispose(): void
 }

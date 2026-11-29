@@ -22,6 +22,7 @@ import {
   type Liq3dTuning,
 } from '@/market/liquidations3dTypes'
 import { clampLiq3dTuningValue } from '@/market/liquidations3dStorage'
+import { liq3dViewRange } from '@/market/liquidations3dViewport'
 import { BallPool, SPAWN_INTERVAL_S, type PoolBounds } from './ballPool'
 import { CandleView, type CandleStyle } from './candleView'
 import { createSoftBallMaterial, setSoftBallLook } from './softBallMaterial'
@@ -321,6 +322,8 @@ export class Liquidations3DScene {
   /** Eased rightmost-slot candle index everything is laid out from. */
   private shownHead = Number.NaN
   private snapTimer: number | null = null
+  /** Visible-range candles the 40-view budget dropped (0 when everything fits). */
+  private clippedViewCandles = 0
   /** The first candles shown pour their balls in; later ones (scrolled in) appear settled. */
   private initialPour = true
   /** On-screen candles only, oldest first, with their ball pools. */
@@ -530,6 +533,51 @@ export class Liquidations3DScene {
 
   upsertBalls(balls: readonly Liq3dBall[]): void {
     for (const ball of balls) this.upsertBall(ball)
+  }
+
+  /**
+   * Evict events the panel's retention buffer dropped (oldest-first).
+   *
+   * The scene must forget them too: otherwise "retained" would keep growing without
+   * bound, the legend would count events the panel no longer holds, and an evicted
+   * ball could still be drawn. Each affected candle's price envelope is recomputed so
+   * the vertical scale stops making room for events that are gone.
+   */
+  dropBalls(balls: readonly Liq3dBall[]): void {
+    if (balls.length === 0) return
+    const touched = new Set<number>()
+    for (const ball of balls) {
+      const windows = this.ballData.get(ball.candleOpen)
+      if (!windows || !windows.delete(ball.id)) continue
+      this.retainedCount -= 1
+      if (ball.side === 'long') {
+        this.longEvents -= 1
+        this.longNotional -= ball.notionalUsd
+      } else {
+        this.shortEvents -= 1
+        this.shortNotional -= ball.notionalUsd
+      }
+      this.pools.get(ball.candleOpen)?.remove(ball.id)
+      touched.add(ball.candleOpen)
+    }
+    for (const open of touched) this.recomputeBallExtent(open)
+  }
+
+  /** Rebuild one candle's real price envelope from the events it still retains. */
+  private recomputeBallExtent(open: number): void {
+    const windows = this.ballData.get(open)
+    if (!windows || windows.size === 0) {
+      this.ballData.delete(open)
+      this.ballExtents.delete(open)
+      return
+    }
+    const extent: Liq3dPriceExtent = { min: Infinity, max: -Infinity, count: 0 }
+    for (const ball of windows.values()) {
+      if (ball.price < extent.min) extent.min = ball.price
+      if (ball.price > extent.max) extent.max = ball.price
+      extent.count += 1
+    }
+    this.ballExtents.set(open, extent)
   }
 
   /** The candle (open time) under a screen point, or null when none is near. */
@@ -765,6 +813,7 @@ export class Liquidations3DScene {
   stats(): Liq3dSceneStats {
     const budget: Liq3dSceneBudget = emptyLiq3dBudget()
     budget.renderedCandles = this.views.length
+    budget.viewCappedCandles = this.clippedViewCandles
     budget.renderedBalls = this.drawnBalls
     budget.retainedBalls = this.retainedCount
     let cappedBalls = 0
@@ -871,6 +920,30 @@ export class Liquidations3DScene {
       materials: materials.size,
       textures: textures.size,
     }
+  }
+
+  /**
+   * Zoom the camera by `factor` (plain-wheel equivalent), clamped to the scene's zoom
+   * range. More candles become visible as the camera zooms out; only in-frame candles
+   * get views/pools, so this never reloads or re-processes the retained history.
+   */
+  zoomBy(factor: number): void {
+    if (!Number.isFinite(factor) || factor <= 0) return
+    const next = THREE.MathUtils.clamp(this.camera.zoom * factor, MIN_ZOOM, MAX_ZOOM)
+    if (Math.abs(next - this.camera.zoom) < 1e-6) return
+    this.camera.zoom = next
+    this.camera.updateProjectionMatrix()
+    this.controls.update()
+    this.updateFrame()
+    this.notifyView()
+  }
+
+  /** Back to the default camera framing and the live candle (button equivalent of double-click). */
+  resetCamera(): void {
+    this.controls.reset()
+    this.goLive()
+    this.updateFrame()
+    this.notifyView()
   }
 
   /** Pause/resume the render loop (widget off screen, workspace inactive, document hidden). */
@@ -1085,14 +1158,25 @@ export class Liquidations3DScene {
 
     const wanted = new Set<number>()
     if (this.stage === 'chart') {
-      const toK = (slot: number) => slot - (CHART_CANDLES - 1) + this.shownHead
-      const last = Math.ceil(toK(this.frame.max + 1))
-      const first = Math.max(Math.floor(toK(this.frame.min - 1)), last - MAX_VIEWS + 1)
-      for (let k = first; k <= last; k += 1) {
+      const range = liq3dViewRange({
+        frameMin: this.frame.min,
+        frameMax: this.frame.max,
+        shownHead: this.shownHead,
+        maxViews: MAX_VIEWS,
+        slots: CHART_CANDLES,
+      })
+      for (let k = range.firstK; k <= range.lastK; k += 1) {
         const open = k * this.intervalMs
         if (this.klineAt(open)) wanted.add(open)
       }
+      // Only count clipped positions that really hold a loaded candle, so the notice
+      // says "candles", not "slots".
+      this.clippedViewCandles = 0
+      for (let k = range.wantedFirstK; k < range.firstK; k += 1) {
+        if (this.klineAt(k * this.intervalMs)) this.clippedViewCandles += 1
+      }
     } else {
+      this.clippedViewCandles = 0
       const forming = this.formingOpen()
       if (forming != null && this.klineAt(forming)) wanted.add(forming)
     }

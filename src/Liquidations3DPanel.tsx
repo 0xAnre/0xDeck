@@ -36,18 +36,24 @@ import {
   Liq3dGenerationGuard,
   fetchLiq3dHistory,
   fillLiq3dGap,
+  liq3dCoverageLabel,
   liq3dHistoryNotice,
   liq3dShouldWalk,
 } from '@/market/liquidations3dHistory'
 import {
   LIQ3D_BALLS_PER_CANDLE,
+  LIQ3D_COUNTS_HINT,
   LIQ3D_LEGEND,
-  LIQ3D_VISIBLE_CANDLES,
+  LIQ3D_MAX_RENDERED_CANDLES,
+  LIQ3D_SOURCE_SCOPE,
+  LIQ3D_ZOOM_HINT,
   emptyLiq3dBudget,
   formatLiq3dUsd,
   liq3dBallCapNotice,
   liq3dBudgetSnapshot,
-  liq3dRenderSummary,
+  liq3dCountsLine,
+  liq3dEvictionNotice,
+  liq3dViewBudgetNotice,
   type Liq3dSceneStats,
 } from '@/market/liquidations3dRender'
 import type { LiquidationsWalkCoverage } from '@/market/liquidationsCoverage'
@@ -152,9 +158,20 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
   const [view, setView] = useState<Liq3dViewState>(INITIAL_VIEW)
   const [stats, setStats] = useState<Liq3dSceneStats>(INITIAL_STATS)
   const [historyNotice, setHistoryNotice] = useState<string | null>(null)
+  /** Oldest→newest range the completed history walk covered (null until it completes). */
+  const [historyCoverage, setHistoryCoverage] = useState<string | null>(null)
   const [gapNotice, setGapNotice] = useState<string | null>(null)
   const [candleNotice, setCandleNotice] = useState<string | null>(null)
-  const [retentionNotice, setRetentionNotice] = useState<string | null>(null)
+  /**
+   * Per-generation tally for the counts line: `loaded` counts every unique event
+   * this generation ingested (history + live), `evicted` counts the oldest events
+   * the 20,000-event buffer dropped. Refs are updated only on ingest; the visible
+   * numbers refresh from the scene's throttled stats so a live event never triggers
+   * a React render by itself.
+   */
+  const [counters, setCounters] = useState({ loaded: 0, evicted: 0 })
+  const loadedBallsRef = useRef(0)
+  const evictedBallsRef = useRef(0)
   const [fatalError, setFatalError] = useState<string | null>(null)
   const [picking, setPicking] = useState(false)
   const [replaySpeed, setReplaySpeed] = useState(1)
@@ -198,11 +215,14 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       loadingOlderRef.current = false
       providerExhaustedRef.current = false
       loadOlderRef.current = () => {}
+      loadedBallsRef.current = 0
+      evictedBallsRef.current = 0
+      setCounters({ loaded: 0, evicted: 0 })
       setLoad({ status: 'loading' })
       setHistoryNotice(null)
+      setHistoryCoverage(null)
       setGapNotice(null)
       setCandleNotice(null)
-      setRetentionNotice(null)
       setStats({ budget: emptyLiq3dBudget(), legend: liq3dLegend([]) })
     },
     [],
@@ -226,21 +246,23 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
 
   /**
    * Merge real events (history, live or gap fill) without duplicating an id, keep
-   * the buffer bounded, and report a dropped event instead of hiding it.
+   * the buffer bounded, and report evictions instead of hiding them.
    *
    * A history page is merged and ordered once; a single live event is appended
    * with a Set lookup, so a liquidation cascade never re-sorts the whole buffer
-   * (nor updates React) per event.
+   * (nor updates React) per event. Past `LIQ3D_MAX_RETAINED_BALLS` the oldest
+   * events are evicted from the buffer **and the scene** and counted cumulatively;
+   * the panel never claims the whole loaded history is kept.
    */
   const ingestBalls = useCallback((incoming: readonly Liq3dBall[]) => {
     if (incoming.length === 0) return
     const buffer = bufferRef.current
     const ids = buffer.ids
     let added: Liq3dBall[] = []
-    let dropped = 0
+    let droppedBalls: Liq3dBall[] = []
     if (incoming.length > BULK_MERGE_THRESHOLD) {
       const merged = mergeLiq3dBalls(buffer.balls, incoming, LIQ3D_MAX_RETAINED_BALLS)
-      dropped = merged.dropped
+      droppedBalls = merged.droppedBalls
       added = merged.balls.filter((ball) => !ids.has(ball.id))
       buffer.balls = merged.balls
       buffer.ids = new Set(merged.balls.map((ball) => ball.id))
@@ -253,17 +275,29 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       if (added.length === 0) return
       const next = buffer.balls.concat(added)
       if (next.length > LIQ3D_MAX_RETAINED_BALLS) {
-        dropped = next.length - LIQ3D_MAX_RETAINED_BALLS
+        droppedBalls = next.slice(0, next.length - LIQ3D_MAX_RETAINED_BALLS)
         buffer.balls = next.slice(-LIQ3D_MAX_RETAINED_BALLS)
         buffer.ids = new Set(buffer.balls.map((ball) => ball.id))
       } else {
         buffer.balls = next
       }
     }
-    if (dropped > 0) {
-      setRetentionNotice(
-        `The oldest ${dropped} loaded event(s) exceeded the ${LIQ3D_MAX_RETAINED_BALLS.toLocaleString()}-event buffer cap and are not drawn.`,
-      )
+    if (added.length > 0) {
+      loadedBallsRef.current += added.length
+    }
+    if (droppedBalls.length > 0) {
+      // A just-ingested event can itself be the oldest and get evicted immediately;
+      // it must not be pushed into the scene after being dropped.
+      const droppedIds = new Set(droppedBalls.map((ball) => ball.id))
+      added = added.filter((ball) => !droppedIds.has(ball.id))
+      evictedBallsRef.current += droppedBalls.length
+      // The scene must forget them as well, or "retained" would keep growing and an
+      // evicted ball could still be drawn.
+      sceneRef.current?.dropBalls(droppedBalls)
+      setCounters({
+        loaded: loadedBallsRef.current,
+        evicted: evictedBallsRef.current,
+      })
     }
     if (added.length === 0) return
     let newest = newestBallMsRef.current
@@ -292,6 +326,13 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
 
   const handleStats = useCallback((next: Liq3dSceneStats) => {
     setStats(next)
+    // The scene publishes at most twice a second, so the loaded/evicted numbers
+    // refresh on that cadence instead of re-rendering per ingested event.
+    setCounters((prev) =>
+      prev.loaded === loadedBallsRef.current && prev.evicted === evictedBallsRef.current
+        ? prev
+        : { loaded: loadedBallsRef.current, evicted: evictedBallsRef.current },
+    )
   }, [])
 
   const handleFatalError = useCallback((message: string) => {
@@ -317,6 +358,12 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
         coverageRef.current = result.coverage
         ingestBalls(result.balls)
         setHistoryNotice(liq3dHistoryNotice(result))
+        // A page-capped walk has no coverage claim; a completed one names its range.
+        setHistoryCoverage(
+          result.truncated
+            ? null
+            : liq3dCoverageLabel(result.oldestEventMs, result.newestEventMs),
+        )
       } catch {
         if (!guard.isCurrent(generation)) return
         setHistoryNotice(
@@ -512,12 +559,24 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       : null
 
   const ballCapNotice = liq3dBallCapNotice(stats.budget)
+  const viewBudgetNotice = liq3dViewBudgetNotice(stats.budget)
+  const evictionNotice = liq3dEvictionNotice(counters.evicted, LIQ3D_MAX_RETAINED_BALLS)
+  const countsLine = liq3dCountsLine({
+    visibleCandles: stats.budget.renderedCandles,
+    drawnBalls: stats.budget.renderedBalls,
+    retainedBalls: stats.budget.retainedBalls,
+    heldBalls: stats.budget.cappedBalls,
+    evictedBalls: counters.evicted,
+    loadedBalls: counters.loaded,
+    historyCoverage,
+  })
   const notices = [
     fatalError,
     candleNotice,
     historyNotice,
     gapNotice,
-    retentionNotice,
+    evictionNotice,
+    viewBudgetNotice,
     ballCapNotice,
     outsideRangeNotice,
   ].filter((notice): notice is string => Boolean(notice))
@@ -564,10 +623,18 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
             if (value === 'chart' || value === 'single') updateSettings({ stage: value })
           }}
         >
-          <ToggleGroupItem value="chart" disabled={webgl === 'none'}>
-            {`${LIQ3D_VISIBLE_CANDLES} candles`}
+          <ToggleGroupItem
+            value="chart"
+            disabled={webgl === 'none'}
+            title={`Chart — ${stats.budget.renderedCandles} candles visible now (8 is the home layout; zoom out for more, up to ${LIQ3D_MAX_RENDERED_CANDLES})`}
+          >
+            Chart
           </ToggleGroupItem>
-          <ToggleGroupItem value="single" disabled={webgl === 'none'}>
+          <ToggleGroupItem
+            value="single"
+            disabled={webgl === 'none'}
+            title="Only the forming candle, full width"
+          >
             Single
           </ToggleGroupItem>
         </ToggleGroup>
@@ -599,6 +666,42 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label="Zoom out (show more candles)"
+            title={LIQ3D_ZOOM_HINT}
+            disabled={webgl === 'none'}
+            onClick={() => sceneRef.current?.zoomBy(0.8)}
+          >
+            −
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label="Zoom in (show fewer candles)"
+            title={LIQ3D_ZOOM_HINT}
+            disabled={webgl === 'none'}
+            onClick={() => sceneRef.current?.zoomBy(1.25)}
+          >
+            +
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label="Reset camera and return to live"
+            title="Reset the camera framing and return to the live candle (double-click does the same)"
+            disabled={webgl === 'none'}
+            onClick={() => sceneRef.current?.resetCamera()}
+          >
+            Reset
+          </Button>
+        </div>
 
         <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
           <Button
@@ -729,7 +832,9 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
           {LIQ3D_LEGEND.short.label} ({LIQ3D_LEGEND.short.detail}) ·{' '}
           {formatLiq3dUsd(stats.legend.short.notionalUsd)} · {stats.legend.short.events}
         </span>
-        <span>{liq3dRenderSummary(stats.budget)}</span>
+        <span title={LIQ3D_COUNTS_HINT} className="text-foreground/80">
+          {countsLine}
+        </span>
         <Badge variant={candleStream === 'open' ? 'secondary' : 'outline'}>
           {candleStream === 'open' ? 'Candles live' : 'Candles offline'}
         </Badge>
@@ -818,10 +923,12 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
           ))}
         </div>
       ) : null}
-      <p className="shrink-0 truncate text-[0.6rem] text-muted-foreground" title="Source: Binance USD-M BTCUSDT klines + 0xDeck liquidation relay/history">
-        Source: Binance USD-M BTCUSDT klines + 0xDeck liquidation relay/history · ball volume is
-        USD notional (radius ∝ ∛notional) · replay runs recorded events against final candle OHLC ·
-        {` max ${LIQ3D_BALLS_PER_CANDLE} drawn events per candle`}
+      <p
+        className="shrink-0 truncate text-[0.6rem] text-muted-foreground"
+        title={`${LIQ3D_SOURCE_SCOPE} Candles: Binance USD-M BTCUSDT klines (real OHLC). Ball volume = USD notional (radius ∝ ∛notional); height = real execution price. Replay runs recorded events against final candle OHLC. Draw cap ${LIQ3D_BALLS_PER_CANDLE}/candle; retention cap ${LIQ3D_MAX_RETAINED_BALLS.toLocaleString('en-US')} events (oldest evicted, counted); history walk capped at 12,000 events.`}
+      >
+        Source: {LIQ3D_SOURCE_SCOPE} Real BTCUSDT OHLC · ball size = USD notional (∛) · height =
+        real price · draw cap {LIQ3D_BALLS_PER_CANDLE}/candle
       </p>
     </div>
   )

@@ -264,6 +264,27 @@ describe('history/live/reconnect merge (no duplicates, no lost events)', () => {
   })
 })
 
+describe('fetchLiq3dHistory on 1m', () => {
+  it('buckets each event into its own UTC minute', async () => {
+    // 12:00:59.999 stays in 12:00, 12:01:00.000 opens the next candle.
+    const { fetchImpl } = fakeHistoryFetch([
+      { id: 'm-0', tradeTime: BASE_MS + MINUTE - 1 },
+      { id: 'm-1', tradeTime: BASE_MS + MINUTE },
+      { id: 'm-2', tradeTime: BASE_MS + MINUTE + 30_000 },
+    ])
+    const result = await fetchLiq3dHistory({
+      timeframe: '1m',
+      oldestTimeMs: BASE_MS,
+      fetchImpl,
+    })
+    const byId = new Map(result.balls.map((ball) => [ball.id, ball.candleOpen]))
+    assert.equal(byId.get('m-0'), BASE_MS)
+    assert.equal(byId.get('m-1'), BASE_MS + MINUTE)
+    assert.equal(byId.get('m-2'), BASE_MS + MINUTE)
+    assert.deepEqual(result.coverage, { interval: '1m', oldestTimeMs: BASE_MS })
+  })
+})
+
 describe('liq3dShouldWalk (coverage)', () => {
   it('walks on a missing, replaced or deeper range only', () => {
     assert.equal(

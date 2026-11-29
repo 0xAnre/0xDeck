@@ -143,6 +143,26 @@ export class BallPool {
     return 'added'
   }
 
+  /**
+   * Remove one evicted event (oldest-first buffer eviction). Returns true when the
+   * pool had it — the caller reports the eviction either way.
+   */
+  remove(id: string): boolean {
+    const ball = this.byId.get(id)
+    if (!ball) return false
+    this.byId.delete(id)
+    const position = this.balls.indexOf(ball)
+    if (position >= 0) this.balls.splice(position, 1)
+    const queued = this.queue.indexOf(ball)
+    if (queued >= 0) this.queue.splice(queued, 1)
+    this.totalNotional -= ball.notionalUsd
+    this.maxNotional = 0
+    for (const remaining of this.byId.values()) {
+      if (remaining.notionalUsd > this.maxNotional) this.maxNotional = remaining.notionalUsd
+    }
+    return true
+  }
+
   clear(): void {
     this.balls.length = 0
     this.queue.length = 0

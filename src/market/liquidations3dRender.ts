@@ -1,4 +1,4 @@
-import type { Liq3dLegend } from './liquidations3d.ts'
+import { LIQ3D_MAX_RETAINED_BALLS, type Liq3dLegend } from './liquidations3d.ts'
 
 /**
  * Scene budget, render caps and their notices for the 3D Liquidations widget.
@@ -57,6 +57,11 @@ export type Liq3dSceneBudget = {
   triangles: number
   /** Rendered frames since the scene started; it stops while the scene is paused. */
   frames: number
+  /**
+   * Loaded candles inside the current zoomed frame that the 40-view render budget
+   * dropped (0 when every in-frame candle has a view).
+   */
+  viewCappedCandles: number
 }
 
 export function emptyLiq3dBudget(): Liq3dSceneBudget {
@@ -78,22 +83,91 @@ export function emptyLiq3dBudget(): Liq3dSceneBudget {
     drawCalls: 0,
     triangles: 0,
     frames: 0,
+    viewCappedCandles: 0,
   }
 }
 
-/** The render-cap notice; `null` when every retained visible event is drawn. */
+/**
+ * The per-candle draw-cap notice; `null` when every retained event on the visible
+ * candles is drawn. "Held" means retained but not drawn on screen — it is not an
+ * eviction (those are reported separately, by the panel that owns the buffer).
+ */
 export function liq3dBallCapNotice(budget: Liq3dSceneBudget): string | null {
   if (budget.cappedBalls <= 0) return null
-  const candles = budget.cappedCandles === 1 ? '1 visible candle' : `${budget.cappedCandles} visible candles`
-  return `Render cap: ${candles} can draw at most ${LIQ3D_BALLS_PER_CANDLE} events each; ${budget.cappedBalls} loaded event(s) are held but not drawn.`
+  const candles =
+    budget.cappedCandles === 1
+      ? '1 visible candle'
+      : `${budget.cappedCandles} visible candles`
+  return `Draw cap: ${candles} draw at most ${LIQ3D_BALLS_PER_CANDLE} events each; ${budget.cappedBalls} retained event(s) are held but not drawn.`
 }
 
-/** Footer line with the drawn/retained counts the budget implies. */
-export function liq3dRenderSummary(budget: Liq3dSceneBudget): string {
-  const located =
-    budget.retainedBalls === 1 ? '1 event' : `${budget.retainedBalls} events`
-  return `${budget.renderedCandles} candles · ${budget.renderedBalls} balls drawn · ${located} loaded`
+/** Cumulative eviction notice for the retained buffer; `null` while nothing was evicted. */
+export function liq3dEvictionNotice(
+  evictedBalls: number,
+  cap = LIQ3D_MAX_RETAINED_BALLS,
+): string | null {
+  if (evictedBalls <= 0) return null
+  return `Eviction: the oldest ${evictedBalls.toLocaleString('en-US')} loaded event(s) were evicted from the ${cap.toLocaleString('en-US')}-event retention buffer; they are no longer retained or drawn.`
 }
+
+/**
+ * Per-scope counts the panel shows, each labelled so the scopes cannot be read as
+ * the same number: what the renderer draws, what the buffer retains, what the draw
+ * cap holds back, what was evicted, and everything loaded this generation.
+ */
+export type Liq3dVisibleCounts = {
+  /** Candles with a live view in the scene (8 on screen, up to 40 zoomed out). */
+  visibleCandles: number
+  /** Balls written to the instanced mesh this frame. */
+  drawnBalls: number
+  /** Events the scene/panel buffer currently retains. */
+  retainedBalls: number
+  /** Retained events a visible candle cannot draw because of the per-candle cap. */
+  heldBalls: number
+  /** Cumulative events evicted oldest-first from the retention buffer. */
+  evictedBalls: number
+  /** Cumulative unique events ingested this generation (history + live). */
+  loadedBalls: number
+  /**
+   * Oldest→newest range the completed history walk actually covered, already
+   * formatted (`12:00 → 15:30 UTC`). Absent/`null` when the walk was not completed.
+   */
+  historyCoverage?: string | null
+}
+
+export function liq3dCountsLine(counts: Liq3dVisibleCounts): string {
+  const parts = [
+    // The visible count is whatever the camera frames right now (zoom changes it),
+    // never a fixed 8: 8 is only the home-layout slot count.
+    `visible ${counts.visibleCandles} candles`,
+    `drawn ${counts.drawnBalls}`,
+    `retained ${counts.retainedBalls}`,
+    `held ${counts.heldBalls}`,
+    `evicted ${counts.evictedBalls}`,
+    `loaded ${counts.loadedBalls}`,
+  ]
+  if (counts.historyCoverage) parts.push(`history ${counts.historyCoverage}`)
+  return parts.join(' · ')
+}
+
+/** Tooltip copy for the counts line: what each scope means. */
+export const LIQ3D_COUNTS_HINT =
+  'visible = candles currently drawn in the zoomed frame (8 is only the home-layout slot count; the wheel or − / + changes it, up to 40) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
+
+/** Discoverable zoom/history help, shown next to the zoom controls. */
+export const LIQ3D_ZOOM_HINT =
+  'Plain wheel or − / + zooms: out shows more loaded candles (up to 40), in shows fewer. Horizontal or Shift+wheel scrolls history; double-click resets the view and returns to live.'
+
+/** Notice when the 40-view render budget clips candles the zoomed-out frame contains. */
+export function liq3dViewBudgetNotice(budget: Liq3dSceneBudget): string | null {
+  if (budget.viewCappedCandles <= 0) return null
+  const total = budget.renderedCandles + budget.viewCappedCandles
+  return `View budget: this zoomed-out frame contains ${total} loaded candles; the newest ${budget.renderedCandles} are drawn (${LIQ3D_MAX_RENDERED_CANDLES}-candle render budget). Zoom in to inspect the older ones — they stay retained, not discarded.`
+}
+
+/** Honest source scope: what this feed is, and what it is not. */
+export const LIQ3D_SOURCE_SCOPE =
+  '0xDeck recorded/imported Binance USD-M BTCUSDT forceOrder events — not a complete market-wide liquidation record; collector gaps are not backfilled.'
 
 /** What the panel reads from the scene: drawn/retained counts plus the legend totals. */
 export type Liq3dSceneStats = {

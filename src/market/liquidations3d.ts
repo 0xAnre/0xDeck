@@ -38,9 +38,12 @@ export const LIQ3D_HISTORY_PAGE_CANDLES = 60
 /** Start loading the next page when the view is this close to the loaded edge. */
 export const LIQ3D_PREFETCH_CANDLES = 30
 /**
- * Bounded retention for the merged event buffer. History is read with the
- * shared 12-page × 1000-event walk, so this is a safety ceiling, not the normal
- * bound; dropping events is always reported (`mergeLiq3dBalls().dropped`).
+ * Bounded retention for the merged event buffer.
+ *
+ * This is a **hard ceiling, not a promise that every loaded event is kept**: past
+ * 20,000 events the oldest are evicted and reported (`mergeLiq3dBalls().droppedBalls`),
+ * so the panel can show a cumulative eviction count instead of claiming a complete
+ * buffer. History itself is read through the shared 12-page × 1000-event walk.
  */
 export const LIQ3D_MAX_RETAINED_BALLS = 20_000
 
@@ -114,7 +117,9 @@ export type Liq3dBallMerge = {
   balls: Liq3dBall[]
   /** Ids that were not in the buffer before. */
   added: number
-  /** Oldest events dropped by the retention cap. */
+  /** Oldest-first events evicted by the retention cap (empty when under the cap). */
+  droppedBalls: Liq3dBall[]
+  /** `droppedBalls.length`, kept for readable call sites. */
   dropped: number
 }
 
@@ -141,11 +146,13 @@ export function mergeLiq3dBalls(
   }
   const cap = Math.max(1, Math.trunc(maxBalls))
   const sorted = [...byId.values()].sort(compareLiq3dBalls)
-  const dropped = Math.max(0, sorted.length - cap)
+  const droppedCount = Math.max(0, sorted.length - cap)
+  const droppedBalls = droppedCount > 0 ? sorted.slice(0, droppedCount) : []
   return {
-    balls: dropped > 0 ? sorted.slice(dropped) : sorted,
+    balls: droppedCount > 0 ? sorted.slice(droppedCount) : sorted,
     added,
-    dropped,
+    droppedBalls,
+    dropped: droppedCount,
   }
 }
 
