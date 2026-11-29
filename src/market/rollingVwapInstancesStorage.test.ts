@@ -88,8 +88,34 @@ describe('rollingVwapInstancesStorage', () => {
       multiplier2: 0,
       multiplier3: 2,
     })
+    // The legacy shared Background seeds all three pairs in memory.
+    assert.deepEqual(loaded[0].settings.bandFillColors, {
+      band1: '#334455',
+      band2: '#334455',
+      band3: '#334455',
+    })
+    assert.deepEqual(loaded[0].settings.bandFillOpacities, {
+      band1: 40,
+      band2: 40,
+      band3: 40,
+    })
     // Loading sanitizes in memory only; no eager migration write occurs.
     assert.equal(memory.get(WIDGET_ROLLING_VWAP_INSTANCES_STORAGE_KEY), raw)
+  })
+
+  it('persists independent per-band backgrounds next to the other settings', () => {
+    const panelId = 'panel-band-fills'
+    const instance = createRollingVwapInstance({ id: 'rv-fills', randomId: () => 'fills' })
+    instance.settings.bandFillColors = {
+      band1: '#ff0000',
+      band2: '#00ff00',
+      band3: '#0000ff',
+    }
+    instance.settings.bandFillOpacities = { band1: 0, band2: 25, band3: 80 }
+    saveWidgetRollingVwapInstances(panelId, [instance])
+    const loaded = loadWidgetRollingVwapInstances(panelId)[0]
+    assert.deepEqual(loaded.settings.bandFillColors, instance.settings.bandFillColors)
+    assert.deepEqual(loaded.settings.bandFillOpacities, instance.settings.bandFillOpacities)
   })
 
   it('persists percentage mode and keeps the stdev multipliers on save', () => {

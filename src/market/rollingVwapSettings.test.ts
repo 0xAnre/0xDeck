@@ -7,6 +7,8 @@ import {
   DEFAULT_ROLLING_VWAP_BAND_LINE_STYLE,
   DEFAULT_ROLLING_VWAP_BAND_LINE_STYLES,
   DEFAULT_ROLLING_VWAP_BAND_LINE_WIDTHS,
+  DEFAULT_ROLLING_VWAP_BAND_FILL_COLORS,
+  DEFAULT_ROLLING_VWAP_BAND_FILL_OPACITIES,
   DEFAULT_ROLLING_VWAP_BAND_OPACITIES,
   DEFAULT_ROLLING_VWAP_FILL_COLOR,
   DEFAULT_ROLLING_VWAP_FILL_OPACITY,
@@ -18,7 +20,7 @@ import {
   isRollingVwapLineWidth,
   ROLLING_VWAP_LINE_WIDTHS,
   resolveRollingVwapBandDistances,
-  resolveRollingVwapBandFillStyle,
+  resolveRollingVwapBandFillStyles,
   rollingVwapCenterLineRgbaColor,
   sanitizeRollingVwapSettings,
   withRollingVwapBandType,
@@ -68,6 +70,14 @@ describe('createDefaultRollingVwapSettings', () => {
     assert.equal(DEFAULT_ROLLING_VWAP_BAND_LINE_STYLE, 'solid')
     assert.equal(settings.fillColor, DEFAULT_ROLLING_VWAP_FILL_COLOR)
     assert.equal(settings.fillOpacity, DEFAULT_ROLLING_VWAP_FILL_OPACITY)
+    assert.deepEqual(settings.bandFillColors, DEFAULT_ROLLING_VWAP_BAND_FILL_COLORS)
+    assert.deepEqual(settings.bandFillOpacities, DEFAULT_ROLLING_VWAP_BAND_FILL_OPACITIES)
+    assert.deepEqual(settings.bandFillColors, {
+      band1: DEFAULT_ROLLING_VWAP_FILL_COLOR,
+      band2: DEFAULT_ROLLING_VWAP_FILL_COLOR,
+      band3: DEFAULT_ROLLING_VWAP_FILL_COLOR,
+    })
+    assert.deepEqual(settings.bandFillOpacities, { band1: 15, band2: 15, band3: 15 })
     assert.equal(settings.lineWidth, DEFAULT_ROLLING_VWAP_LINE_WIDTH)
     assert.equal(settings.lineColor, DEFAULT_ROLLING_VWAP_LINE_COLOR)
     assert.equal(settings.lineOpacity, DEFAULT_ROLLING_VWAP_LINE_OPACITY)
@@ -114,22 +124,34 @@ describe('sanitizeRollingVwapSettings', () => {
     assert.equal(result.fixedTimePeriod.days, 1)
   })
 
-  it('loads legacy records without fill fields using the shared fill default', () => {
+  it('seeds legacy records without per-band fill fields from the shared fill', () => {
     const result = sanitizeRollingVwapSettings({
       minBars: 12,
       bandColors: { band1: '#111111', band2: '#222222', band3: '#333333' },
     })
     assert.equal(result.fillColor, DEFAULT_ROLLING_VWAP_FILL_COLOR)
     assert.equal(result.fillOpacity, DEFAULT_ROLLING_VWAP_FILL_OPACITY)
+    assert.deepEqual(result.bandFillColors, {
+      band1: DEFAULT_ROLLING_VWAP_FILL_COLOR,
+      band2: DEFAULT_ROLLING_VWAP_FILL_COLOR,
+      band3: DEFAULT_ROLLING_VWAP_FILL_COLOR,
+    })
+    assert.deepEqual(result.bandFillOpacities, { band1: 15, band2: 15, band3: 15 })
   })
 
-  it('persists a valid fill color and opacity', () => {
+  it('persists legacy fill values and seeds every band from them', () => {
     const result = sanitizeRollingVwapSettings({
       fillColor: '#123456',
       fillOpacity: 0,
     })
     assert.equal(result.fillColor, '#123456')
     assert.equal(result.fillOpacity, 0)
+    assert.deepEqual(result.bandFillColors, {
+      band1: '#123456',
+      band2: '#123456',
+      band3: '#123456',
+    })
+    assert.deepEqual(result.bandFillOpacities, { band1: 0, band2: 0, band3: 0 })
     assert.equal(
       sanitizeRollingVwapSettings({ fillOpacity: 100 }).fillOpacity,
       100,
@@ -140,20 +162,63 @@ describe('sanitizeRollingVwapSettings', () => {
     )
   })
 
-  it('replaces invalid fill fields individually', () => {
+  it('keeps explicit per-band fill values and only seeds missing/invalid fields', () => {
     const result = sanitizeRollingVwapSettings({
-      fillColor: 'rgba(1, 2, 3, 0.5)',
-      fillOpacity: 101,
+      fillColor: '#123456',
+      fillOpacity: 40,
+      bandFillColors: { band1: '#ff0000', band2: 'nope', band3: '#0000ff' },
+      bandFillOpacities: { band1: 0, band2: 250, band3: 62.5 },
     })
-    assert.equal(result.fillColor, DEFAULT_ROLLING_VWAP_FILL_COLOR)
-    assert.equal(result.fillOpacity, DEFAULT_ROLLING_VWAP_FILL_OPACITY)
+    // Explicit valid values win even though the legacy value differs.
+    assert.deepEqual(result.bandFillColors, {
+      band1: '#ff0000',
+      band2: '#123456',
+      band3: '#0000ff',
+    })
+    assert.deepEqual(result.bandFillOpacities, {
+      band1: 0,
+      band2: 40,
+      band3: 62.5,
+    })
+    // The legacy fields themselves are preserved for a backwards-compatible seed.
+    assert.equal(result.fillColor, '#123456')
+    assert.equal(result.fillOpacity, 40)
 
     const partial = sanitizeRollingVwapSettings({
       fillColor: '#abcdef',
       fillOpacity: -1,
+      bandFillColors: { band1: '#111111' },
+      bandFillOpacities: { band3: 20 },
     })
     assert.equal(partial.fillColor, '#abcdef')
     assert.equal(partial.fillOpacity, DEFAULT_ROLLING_VWAP_FILL_OPACITY)
+    assert.deepEqual(partial.bandFillColors, {
+      band1: '#111111',
+      band2: '#abcdef',
+      band3: '#abcdef',
+    })
+    assert.deepEqual(partial.bandFillOpacities, {
+      band1: DEFAULT_ROLLING_VWAP_FILL_OPACITY,
+      band2: DEFAULT_ROLLING_VWAP_FILL_OPACITY,
+      band3: 20,
+    })
+  })
+
+  it('keeps invalid per-band fill fields independent of valid siblings', () => {
+    const result = sanitizeRollingVwapSettings({
+      bandFillColors: { band1: '#112233', band2: 42, band3: '#445566' },
+      bandFillOpacities: { band1: 100, band2: '25', band3: 0 },
+    })
+    assert.deepEqual(result.bandFillColors, {
+      band1: '#112233',
+      band2: DEFAULT_ROLLING_VWAP_FILL_COLOR,
+      band3: '#445566',
+    })
+    assert.deepEqual(result.bandFillOpacities, {
+      band1: 100,
+      band2: DEFAULT_ROLLING_VWAP_FILL_OPACITY,
+      band3: 0,
+    })
   })
 
   it('replaces invalid fields individually', () => {
@@ -319,6 +384,8 @@ describe('sanitizeRollingVwapSettings', () => {
       bandPercentages: { band1: 2.5, band2: 0, band3: 12.75 },
       minBars: 13,
       bandLineWidths: { band1: 2, band2: 3, band3: 4 },
+      bandFillColors: { band1: '#ff0000', band2: '#00ff00', band3: '#0000ff' },
+      bandFillOpacities: { band1: 40, band2: 0, band3: 25 },
     })
     assert.deepEqual(sanitizeRollingVwapSettings(saved), saved)
   })
@@ -464,6 +531,16 @@ describe('rolling VWAP band type settings', () => {
     assert.deepEqual(legacyRecord, snapshot)
     assert.equal('bandType' in legacyRecord, false)
     assert.equal('bandPercentages' in legacyRecord, false)
+    assert.equal('bandFillColors' in legacyRecord, false)
+    assert.equal('bandFillOpacities' in legacyRecord, false)
+    // The stored general Background seeds all three pairs in memory, so the
+    // pre-extension appearance renders exactly as before.
+    assert.deepEqual(settings.bandFillColors, {
+      band1: '#334455',
+      band2: '#334455',
+      band3: '#334455',
+    })
+    assert.deepEqual(settings.bandFillOpacities, { band1: 40, band2: 40, band3: 40 })
   })
 
   it('persists mode and percentage values alongside untouched multipliers', () => {
@@ -509,14 +586,20 @@ describe('rolling VWAP band type settings', () => {
     const base = createDefaultRollingVwapSettings()
     base.multipliers = { multiplier1: 1, multiplier2: 2, multiplier3: 0 }
     base.bandPercentages = { band1: 1.5, band2: 0, band3: 8.25 }
+    base.bandFillColors = { band1: '#ff0000', band2: '#00ff00', band3: '#0000ff' }
+    base.bandFillOpacities = { band1: 0, band2: 30, band3: 60 }
     const percentage = withRollingVwapBandType(base, 'percentage')
     assert.equal(percentage.bandType, 'percentage')
     assert.deepEqual(percentage.multipliers, base.multipliers)
     assert.deepEqual(percentage.bandPercentages, base.bandPercentages)
+    assert.deepEqual(percentage.bandFillColors, base.bandFillColors)
+    assert.deepEqual(percentage.bandFillOpacities, base.bandFillOpacities)
     const backToStdev = withRollingVwapBandType(percentage, 'stdev')
     assert.equal(backToStdev.bandType, 'stdev')
     assert.deepEqual(backToStdev.multipliers, base.multipliers)
     assert.deepEqual(backToStdev.bandPercentages, base.bandPercentages)
+    assert.deepEqual(backToStdev.bandFillColors, base.bandFillColors)
+    assert.deepEqual(backToStdev.bandFillOpacities, base.bandFillOpacities)
     // The original draft object is not mutated (Cancel keeps its snapshot).
     assert.equal(base.bandType, 'stdev')
   })
@@ -590,33 +673,69 @@ describe('rollingVwapCenterLineRgbaColor', () => {
   })
 })
 
-describe('resolveRollingVwapBandFillStyle', () => {
+describe('resolveRollingVwapBandFillStyles', () => {
   it('resolves the Rolling VWAP fill default for missing fields', () => {
-    assert.equal(
-      resolveRollingVwapBandFillStyle({}),
-      'rgba(163, 163, 163, 0.15)',
-    )
-    assert.equal(
-      resolveRollingVwapBandFillStyle({ fillColor: 'bad', fillOpacity: 250 }),
-      'rgba(163, 163, 163, 0.15)',
-    )
-  })
-
-  it('folds a custom color and opacity into rgba', () => {
-    assert.equal(
-      resolveRollingVwapBandFillStyle({ fillColor: '#123456', fillOpacity: 60 }),
-      'rgba(18, 52, 86, 0.6)',
-    )
-    assert.equal(
-      resolveRollingVwapBandFillStyle({ fillColor: '#ffffff', fillOpacity: 100 }),
-      '#ffffff',
+    const defaults = resolveRollingVwapBandFillStyles({})
+    assert.deepEqual(defaults, {
+      band1: 'rgba(163, 163, 163, 0.15)',
+      band2: 'rgba(163, 163, 163, 0.15)',
+      band3: 'rgba(163, 163, 163, 0.15)',
+    })
+    assert.deepEqual(
+      resolveRollingVwapBandFillStyles({ fillColor: 'bad', fillOpacity: 250 }),
+      defaults,
     )
   })
 
-  it('resolves 0% to a fully transparent fill', () => {
+  it('seeds every pair from the legacy shared fill', () => {
+    assert.deepEqual(
+      resolveRollingVwapBandFillStyles({ fillColor: '#123456', fillOpacity: 60 }),
+      {
+        band1: 'rgba(18, 52, 86, 0.6)',
+        band2: 'rgba(18, 52, 86, 0.6)',
+        band3: 'rgba(18, 52, 86, 0.6)',
+      },
+    )
+  })
+
+  it('lets an explicit per-band value override the legacy seed', () => {
+    const fills = resolveRollingVwapBandFillStyles({
+      fillColor: '#123456',
+      fillOpacity: 60,
+      bandFillColors: { band1: '#ff0000', band2: '#00ff00', band3: '#0000ff' },
+      bandFillOpacities: { band1: 0, band2: 30, band3: 100 },
+    })
+    assert.deepEqual(fills, {
+      band1: 'rgba(255, 0, 0, 0)',
+      band2: 'rgba(0, 255, 0, 0.3)',
+      band3: '#0000ff',
+    })
+    // A partial/invalid band field falls back to the legacy seed, not to a sibling.
+    assert.deepEqual(
+      resolveRollingVwapBandFillStyles({
+        fillColor: '#123456',
+        fillOpacity: 40,
+        bandFillColors: { band1: '#ff0000', band2: 'bad', band3: '#0000ff' },
+        bandFillOpacities: { band1: 0, band2: 250, band3: 20 },
+      }),
+      {
+        band1: 'rgba(255, 0, 0, 0)',
+        band2: 'rgba(18, 52, 86, 0.4)',
+        band3: 'rgba(0, 0, 255, 0.2)',
+      },
+    )
+  })
+
+  it('renders a legacy record exactly like its in-memory seeded bands', () => {
+    const legacy = { fillColor: '#334455', fillOpacity: 37.5 }
+    const seeded = sanitizeRollingVwapSettings(legacy)
+    assert.deepEqual(
+      resolveRollingVwapBandFillStyles(legacy),
+      resolveRollingVwapBandFillStyles(seeded),
+    )
     assert.equal(
-      resolveRollingVwapBandFillStyle({ fillColor: '#123456', fillOpacity: 0 }),
-      'rgba(18, 52, 86, 0)',
+      new Set(Object.values(resolveRollingVwapBandFillStyles(legacy))).size,
+      1,
     )
   })
 })

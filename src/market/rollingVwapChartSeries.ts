@@ -13,7 +13,7 @@ import {
   DEFAULT_ROLLING_VWAP_LINE_STYLE,
   DEFAULT_ROLLING_VWAP_LINE_WIDTH,
   resolveRollingVwapBandDistances,
-  resolveRollingVwapBandFillStyle,
+  resolveRollingVwapBandFillStyles,
   rollingVwapCenterLineRgbaColor,
   type RollingVwapBandColors,
   type RollingVwapLineStyle,
@@ -91,15 +91,22 @@ export type RollingVwapChartSeriesBundle = {
   bands: RollingVwapBandSeriesAttachment
 }
 
-/** Applies the instance's one Background color + opacity to all three band fills. */
-export function applyRollingVwapChartBandFillStyle(
+/** Applies each band pair's own Background color + opacity to its fill. */
+export function applyRollingVwapChartBandFillStyles(
   bundle: RollingVwapChartSeriesBundle,
-  settings: Pick<RollingVwapSettings, 'fillColor' | 'fillOpacity'>,
+  settings: Pick<
+    RollingVwapSettings,
+    'bandFillColors' | 'bandFillOpacities' | 'fillColor' | 'fillOpacity'
+  >,
 ): void {
   const style = bundle.bands.getStyle()
-  const fillStyle = resolveRollingVwapBandFillStyle(settings)
-  if (style.fillStyle === fillStyle) return
-  bundle.bands.setStyle({ ...style, fillStyle })
+  const fills = resolveRollingVwapBandFillStyles(settings)
+  const changed =
+    style.fills.band1 !== fills.band1 ||
+    style.fills.band2 !== fills.band2 ||
+    style.fills.band3 !== fills.band3
+  if (!changed) return
+  bundle.bands.setStyle({ ...style, fills })
 }
 
 /** Band color with its own opacity folded into the CSS color string. */

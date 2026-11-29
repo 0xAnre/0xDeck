@@ -238,19 +238,6 @@ function RollingVwapSettingsDialogBody({
                 ? 'Upper = VWAP × (1 + p/100), lower = VWAP × (1 − p/100). A 0 distance hides that band pair.'
                 : 'Upper = VWAP + σ × multiplier, lower = VWAP − σ × multiplier. A 0 multiplier hides that band pair.'}
             </p>
-            <ColorOpacityField
-              id="rolling-vwap-fill-color"
-              opacityId="rolling-vwap-fill-opacity"
-              label="Background"
-              color={draft.fillColor}
-              opacityPercent={draft.fillOpacity}
-              onColorChange={(fillColor) =>
-                setDraft((current) => ({ ...current, fillColor }))
-              }
-              onOpacityChange={(fillOpacity) =>
-                setDraft((current) => ({ ...current, fillOpacity }))
-              }
-            />
             {(['Band 1', 'Band 2', 'Band 3'] as const).map((label, index) => {
               const bandKey = `band${index + 1}` as 'band1' | 'band2' | 'band3'
               const multKey = `multiplier${index + 1}` as keyof RollingVwapSettings['multipliers']
@@ -331,6 +318,26 @@ function RollingVwapSettingsDialogBody({
                       setDraft((current) => ({
                         ...current,
                         bandLineWidths: { ...current.bandLineWidths, [bandKey]: lineWidth },
+                      }))
+                    }
+                  />
+                  {/* Pair Background: its own color + opacity for this band's
+                      upper/lower fill, separate from the outline Color above. */}
+                  <ColorOpacityField
+                    id={`rolling-vwap-${bandKey}-fill-color`}
+                    label="Background"
+                    color={draft.bandFillColors[bandKey]}
+                    opacityPercent={draft.bandFillOpacities[bandKey]}
+                    onColorChange={(color) =>
+                      setDraft((current) => ({
+                        ...current,
+                        bandFillColors: { ...current.bandFillColors, [bandKey]: color },
+                      }))
+                    }
+                    onOpacityChange={(opacity) =>
+                      setDraft((current) => ({
+                        ...current,
+                        bandFillOpacities: { ...current.bandFillOpacities, [bandKey]: opacity },
                       }))
                     }
                   />

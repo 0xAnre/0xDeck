@@ -683,7 +683,20 @@ test.describe('Rolling VWAP percentage bands (#282)', () => {
     const beforeNoop = JSON.parse((await readStoredRaw(page)) ?? '{}')
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
-    expect(JSON.parse((await readStoredRaw(page)) ?? '{}')).toEqual(beforeNoop)
+    const afterNoop = JSON.parse((await readStoredRaw(page)) ?? '{}')
+    const beforeSettings = beforeNoop[PANEL_ID][0].settings as Record<string, unknown>
+    const afterSettings = afterNoop[PANEL_ID][0].settings as Record<string, unknown>
+    // A no-op Save keeps every previously stored value; it only materialises
+    // the per-band Background fields seeded from the legacy shared fill.
+    for (const [key, value] of Object.entries(beforeSettings)) {
+      expect(afterSettings[key]).toEqual(value)
+    }
+    expect(afterSettings.bandFillColors).toEqual({
+      band1: '#A3A3A3',
+      band2: '#A3A3A3',
+      band3: '#A3A3A3',
+    })
+    expect(afterSettings.bandFillOpacities).toEqual({ band1: 0, band2: 0, band3: 0 })
     const probeNoop = await probeBands(page, { red: BAND_RED })
     expectNear(probeNoop.bands.red.upperY, probeBefore.bands.red.upperY)
   })
