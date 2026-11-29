@@ -134,7 +134,7 @@ Requires the backend on port **57342** (Vite proxies `/api` from **57341**).
 
 ## 3D Liquidations widget
 
-A **separate** widget (template id `3d-liquidations`, add as many from the **Widgets** menu as you need) that draws the last **8 visible** Binance USD-M `BTCUSDT` candles as glass prisms (scroll back for older loaded candles) and **one ball per real liquidation event**. Ball height is the event's real execution price, ball volume is its real USD notional, and the colour names the liquidated side: **red = long liquidation (forced SELL)**, **green = short liquidation (forced BUY)**. It is not a BTC Perp chart mode and never changes Perp panels, indicators, tools or settings.
+A **separate** widget (template id `3d-liquidations`, add as many from the **Widgets** menu as you need) that draws real Binance USD-M `BTCUSDT` candles as glass prisms — the home layout frames 8 slots with the forming candle near the right, the camera decides how many loaded candles are on screen, and **every candle whose geometry intersects the frame is drawn** (scroll back through the loaded history, or zoom out) — with **one ball per real liquidation event**. Ball height is the event's real execution price, ball volume is its real USD notional, and the colour names the liquidated side: **red = long liquidation (forced SELL)**, **green = short liquidation (forced BUY)**. It is not a BTC Perp chart mode and never changes Perp panels, indicators, tools or settings.
 
 | Topic | Behavior |
 |-------|----------|

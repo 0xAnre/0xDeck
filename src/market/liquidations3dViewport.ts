@@ -1,22 +1,20 @@
 /**
- * Visible-candle range math for the 3D Liquidations scene (Issue #284, zoom scope).
+ * Visible-candle range math for the 3D Liquidations scene (Issue #284, framing).
  *
  * The scene is an orthographic camera: the plain wheel zooms it, and the candles
  * whose slots fall inside the canvas are the candles that get a view and a ball
  * pool. There is no fixed "8 candles" data window — 8 is the *home layout* slot
- * count, and the frame is sampled with a one-slot margin, so a default view
+ * count, and the frame is sampled with a geometry-derived pad, so a default view
  * normally draws a few more than 8, zooming in draws fewer and zooming out draws
- * more up to the render budget. Only in-frame candles are processed; the retained
- * history behind them is untouched.
+ * more, with no candle-count cap at all.
+ *
+ * Culling is geometric only: a candle is drawn while any of its geometry (body,
+ * wick, depth under the oblique projection) intersects the padded frame, so a
+ * zoomed-out or orbited frame never spends a "budget" on empty future slots and
+ * never hides a candle that is on screen.
  *
  * This module is pure and mirrors the scene's exact arithmetic, so the "visible
  * count" the UI shows and the views the scene creates cannot drift apart.
- *
- * The render budget is applied to **loaded candles**, never to slot positions: a
- * zoomed-out or orbited frame mostly contains future/empty slots, and spending the
- * safety-ceiling budget on those, which starved real candles that were on screen (the reported
- * "57 candles in frame, 10 drawn" defect). `liq3dBudgetViews()` therefore takes the
- * loaded candles the frame actually intersects and keeps the newest 40 of them.
  */
 
 export type Liq3dViewRangeInput = {

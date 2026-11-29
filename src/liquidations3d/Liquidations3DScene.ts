@@ -1192,8 +1192,8 @@ export class Liquidations3DScene {
         const open = k * this.intervalMs
         if (this.klineAt(open)) loaded.push(k)
       }
-      // The budget is the loaded candles this frame intersects, bounded only by the
-      // visible-window safety ceiling — never by an arbitrary 40-candle data window.
+      // Every loaded candle this frame intersects is drawn: culling is geometric
+      // only, never a count budget on candles.
       // No cap: every loaded candle the padded frame intersects is drawn.
       for (const k of loaded) wanted.add(k * this.intervalMs)
       this.frameLoadedCandles = loaded.length

@@ -68,7 +68,7 @@ Runtime adapters configure how a particular agent tool loads these rules; the sh
 | Notes | localStorage | Markdown edit + preview |
 | Market Times | — | Exchange sessions, open/close countdown |
 | BTC Perp | REST klines + WebSocket relay (Binance USD-M / Hyperliquid); Position Markers from the global Hyperliquid/Lighter wallet; opt-in live Liquidation Levels from MarketLens Hyperliquid L4 | Candles, indicators, rolling VWAP overlays, FRVP / rectangle / line / anchored VWAP tools, Entry/Close markers, open-position liquidation-price profile |
-| 3D Liquidations | REST klines + shared kline relay + liquidation relay/history | Glass candles with one ball per real liquidation event at its real execution price; `1m`–`4h`, price-true `Pinned`/`Axis` layouts, wheel/`−`/`+` zoom changing the visible candle count (40-view budget disclosed), recorded-event replay, lazy three.js chunk, honest partial/unavailable states |
+| 3D Liquidations | REST klines + shared kline relay + liquidation relay/history | Glass candles with one ball per real liquidation event at its real execution price; `1m`–`4h`, price-true `Pinned`/`Axis` layouts, wheel/`−`/`+` time zoom with a fitted price axis and every in-frame loaded candle drawn (no candle-count cap), recorded-event replay, lazy three.js chunk, honest partial/unavailable states |
 
 ## Data layout
 
