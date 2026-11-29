@@ -12,8 +12,7 @@ import {
   DEFAULT_ROLLING_VWAP_LINE_OPACITY,
   DEFAULT_ROLLING_VWAP_LINE_STYLE,
   DEFAULT_ROLLING_VWAP_LINE_WIDTH,
-  resolveRollingVwapBandDistances,
-  resolveRollingVwapBandFillStyles,
+  resolveRollingVwapBandFillStyle,
   rollingVwapCenterLineRgbaColor,
   type RollingVwapBandColors,
   type RollingVwapLineStyle,
@@ -91,22 +90,15 @@ export type RollingVwapChartSeriesBundle = {
   bands: RollingVwapBandSeriesAttachment
 }
 
-/** Applies each band pair's own Background color + opacity to its fill. */
-export function applyRollingVwapChartBandFillStyles(
+/** Applies the instance's one Background color + opacity to all three band fills. */
+export function applyRollingVwapChartBandFillStyle(
   bundle: RollingVwapChartSeriesBundle,
-  settings: Pick<
-    RollingVwapSettings,
-    'bandFillColors' | 'bandFillOpacities' | 'fillColor' | 'fillOpacity'
-  >,
+  settings: Pick<RollingVwapSettings, 'fillColor' | 'fillOpacity'>,
 ): void {
   const style = bundle.bands.getStyle()
-  const fills = resolveRollingVwapBandFillStyles(settings)
-  const changed =
-    style.fills.band1 !== fills.band1 ||
-    style.fills.band2 !== fills.band2 ||
-    style.fills.band3 !== fills.band3
-  if (!changed) return
-  bundle.bands.setStyle({ ...style, fills })
+  const fillStyle = resolveRollingVwapBandFillStyle(settings)
+  if (style.fillStyle === fillStyle) return
+  bundle.bands.setStyle({ ...style, fillStyle })
 }
 
 /** Band color with its own opacity folded into the CSS color string. */
@@ -296,8 +288,8 @@ export function updateRollingVwapChartSeriesLast(
   bundle.bands.updateLastPoint(point)
 }
 
-function bandPairVisible(instanceVisible: boolean, distance: number): boolean {
-  return instanceVisible && distance > 0
+function bandPairVisible(instanceVisible: boolean, multiplier: number): boolean {
+  return instanceVisible && multiplier > 0
 }
 
 /** Resolved compatibility for an instance on the active chart interval. */
@@ -325,11 +317,11 @@ export function setRollingVwapInstanceSeriesVisibility(
     priceLineVisible: false,
   })
 
-  const distances = resolveRollingVwapBandDistances(instance.settings)
+  const { multipliers } = instance.settings
   bundle.bands.setVisibility(instanceVisible, {
-    band1: bandPairVisible(instanceVisible, distances.band1),
-    band2: bandPairVisible(instanceVisible, distances.band2),
-    band3: bandPairVisible(instanceVisible, distances.band3),
+    band1: bandPairVisible(instanceVisible, multipliers.multiplier1),
+    band2: bandPairVisible(instanceVisible, multipliers.multiplier2),
+    band3: bandPairVisible(instanceVisible, multipliers.multiplier3),
   })
 }
 

@@ -589,6 +589,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       className="flex h-full min-h-0 w-full flex-col gap-1.5"
       data-liq3d-panel={panelId}
       data-liq3d-stats={liq3dBudgetSnapshot(stats.budget)}
+      data-liq3d-counters={`{"loaded":${counters.loaded},"evicted":${counters.evicted},"retained":${stats.budget.retainedBalls}}`}
     >
       <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5">
         <ToggleGroup

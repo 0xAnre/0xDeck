@@ -1,11 +1,8 @@
 import { marketStyleColorWithOpacity } from './marketStylePalette.ts'
 import type { RollingVwapPoint } from './rollingVwap.ts'
 import {
-  resolveRollingVwapBandFillStyles,
+  resolveRollingVwapBandFillStyle,
   type RollingVwapBandColors,
-  type RollingVwapBandFillColors,
-  type RollingVwapBandFillOpacities,
-  type RollingVwapBandFills,
   type RollingVwapBandLineStyles,
   type RollingVwapBandLineWidths,
   type RollingVwapBandOpacities,
@@ -81,11 +78,8 @@ export type RollingVwapBandStyle = {
   bandOpacities: RollingVwapBandOpacities
   bandLineStyles: RollingVwapBandLineStyles
   bandLineWidths: RollingVwapBandLineWidths
-  bandFillColors: RollingVwapBandFillColors
-  bandFillOpacities: RollingVwapBandFillOpacities
-  /** Legacy shared fill; only a fallback seed for missing per-band fields. */
-  fillColor?: string
-  fillOpacity?: number
+  fillColor: string
+  fillOpacity: number
 }
 
 /** Resolved style for one outline: color already carries its own opacity. */
@@ -97,8 +91,8 @@ export type RollingVwapBandOutlineStyle = {
 
 export type RollingVwapBandPrimitiveStyle = {
   outlines: Record<RollingVwapBandValueKey, RollingVwapBandOutlineStyle>
-  /** One resolved Background (color + opacity) per band pair. */
-  fills: RollingVwapBandFills
+  /** One shared band-pair fill color for bands 1–3, resolved with its opacity. */
+  fillStyle: string
 }
 
 export function resolveRollingVwapBandOutlineStyle(
@@ -123,7 +117,7 @@ export function resolveRollingVwapBandPrimitiveStyle(
   for (const key of ROLLING_VWAP_BAND_VALUE_KEYS) {
     outlines[key] = resolveRollingVwapBandOutlineStyle(bandStyle, key)
   }
-  return { outlines, fills: resolveRollingVwapBandFillStyles(bandStyle) }
+  return { outlines, fillStyle: resolveRollingVwapBandFillStyle(bandStyle) }
 }
 
 /**
@@ -415,7 +409,7 @@ export function buildRollingVwapBandDrawModels(
       models.fills.push({
         band,
         polygon: contourForRun(fillRun, params.barSpacing),
-        fillStyle: style.fills[band],
+        fillStyle: style.fillStyle,
       })
       fillRun = []
     }

@@ -65,7 +65,7 @@ const CHART_CANDLES = LIQ3D_VISIBLE_CANDLES
 const MIN_RANGE_USD = 24
 /** Camera distance along +z; any value works for an orthographic camera, it just orbits. */
 const CAMERA_DISTANCE = 1000
-const MIN_ZOOM = 0.3
+const MIN_ZOOM = 0.2
 const MAX_ZOOM = 8
 
 export type CameraView = {

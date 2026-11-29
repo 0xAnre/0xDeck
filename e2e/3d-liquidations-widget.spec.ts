@@ -156,7 +156,7 @@ type MarketRouteLog = {
  */
 async function openLiquidationWorkspace(
   page: Page,
-  options: { withFiller?: boolean; relay?: 'real' | 'closed' } = {},
+  options: { withFiller?: boolean; relay?: 'real' | 'closed'; candleCount?: number } = {},
 ): Promise<{ panel: Locator; log: MarketRouteLog; sockets: SocketTracker }> {
   const log: MarketRouteLog = { klines: [], history: [] }
   const sockets = trackRelaySockets(page)
@@ -222,7 +222,7 @@ async function openLiquidationWorkspace(
         exchange: 'binance',
         symbol: 'BTCUSDT',
         interval,
-        candles: fixtureCandles(interval),
+        candles: fixtureCandles(interval, options.candleCount ?? FIXTURE_CANDLES),
         history_limit: null,
         available_from: null,
       },
@@ -548,10 +548,64 @@ test.describe('3D Liquidations widget', () => {
     ).toBeVisible()
   })
 
+  test('a dense candle draws at most 96 balls and discloses the held events', async ({ page }) => {
+    const injected = 120
+    await page.routeWebSocket('**/api/ws/**', (webSocket) => {
+      if (!webSocket.url().includes('liquidations')) return
+      setTimeout(() => {
+        const tradeTime = ANCHOR - 5 * MINUTE
+        for (let index = 0; index < injected; index += 1) {
+          webSocket.send(
+            JSON.stringify({
+              type: 'event',
+              channel: 'binance.usdm.btcusdt.liquidations',
+              timestamp: new Date().toISOString(),
+              payload: {
+                exchange: 'binance',
+                symbol: 'BTCUSDT',
+                side: index % 2 === 0 ? 'long' : 'short',
+                price: 80_040,
+                quantity: 0.1,
+                notional: 8_000,
+                time: tradeTime + index,
+                trade_time: tradeTime + index,
+                id: `dense-${index}`,
+              },
+            }),
+          )
+        }
+      }, 2_500)
+    })
+    const { panel } = await openLiquidationWorkspace(page)
+    await waitForScene(panel)
+
+    // Six history events + 120 live events share one candle: 96 are drawn, 30 held.
+    await expect
+      .poll(async () => (await readBudget(panel))?.retainedBalls ?? 0, {
+        message: 'every dense event should be retained',
+      })
+      .toBe(injected + 6)
+    // Balls are deliberately poured in (not instant), so wait for the pool to fill.
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0, {
+        message: 'the dense candle should fill its 96-ball draw budget',
+        timeout: 20_000,
+      })
+      .toBe(96)
+    const budget = await readBudget(panel)
+    expect(budget?.cappedBalls).toBe(30)
+    expect(budget?.cappedCandles).toBe(1)
+    await expect(panel.getByText(/Draw cap: 1 visible candle can draw at most 96 events/)).toBeVisible()
+    await expect(panel.getByText(/30 retained event\(s\) are held but not drawn/)).toBeVisible()
+  })
+
   test('zooming changes the visible candle count without refetching or re-walking history', async ({
     page,
   }) => {
-    const { panel, log } = await openLiquidationWorkspace(page, { relay: 'closed' })
+    const { panel, log } = await openLiquidationWorkspace(page, {
+      relay: 'closed',
+      candleCount: 60,
+    })
     await waitForScene(panel)
     await expect
       .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0)
@@ -565,7 +619,7 @@ test.describe('3D Liquidations widget', () => {
     // At the home layout the frame includes a one-slot margin, so the real count is
     // a few more than the 8 slots — and never a hardcoded 8 in the label.
     expect(initialCandles).toBeGreaterThan(0)
-    expect(initialCandles).toBeLessThanOrEqual(12)
+    expect(initialCandles).toBeLessThanOrEqual(60)
 
     await panel.locator('canvas').hover()
 
@@ -594,8 +648,14 @@ test.describe('3D Liquidations widget', () => {
         message: 'a fully zoomed-out frame should show more candles than the default',
       })
       .toBeGreaterThan(initialCandles)
-    const zoomedOut = (await readBudget(panel))?.renderedCandles ?? 0
+    const zoomedOutBudget = await readBudget(panel)
+    const zoomedOut = zoomedOutBudget?.renderedCandles ?? 0
     expect(zoomedOut).toBeLessThanOrEqual(40)
+    // 60 loaded candles at maximum zoom-out overflow the 40-view budget: the scene
+    // discloses the skipped in-frame candles instead of silently dropping them.
+    expect(zoomedOutBudget?.viewCappedCandles ?? 0).toBeGreaterThan(0)
+    await expect(panel.getByText(/View budget: this zoomed-out frame contains/)).toBeVisible()
+    await expect(panel.getByText(/retained, not discarded/)).toBeVisible()
 
     // A zoom is a camera change: no new plain klines request, no re-walk, same events.
     expect(plainKlineRequests()).toBe(plainBefore)

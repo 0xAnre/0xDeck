@@ -52,7 +52,7 @@ describe('liq3dBallCapNotice', () => {
     )
     assert.match(notice ?? '', /54 retained event\(s\) are held but not drawn/)
     assert.match(notice ?? '', /2 visible candles/)
-    assert.match(notice ?? '', new RegExp(`at most ${LIQ3D_BALLS_PER_CANDLE} events each`))
+    assert.match(notice ?? '', new RegExp(`can draw at most ${LIQ3D_BALLS_PER_CANDLE} events each`))
   })
 })
 

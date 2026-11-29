@@ -1,10 +1,10 @@
 import * as THREE from 'three'
-import { liq3dBallRadiusPx } from '@/market/liquidations3d'
+import { liq3dBallRadiusPx } from '../market/liquidations3d.ts'
 import type {
   Liq3dBall,
   Liq3dBallMode,
   Liq3dSide,
-} from '@/market/liquidations3dTypes'
+} from '../market/liquidations3dTypes.ts'
 
 /**
  * One candle's ball pool: the physics container for **one real liquidation event

@@ -1,17 +1,11 @@
 import {
   computeRollingVwapForInterval,
-  DEFAULT_ROLLING_VWAP_BAND_PERCENTAGES,
-  DEFAULT_ROLLING_VWAP_BAND_TYPE,
   DEFAULT_ROLLING_VWAP_FIXED_TIME_PERIOD,
   DEFAULT_ROLLING_VWAP_MIN_BARS,
   DEFAULT_ROLLING_VWAP_STDEV_MULTIPLIERS,
   isRollingVwapMinBars,
-  sanitizeRollingVwapBandPercentages,
-  sanitizeRollingVwapBandType,
   sanitizeRollingVwapFixedTimePeriod,
   sanitizeRollingVwapStdevMultipliers,
-  type RollingVwapBandPercentages,
-  type RollingVwapBandType,
   type RollingVwapFixedTimePeriod,
   type RollingVwapPoint,
   type RollingVwapStdevMultipliers,
@@ -60,20 +54,6 @@ export type RollingVwapBandLineWidths = {
   band1: RollingVwapLineWidth
   band2: RollingVwapLineWidth
   band3: RollingVwapLineWidth
-}
-
-/** Independent Background color per band pair (not per upper/lower outline). */
-export type RollingVwapBandFillColors = {
-  band1: string
-  band2: string
-  band3: string
-}
-
-/** Independent 0–100 Background opacity per band pair. */
-export type RollingVwapBandFillOpacities = {
-  band1: number
-  band2: number
-  band3: number
 }
 
 export const ROLLING_VWAP_LINE_WIDTHS = LINE_CHART_STROKE_WIDTHS
@@ -131,28 +111,15 @@ export function rollingVwapCenterLineRgbaColor(lineColor: string, lineOpacity: n
 export type RollingVwapSettings = {
   fixedTimePeriod: RollingVwapFixedTimePeriod
   minBars: number
-  /** Selects which of `multipliers` / `bandPercentages` positions the bands. */
-  bandType: RollingVwapBandType
-  /** Standard-deviation band offsets. Kept while percentage mode is active. */
   multipliers: RollingVwapStdevMultipliers
-  /** Percentage-of-VWAP band offsets. Kept while standard-deviation mode is active. */
-  bandPercentages: RollingVwapBandPercentages
   bandColors: RollingVwapBandColors
   bandOpacities: RollingVwapBandOpacities
   bandLineStyles: RollingVwapBandLineStyles
   /** Independent width per deviation band; the center line keeps `lineWidth`. */
   bandLineWidths: RollingVwapBandLineWidths
-  /** Independent Background color per band pair. */
-  bandFillColors: RollingVwapBandFillColors
-  /** Independent Background opacity (0–100) per band pair. */
-  bandFillOpacities: RollingVwapBandFillOpacities
-  /**
-   * Legacy shared fill color. Retained only as the fallback seed for a missing
-   * or invalid per-band Background field; it never overrides an explicit band
-   * value and is not rendered on its own any more.
-   */
+  /** Shared band-pair fill color (one color for bands 1–3). */
   fillColor: string
-  /** Legacy shared fill opacity, retained as the same fallback seed. */
+  /** Shared band-pair fill opacity (0–100, one value for bands 1–3). */
   fillOpacity: number
   lineWidth: RollingVwapLineWidth
   lineColor: string
@@ -182,23 +149,6 @@ const DEFAULT_BAND_LINE_WIDTHS: RollingVwapBandLineWidths = {
   band1: DEFAULT_ROLLING_VWAP_LINE_WIDTH,
   band2: DEFAULT_ROLLING_VWAP_LINE_WIDTH,
   band3: DEFAULT_ROLLING_VWAP_LINE_WIDTH,
-}
-
-/**
- * The default appearance before this task is one shared Background across the
- * three pairs, so every seeded per-band Background starts from the same color
- * and opacity. Nested fills still compound exactly as before.
- */
-const DEFAULT_BAND_FILL_COLORS: RollingVwapBandFillColors = {
-  band1: DEFAULT_ROLLING_VWAP_FILL_COLOR,
-  band2: DEFAULT_ROLLING_VWAP_FILL_COLOR,
-  band3: DEFAULT_ROLLING_VWAP_FILL_COLOR,
-}
-
-const DEFAULT_BAND_FILL_OPACITIES: RollingVwapBandFillOpacities = {
-  band1: DEFAULT_ROLLING_VWAP_FILL_OPACITY,
-  band2: DEFAULT_ROLLING_VWAP_FILL_OPACITY,
-  band3: DEFAULT_ROLLING_VWAP_FILL_OPACITY,
 }
 
 /** Kept for existing call sites; delegates to the shared palette hex guard. */
@@ -237,30 +187,6 @@ function sanitizeBandLineStyles(
   }
 }
 
-function sanitizeBandFillColors(
-  value: unknown,
-  defaults: RollingVwapBandFillColors,
-): RollingVwapBandFillColors {
-  const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
-  return {
-    band1: isMarketStyleHexColor(record.band1) ? record.band1 : defaults.band1,
-    band2: isMarketStyleHexColor(record.band2) ? record.band2 : defaults.band2,
-    band3: isMarketStyleHexColor(record.band3) ? record.band3 : defaults.band3,
-  }
-}
-
-function sanitizeBandFillOpacities(
-  value: unknown,
-  defaults: RollingVwapBandFillOpacities,
-): RollingVwapBandFillOpacities {
-  const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
-  return {
-    band1: isMarketStyleOpacityPercent(record.band1) ? record.band1 : defaults.band1,
-    band2: isMarketStyleOpacityPercent(record.band2) ? record.band2 : defaults.band2,
-    band3: isMarketStyleOpacityPercent(record.band3) ? record.band3 : defaults.band3,
-  }
-}
-
 function sanitizeBandLineWidths(
   value: unknown,
   defaults: RollingVwapBandLineWidths,
@@ -278,15 +204,11 @@ export function createDefaultRollingVwapSettings(): RollingVwapSettings {
   return {
     fixedTimePeriod: { ...DEFAULT_ROLLING_VWAP_FIXED_TIME_PERIOD },
     minBars: DEFAULT_ROLLING_VWAP_MIN_BARS,
-    bandType: DEFAULT_ROLLING_VWAP_BAND_TYPE,
     multipliers: { ...DEFAULT_ROLLING_VWAP_STDEV_MULTIPLIERS },
-    bandPercentages: { ...DEFAULT_ROLLING_VWAP_BAND_PERCENTAGES },
     bandColors: { ...DEFAULT_BAND_COLORS },
     bandOpacities: { ...DEFAULT_BAND_OPACITIES },
     bandLineStyles: { ...DEFAULT_BAND_LINE_STYLES },
     bandLineWidths: { ...DEFAULT_BAND_LINE_WIDTHS },
-    bandFillColors: { ...DEFAULT_BAND_FILL_COLORS },
-    bandFillOpacities: { ...DEFAULT_BAND_FILL_OPACITIES },
     fillColor: DEFAULT_ROLLING_VWAP_FILL_COLOR,
     fillOpacity: DEFAULT_ROLLING_VWAP_FILL_OPACITY,
     lineWidth: DEFAULT_ROLLING_VWAP_LINE_WIDTH,
@@ -306,95 +228,24 @@ export const DEFAULT_ROLLING_VWAP_BAND_LINE_STYLES: RollingVwapBandLineStyles = 
 export const DEFAULT_ROLLING_VWAP_BAND_LINE_WIDTHS: RollingVwapBandLineWidths = {
   ...DEFAULT_BAND_LINE_WIDTHS,
 }
-export const DEFAULT_ROLLING_VWAP_BAND_FILL_COLORS: RollingVwapBandFillColors = {
-  ...DEFAULT_BAND_FILL_COLORS,
-}
-export const DEFAULT_ROLLING_VWAP_BAND_FILL_OPACITIES: RollingVwapBandFillOpacities = {
-  ...DEFAULT_BAND_FILL_OPACITIES,
-}
-
-/** One resolved CSS color (hex + opacity) per band-pair Background. */
-export type RollingVwapBandFills = {
-  band1: string
-  band2: string
-  band3: string
-}
 
 /**
- * Rolling VWAP band-pair Background resolution.
+ * Rolling VWAP band-pair fill resolution.
  *
- * Each pair resolves its own explicit color + opacity. A missing or invalid
- * per-band field uses the legacy shared `fillColor` / `fillOpacity` value, and
- * only when that is invalid too the Rolling VWAP fill default. That makes a
- * pre-extension record render exactly the old shared fill without an eager
- * storage rewrite, while an explicit per-band Background always wins.
+ * The fill covers all three upper/lower pairs with one color + opacity and is
+ * independent from the per-band line styling. Missing/invalid fields fall back
+ * to the Rolling VWAP fill default so legacy instances load without migration.
  */
-export function resolveRollingVwapBandFillStyles(
-  settings: Partial<
-    Pick<
-      RollingVwapSettings,
-      'bandFillColors' | 'bandFillOpacities' | 'fillColor' | 'fillOpacity'
-    >
-  >,
-): RollingVwapBandFills {
-  const legacyColor = isMarketStyleHexColor(settings.fillColor)
+export function resolveRollingVwapBandFillStyle(
+  settings: Partial<Pick<RollingVwapSettings, 'fillColor' | 'fillOpacity'>>,
+): string {
+  const color = isMarketStyleHexColor(settings.fillColor)
     ? settings.fillColor
     : DEFAULT_ROLLING_VWAP_FILL_COLOR
-  const legacyOpacityPercent = isMarketStyleOpacityPercent(settings.fillOpacity)
+  const opacityPercent = isMarketStyleOpacityPercent(settings.fillOpacity)
     ? settings.fillOpacity
     : DEFAULT_ROLLING_VWAP_FILL_OPACITY
-  const fills = {} as RollingVwapBandFills
-  for (const band of ['band1', 'band2', 'band3'] as const) {
-    const explicitColor = settings.bandFillColors?.[band]
-    const color = isMarketStyleHexColor(explicitColor) ? explicitColor : legacyColor
-    const explicitOpacity = settings.bandFillOpacities?.[band]
-    const opacityPercent = isMarketStyleOpacityPercent(explicitOpacity)
-      ? explicitOpacity
-      : legacyOpacityPercent
-    fills[band] = marketStyleColorWithOpacity(color, opacityPercent)
-  }
-  return fills
-}
-
-/** Per-band-pair offset distance for the instance's selected band type. */
-export type RollingVwapBandDistances = {
-  band1: number
-  band2: number
-  band3: number
-}
-
-/**
- * The distances that actually position the three band pairs right now. The
- * inactive mode's own values are never read here, so a zero distance hides that
- * pair even when the other mode still holds a non-zero value.
- */
-export function resolveRollingVwapBandDistances(
-  settings: Pick<RollingVwapSettings, 'bandType' | 'multipliers' | 'bandPercentages'>,
-): RollingVwapBandDistances {
-  if (settings.bandType === 'percentage') {
-    const { band1, band2, band3 } = settings.bandPercentages
-    return { band1, band2, band3 }
-  }
-  return {
-    band1: settings.multipliers.multiplier1,
-    band2: settings.multipliers.multiplier2,
-    band3: settings.multipliers.multiplier3,
-  }
-}
-
-/**
- * Draft/save helper for the band type selector: switches the active offset
- * definition and leaves both parameter sets untouched, so the dialog and a
- * later Save keep the other mode's values.
- */
-export function withRollingVwapBandType(
-  settings: RollingVwapSettings,
-  bandType: RollingVwapBandType,
-): RollingVwapSettings {
-  return sanitizeRollingVwapSettings({
-    ...settings,
-    bandType: sanitizeRollingVwapBandType(bandType, settings.bandType),
-  })
+  return marketStyleColorWithOpacity(color, opacityPercent)
 }
 
 export function computeRollingVwapPointsForSettings(
@@ -404,9 +255,7 @@ export function computeRollingVwapPointsForSettings(
 ): RollingVwapPoint[] {
   return computeRollingVwapForInterval(candles, interval, settings.fixedTimePeriod, {
     minBars: settings.minBars,
-    bandType: settings.bandType,
     multipliers: settings.multipliers,
-    percentages: settings.bandPercentages,
   })
 }
 
@@ -416,24 +265,6 @@ export function sanitizeRollingVwapSettings(value: unknown): RollingVwapSettings
     return defaults
   }
   const record = value as Record<string, unknown>
-  // Legacy shared fill values seed every missing/invalid per-band Background;
-  // an explicit band field never reads them again after this point.
-  const fillSeedColor = isMarketStyleHexColor(record.fillColor)
-    ? record.fillColor
-    : defaults.fillColor
-  const fillSeedOpacity = isMarketStyleOpacityPercent(record.fillOpacity)
-    ? record.fillOpacity
-    : defaults.fillOpacity
-  const bandFillColorDefaults: RollingVwapBandFillColors = {
-    band1: fillSeedColor,
-    band2: fillSeedColor,
-    band3: fillSeedColor,
-  }
-  const bandFillOpacityDefaults: RollingVwapBandFillOpacities = {
-    band1: fillSeedOpacity,
-    band2: fillSeedOpacity,
-    band3: fillSeedOpacity,
-  }
   const lineWidth = isRollingVwapLineWidth(record.lineWidth)
     ? record.lineWidth
     : defaults.lineWidth
@@ -447,25 +278,17 @@ export function sanitizeRollingVwapSettings(value: unknown): RollingVwapSettings
   return {
     fixedTimePeriod: sanitizeRollingVwapFixedTimePeriod(record.fixedTimePeriod, defaults.fixedTimePeriod),
     minBars: isRollingVwapMinBars(record.minBars) ? record.minBars : defaults.minBars,
-    bandType: sanitizeRollingVwapBandType(record.bandType, defaults.bandType),
     multipliers: sanitizeRollingVwapStdevMultipliers(record.multipliers, defaults.multipliers),
-    // Missing values stay at the hidden 0 default: a legacy instance keeps its
-    // standard-deviation bands instead of gaining percentage bands.
-    bandPercentages: sanitizeRollingVwapBandPercentages(
-      record.bandPercentages,
-      defaults.bandPercentages,
-    ),
     bandColors: sanitizeBandColors(record.bandColors, defaults.bandColors),
     bandOpacities: sanitizeBandOpacities(record.bandOpacities, defaults.bandOpacities),
     bandLineStyles: sanitizeBandLineStyles(record.bandLineStyles, defaults.bandLineStyles),
     bandLineWidths: sanitizeBandLineWidths(record.bandLineWidths, bandLineWidthDefaults),
-    bandFillColors: sanitizeBandFillColors(record.bandFillColors, bandFillColorDefaults),
-    bandFillOpacities: sanitizeBandFillOpacities(
-      record.bandFillOpacities,
-      bandFillOpacityDefaults,
-    ),
-    fillColor: fillSeedColor,
-    fillOpacity: fillSeedOpacity,
+    fillColor: isMarketStyleHexColor(record.fillColor)
+      ? record.fillColor
+      : defaults.fillColor,
+    fillOpacity: isMarketStyleOpacityPercent(record.fillOpacity)
+      ? record.fillOpacity
+      : defaults.fillOpacity,
     lineWidth,
     lineColor: isRollingVwapHexColor(record.lineColor) ? record.lineColor : defaults.lineColor,
     lineOpacity: isRollingVwapLineOpacity(record.lineOpacity)

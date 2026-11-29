@@ -98,7 +98,7 @@ export function liq3dBallCapNotice(budget: Liq3dSceneBudget): string | null {
     budget.cappedCandles === 1
       ? '1 visible candle'
       : `${budget.cappedCandles} visible candles`
-  return `Draw cap: ${candles} draw at most ${LIQ3D_BALLS_PER_CANDLE} events each; ${budget.cappedBalls} retained event(s) are held but not drawn.`
+  return `Draw cap: ${candles} can draw at most ${LIQ3D_BALLS_PER_CANDLE} events each; ${budget.cappedBalls} retained event(s) are held but not drawn.`
 }
 
 /** Cumulative eviction notice for the retained buffer; `null` while nothing was evicted. */

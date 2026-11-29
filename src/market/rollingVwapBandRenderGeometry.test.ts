@@ -268,44 +268,12 @@ describe('rolling VWAP band draw models', () => {
   it('keeps opacity zero as a drawn but transparent outline/fill (not a hidden band)', () => {
     const settings = createDefaultRollingVwapSettings()
     settings.bandOpacities = { band1: 0, band2: 0, band3: 0 }
-    settings.bandFillOpacities = { band1: 0, band2: 0, band3: 0 }
+    settings.fillOpacity = 0
     const models = buildModels({ style: resolveRollingVwapBandPrimitiveStyle(settings) })
     assert.equal(models.outlines.length, 6)
     assert.equal(models.fills.length, 3)
     assert.match(models.outlines[0].style.color, /rgba\(.*0\)$/)
     assert.match(models.fills[0].fillStyle, /rgba\(.*0\)$/)
-  })
-
-  it('resolves an independent Background color and opacity per band pair', () => {
-    const settings = createDefaultRollingVwapSettings()
-    settings.bandFillColors = { band1: '#ff0000', band2: '#00ff00', band3: '#0000ff' }
-    // Band 2 is transparent while both siblings stay visible.
-    settings.bandFillOpacities = { band1: 40, band2: 0, band3: 25 }
-    const models = buildModels({ style: resolveRollingVwapBandPrimitiveStyle(settings) })
-    assert.deepEqual(
-      models.fills.map((fill) => [fill.band, fill.fillStyle]),
-      [
-        ['band1', 'rgba(255, 0, 0, 0.4)'],
-        ['band2', 'rgba(0, 255, 0, 0)'],
-        ['band3', 'rgba(0, 0, 255, 0.25)'],
-      ],
-    )
-  })
-
-  it('keeps each fill on its own band pair, including when one pair is hidden', () => {
-    const settings = createDefaultRollingVwapSettings()
-    settings.bandFillColors = { band1: '#111111', band2: '#222222', band3: '#333333' }
-    settings.bandFillOpacities = { band1: 10, band2: 20, band3: 30 }
-    const visible = buildModels({
-      bandVisible: { band1: true, band2: false, band3: true },
-      style: resolveRollingVwapBandPrimitiveStyle(settings),
-    })
-    // A hidden (zero-distance) pair draws neither its outline nor its fill, and
-    // the visible siblings keep their own fill colors.
-    assert.deepEqual(visible.fills.map((fill) => [fill.band, fill.fillStyle]), [
-      ['band1', 'rgba(17, 17, 17, 0.1)'],
-      ['band3', 'rgba(51, 51, 51, 0.3)'],
-    ])
   })
 
   it('draws a half-bar segment for a single visible item and a one-item fill', () => {
