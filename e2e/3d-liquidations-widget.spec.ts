@@ -612,84 +612,12 @@ test.describe('3D Liquidations widget', () => {
     await expect(panel.getByText(/30 retained event\(s\) are held but not drawn/)).toBeVisible()
   })
 
-  test('no arbitrary 40-candle cap: every visible candle is drawn, including after a drag', async ({
+  test('every loaded candle in the zoomed/panned window is drawn (no candle ceiling)', async ({
     page,
   }) => {
-    // Narrow candles (a real persisted Tune value) fit far more than 40 slots on
-    // screen — the state family where the old position-anchored budget hid candles.
+    // Reviewer state family: Tune candle-width 0.2 + wheel MIN_ZOOM + right pan/orbit,
+    // where 284/327 loaded candles are inside the frame.
     const { panel, log } = await openLiquidationWorkspace(page, {
-      relay: 'closed',
-      candleCount: 60,
-      narrowCandles: true,
-    })
-    await waitForScene(panel)
-    await expect
-      .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0)
-      .toBe(6)
-
-    const initial = await readBudget(panel)
-    const plainKlineRequests = () =>
-      log.klines.filter((request) => !request.includes('/history')).length
-    const plainBefore = plainKlineRequests()
-    // The default narrow frame already fits >40 loaded candles: all of them are drawn,
-    // nothing is clipped, and no ceiling notice is shown.
-    expect(initial?.renderedCandles ?? 0).toBeGreaterThan(40)
-    expect(initial?.viewCappedCandles ?? -1).toBe(0)
-    await expect(panel.getByText(/View safety ceiling/)).toHaveCount(0)
-
-    await panel.locator('canvas').hover()
-    for (let step = 0; step < 12; step += 1) await page.mouse.wheel(0, 240)
-    await expect
-      .poll(async () => (await readBudget(panel))?.renderedCandles ?? 0, {
-        message: 'zooming out should reveal more loaded candles',
-      })
-      .toBeGreaterThan(initial?.renderedCandles ?? 0)
-    const zoomedOut = await readBudget(panel)
-    expect(zoomedOut?.viewCappedCandles ?? -1).toBe(0)
-    expect(zoomedOut?.renderedCandles ?? 0).toBe(60)
-
-    // Orbit + pan a short drag: candles that stay on the canvas never disappear from
-    // the budget (the reported "some candles hide while I drag" defect).
-    const box = await panel.locator('canvas').boundingBox()
-    if (box) {
-      await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5)
-      await page.mouse.down()
-      for (let step = 1; step <= 6; step += 1) {
-        await page.mouse.move(
-          box.x + box.width * 0.5 + step * 12,
-          box.y + box.height * 0.5 + step * 3,
-        )
-      }
-      await page.mouse.up()
-      await page.waitForTimeout(800)
-    }
-    const afterDrag = await readBudget(panel)
-    expect(afterDrag?.viewCappedCandles ?? -1).toBe(0)
-    expect(afterDrag?.renderedCandles ?? 0).toBeGreaterThan(40)
-
-    // Zooming in narrows the window again; Reset restores the default framing.
-    for (let step = 0; step < 18; step += 1) {
-      await panel.getByRole('button', { name: 'Zoom in (show fewer candles)' }).click()
-    }
-    await expect
-      .poll(async () => (await readBudget(panel))?.renderedCandles ?? 60, {
-        message: 'zooming in should narrow the visible window',
-      })
-      .toBeLessThan(41)
-    await panel.getByRole('button', { name: 'Reset camera and return to live' }).click()
-    await expect
-      .poll(async () => (await readBudget(panel))?.renderedCandles ?? 0)
-      .toBeGreaterThan(0)
-
-    // A camera change is not a data change: no refetch, no re-walk, same events.
-    expect(plainKlineRequests()).toBe(plainBefore)
-    expect((await readBudget(panel))?.retainedBalls).toBe(initial?.retainedBalls)
-  })
-
-  test('a large visible window draws every intersecting candle without the ceiling notice', async ({
-    page,
-  }) => {
-    const { panel } = await openLiquidationWorkspace(page, {
       relay: 'closed',
       candleCount: 300,
       narrowCandles: true,
@@ -698,18 +626,85 @@ test.describe('3D Liquidations widget', () => {
     await expect
       .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0)
       .toBe(6)
+
+    const plainKlineRequests = () =>
+      log.klines.filter((request) => !request.includes('/history')).length
+    const plainBefore = plainKlineRequests()
+    const interval = 5 * MINUTE
+
+    /** Rendered set == the loaded candles the frame intersects (not just a count). */
+    const assertCompleteWindow = async (label: string) => {
+      const budget = await readBudget(panel)
+      expect(budget, label).not.toBeNull()
+      const drawn = budget?.renderedCandles ?? -1
+      const inFrame = budget?.frameLoadedCandles ?? -2
+      expect(drawn, `${label}: drawn vs in-frame loaded`).toBe(inFrame)
+      if (drawn > 0) {
+        const first = budget?.viewFirstOpen ?? 0
+        const last = budget?.viewLastOpen ?? 0
+        // Contiguous fixtures: the drawn open-time span must equal the drawn count,
+        // so no candle inside the rendered span was skipped.
+        expect((last - first) / interval + 1, `${label}: drawn span`).toBe(drawn)
+        expect(last - first).toBeGreaterThan(0)
+      }
+      return budget
+    }
+
+    const initial = await assertCompleteWindow('initial')
+    expect(initial?.frameLoadedCandles ?? 0).toBeGreaterThan(40)
+    await expect(panel.getByText(/View safety ceiling/)).toHaveCount(0)
+
     await panel.locator('canvas').hover()
     for (let step = 0; step < 12; step += 1) await page.mouse.wheel(0, 240)
-    // Far more than the old 40: every candle the frame intersects is drawn, and the
-    // safety ceiling is nowhere near, so nothing is clipped or disclosed.
+    // OrbitControls damping keeps widening the frame for a moment; wait for it to settle.
     await expect
-      .poll(async () => (await readBudget(panel))?.renderedCandles ?? 0, {
-        message: 'a zoomed-out narrow frame should draw well over 40 candles',
+      .poll(async () => (await readBudget(panel))?.frameLoadedCandles ?? 0, {
+        message: 'the zoomed-out window should hold a large loaded set',
+        timeout: 20000,
       })
       .toBeGreaterThan(100)
-    const budget = await readBudget(panel)
-    expect(budget?.viewCappedCandles ?? -1).toBe(0)
-    await expect(panel.getByText(/View safety ceiling/)).toHaveCount(0)
+    const zoomedOut = await assertCompleteWindow('max zoom-out')
+    // Comfortably past the old 40-candle cap, with nothing clipped.
+    expect(zoomedOut?.renderedCandles ?? 0).toBeGreaterThan(40)
+
+    // One right-drag pan (OrbitControls pan gesture) at min zoom + min width.
+    const box = await panel.locator('canvas').boundingBox()
+    if (box) {
+      const cx = box.x + box.width * 0.5
+      const cy = box.y + box.height * 0.5
+      await page.mouse.move(cx, cy)
+      await page.mouse.down({ button: 'right' })
+      for (let step = 1; step <= 8; step += 1) await page.mouse.move(cx + step * 14, cy)
+      await page.mouse.up({ button: 'right' })
+      await page.waitForTimeout(900)
+    }
+    const panned = await assertCompleteWindow('right pan')
+    expect(panned?.frameLoadedCandles ?? 0).toBeGreaterThanOrEqual(
+      zoomedOut?.frameLoadedCandles ?? 0,
+    )
+
+    // Orbit (left drag) pulls the window further over the loaded history.
+    if (box) {
+      const cx = box.x + box.width * 0.5
+      const cy = box.y + box.height * 0.5
+      await page.mouse.move(cx, cy)
+      await page.mouse.down()
+      for (let step = 1; step <= 8; step += 1) await page.mouse.move(cx + step * 12, cy + step * 4)
+      await page.mouse.up()
+      await page.waitForTimeout(900)
+    }
+    const orbited = await assertCompleteWindow('orbit')
+    expect(orbited?.frameLoadedCandles ?? 0).toBeGreaterThan(100)
+
+    // Two wheel-in notches: still complete, just a smaller window.
+    for (let step = 0; step < 2; step += 1) await page.mouse.wheel(0, -240)
+    await page.waitForTimeout(900)
+    const zoomedIn = await assertCompleteWindow('two zoom-in notches')
+    expect(zoomedIn?.frameLoadedCandles ?? 0).toBeLessThan(orbited?.frameLoadedCandles ?? 0)
+
+    // A camera change is not a data change: no refetch, no re-walk, same events.
+    expect(plainKlineRequests()).toBe(plainBefore)
+    expect((await readBudget(panel))?.retainedBalls).toBe(initial?.retainedBalls)
   })
 
   test('stops rendering while the panel is off screen and resumes when it returns', async ({

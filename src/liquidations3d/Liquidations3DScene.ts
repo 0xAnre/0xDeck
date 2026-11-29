@@ -6,7 +6,7 @@ import { MARKET_SEMANTIC_NEGATIVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR } from '
 import { liq3dBallPriceExtents, type Liq3dPriceExtent } from '@/market/liquidations3d'
 import {
   LIQ3D_BALLS_PER_CANDLE,
-  LIQ3D_MAX_RENDERED_CANDLES,
+  LIQ3D_INITIAL_BALL_CAPACITY,
   LIQ3D_VISIBLE_CANDLES,
   emptyLiq3dBudget,
   type Liq3dSceneBudget,
@@ -23,7 +23,7 @@ import {
 } from '@/market/liquidations3dTypes'
 import { clampLiq3dTuningValue } from '@/market/liquidations3dStorage'
 import {
-  liq3dBudgetViews,
+  liq3dNextBallCapacity,
   liq3dSlotPaddingSlots,
   liq3dViewRange,
 } from '@/market/liquidations3dViewport'
@@ -113,10 +113,6 @@ const BALL_SCALE_EASE = 3
  *  highlights read as light rather than washing the hue out. */
 const BALL_SATURATION = 0.72
 const BALL_LIGHTNESS = 0.55
-/** Most candles drawn at once (zoomed far out the frame is capped here). */
-const MAX_VIEWS = LIQ3D_MAX_RENDERED_CANDLES
-/** Balls drawn at most: every drawn candle's pool. */
-const BALL_CAPACITY = LIQ3D_MAX_RENDERED_CANDLES * LIQ3D_BALLS_PER_CANDLE
 /** Wick fade: how strongly a wick-price ball is shifted (+ toward the card colour, − toward
  *  black), and over how many px past the body edge it reaches that. */
 const WICK_FADE_RAMP_PX = 6
@@ -282,6 +278,8 @@ export class Liquidations3DScene {
     THREE.SphereGeometry,
     THREE.MeshPhysicalMaterial | THREE.ShaderMaterial
   >
+  /** Demand-driven instanced-ball capacity (grows to the visible balls). */
+  private ballCapacity = LIQ3D_INITIAL_BALL_CAPACITY
   private glossMaterial: THREE.MeshPhysicalMaterial
   private softMaterial: THREE.ShaderMaterial
   private softBalls = true
@@ -326,8 +324,8 @@ export class Liquidations3DScene {
   /** Eased rightmost-slot candle index everything is laid out from. */
   private shownHead = Number.NaN
   private snapTimer: number | null = null
-  /** Visible candles the 192-candle visible-window safety ceiling dropped (0 when everything fits). */
-  private clippedViewCandles = 0
+  /** Loaded candles the current padded frame intersects (selection size). */
+  private frameLoadedCandles = 0
   /** The first candles shown pour their balls in; later ones (scrolled in) appear settled. */
   private initialPour = true
   /** On-screen candles only, oldest first, with their ball pools. */
@@ -447,10 +445,11 @@ export class Liquidations3DScene {
       envMapIntensity: 0.1,
     })
     this.softMaterial = createSoftBallMaterial()
+    this.ballCapacity = LIQ3D_INITIAL_BALL_CAPACITY
     this.ballMesh = new THREE.InstancedMesh(
       new THREE.SphereGeometry(1, 24, 16),
       this.glossMaterial,
-      BALL_CAPACITY,
+      this.ballCapacity,
     )
     this.ballMesh.count = 0
     this.ballMesh.frustumCulled = false
@@ -817,7 +816,9 @@ export class Liquidations3DScene {
   stats(): Liq3dSceneStats {
     const budget: Liq3dSceneBudget = emptyLiq3dBudget()
     budget.renderedCandles = this.views.length
-    budget.viewCappedCandles = this.clippedViewCandles
+    budget.frameLoadedCandles = this.frameLoadedCandles
+    budget.viewFirstOpen = this.views.length > 0 ? this.views[0].openTime : 0
+    budget.viewLastOpen = this.views.length > 0 ? this.views[this.views.length - 1].openTime : 0
     budget.renderedBalls = this.drawnBalls
     budget.retainedBalls = this.retainedCount
     let cappedBalls = 0
@@ -1186,11 +1187,11 @@ export class Liquidations3DScene {
       }
       // The budget is the loaded candles this frame intersects, bounded only by the
       // visible-window safety ceiling — never by an arbitrary 40-candle data window.
-      const budget = liq3dBudgetViews(loaded, MAX_VIEWS)
-      for (const k of budget.kept) wanted.add(k * this.intervalMs)
-      this.clippedViewCandles = budget.clipped
+      // No cap: every loaded candle the padded frame intersects is drawn.
+      for (const k of loaded) wanted.add(k * this.intervalMs)
+      this.frameLoadedCandles = loaded.length
     } else {
-      this.clippedViewCandles = 0
+      this.frameLoadedCandles = 0
       const forming = this.formingOpen()
       if (forming != null && this.klineAt(forming)) wanted.add(forming)
     }
@@ -1487,6 +1488,12 @@ export class Liquidations3DScene {
     }
 
     // Each candle's bridge: a band at its open, from the previous candle (or the edge).
+    let neededBalls = 0
+    for (const view of this.views) {
+      const pool = this.pools.get(view.openTime)
+      if (pool) neededBalls += Math.min(pool.size, LIQ3D_BALLS_PER_CANDLE)
+    }
+    this.ensureBallCapacity(neededBalls)
     let bandIndex = 0
     let ballCount = 0
     // Spheres would come out sheared by the oblique projection: pre-apply its inverse (in world
@@ -1649,7 +1656,7 @@ export class Liquidations3DScene {
 
     let i = start
     for (const ball of pool.balls) {
-      if (i >= BALL_CAPACITY) break
+      if (i >= this.ballCapacity) break
       this.ballPos.set(view.x + ball.p.x, ball.p.y, ball.p.z)
       const r = Math.max(0.01, ball.r)
       this.ballMatrix.makeScale(r, r, r).premultiply(this.roundBalls).setPosition(this.ballPos)
@@ -1669,6 +1676,29 @@ export class Liquidations3DScene {
       i += 1
     }
     return i
+  }
+
+  /**
+   * Grow the instanced ball mesh to the balls the visible window actually draws.
+   * Capacity is demand-driven (no candle-count ceiling) and rounded up so a zoom or
+   * pan does not reallocate every frame.
+   */
+  private ensureBallCapacity(needed: number): void {
+    if (needed <= this.ballCapacity) return
+    const next = liq3dNextBallCapacity(this.ballCapacity, needed)
+    const mesh = new THREE.InstancedMesh(
+      this.ballMesh.geometry,
+      this.ballMesh.material,
+      next,
+    )
+    mesh.count = 0
+    mesh.frustumCulled = false
+    mesh.renderOrder = 2
+    this.scene.remove(this.ballMesh)
+    this.ballMesh.dispose()
+    this.ballMesh = mesh
+    this.scene.add(mesh)
+    this.ballCapacity = next
   }
 
   /** Step one candle's pool and return the new radius scale. */

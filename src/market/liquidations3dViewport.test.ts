@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  liq3dBudgetViews,
+  liq3dNextBallCapacity,
   liq3dSlotPaddingSlots,
   liq3dViewRange,
   liq3dVisibleSlots,
@@ -89,41 +89,33 @@ describe('liq3dSlotPaddingSlots (partial / depth edge candles stay on screen)', 
   })
 })
 
-describe('liq3dBudgetViews (budget on loaded candles, never on empty future slots)', () => {
-  it('draws all 10 real candles of a 57-position future-heavy frame (the reported 57/10)', () => {
-    // 57 slot positions in frame with only 10 loaded candles: under the old
-    // position-anchored budget the empty future side consumed views and candles
-    // that were on screen went missing.
-    const frame: Liq3dViewRangeInput = { frameMin: -47.95, frameMax: 35.95, shownHead: 30, slots: 8, paddingSlots: 1 }
-    const slots = liq3dVisibleSlots(liq3dViewRange(frame))
-    assert.equal(slots.length, 89)
-    const loaded = slots.slice(-10) // newest 10 loaded candles, the rest future/empty
-    const budget = liq3dBudgetViews(loaded, 192)
-    assert.equal(budget.kept.length, 10)
-    assert.equal(budget.clipped, 0)
+describe('liq3dNextBallCapacity (demand-driven, no candle ceiling)', () => {
+  it('never shrinks and grows to the visible balls rounded to a 512 step', () => {
+    assert.equal(liq3dNextBallCapacity(4096, 1000), 4096)
+    assert.equal(liq3dNextBallCapacity(4096, 4097), 4608)
+    // The reported 284/327-candle windows: capacity follows their visible balls, and
+    // small windows are absorbed by the existing capacity.
+    assert.equal(liq3dNextBallCapacity(4096, 284 * 3), 4096)
+    assert.equal(liq3dNextBallCapacity(4096, 327 * 96), 31_744)
   })
 
-  it('keeps all 57 loaded candles of a frame (no 40-candle data cap)', () => {
-    const slots = Array.from({ length: 57 }, (_, index) => index)
-    const budget = liq3dBudgetViews(slots, 192)
-    assert.equal(budget.kept.length, 57)
-    assert.equal(budget.clipped, 0)
-    assert.equal(budget.kept[0], 0)
-    assert.equal(budget.kept[56], 56)
+  it('handles a degenerate request without inventing capacity', () => {
+    assert.equal(liq3dNextBallCapacity(4096, 0), 4096)
+    assert.equal(liq3dNextBallCapacity(0, 0), 0)
   })
+})
 
-  it('only the safety ceiling clips, and it clips the oldest', () => {
-    const slots = Array.from({ length: 200 }, (_, index) => index)
-    const budget = liq3dBudgetViews(slots, 192)
-    assert.equal(budget.kept.length, 192)
-    assert.equal(budget.kept[0], 8)
-    assert.equal(budget.kept[191], 199)
-    assert.equal(budget.clipped, 8)
-  })
-
-  it('leaves small frames untouched and clamps a degenerate cap', () => {
-    assert.deepEqual(liq3dBudgetViews([4, 5, 6], 40), { kept: [4, 5, 6], clipped: 0 })
-    assert.deepEqual(liq3dBudgetViews([], 40), { kept: [], clipped: 0 })
-    assert.deepEqual(liq3dBudgetViews([7, 8], 0), { kept: [8], clipped: 1 })
+describe('reported in-frame windows have no candle cap', () => {
+  it('covers a 284-candle window and a 327-candle window as slot ranges', () => {
+    // The reviewer's states: min width, min zoom, one right pan (284 in frame) and a
+    // further orbit (327). The frame helper must return the whole window; selection
+    // keeps every loaded candle in it.
+    const one = liq3dViewRange({ frameMin: -140, frameMax: 140, shownHead: 300, slots: 8, paddingSlots: 1 })
+    assert.ok(one.slotsWanted >= 284, `window ${one.slotsWanted}`)
+    const orbit = liq3dViewRange({ frameMin: -165, frameMax: 160, shownHead: 300, slots: 8, paddingSlots: 1 })
+    assert.ok(orbit.slotsWanted >= 327, `window ${orbit.slotsWanted}`)
+    const loaded = liq3dVisibleSlots(orbit).slice(0, 327)
+    // No truncation helper exists any more: the list is returned whole.
+    assert.equal(loaded.length, 327)
   })
 })

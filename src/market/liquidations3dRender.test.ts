@@ -3,8 +3,7 @@ import { describe, it } from 'node:test'
 import {
   LIQ3D_BALLS_PER_CANDLE,
   LIQ3D_LEGEND,
-  LIQ3D_MAX_RENDERED_BALLS,
-  LIQ3D_MAX_RENDERED_CANDLES,
+  LIQ3D_INITIAL_BALL_CAPACITY,
   LIQ3D_VISIBLE_CANDLES,
   emptyLiq3dBudget,
   formatLiq3dUsd,
@@ -13,7 +12,6 @@ import {
   LIQ3D_ZOOM_HINT,
   liq3dCountsLine,
   liq3dEvictionNotice,
-  liq3dViewBudgetNotice,
   LIQ3D_COUNTS_HINT,
   LIQ3D_SOURCE_SCOPE,
   type Liq3dSceneBudget,
@@ -27,12 +25,9 @@ describe('scene caps', () => {
   it('exposes one number for every cap the scene applies', () => {
     assert.equal(LIQ3D_VISIBLE_CANDLES, 8)
     assert.equal(LIQ3D_BALLS_PER_CANDLE, 96)
-    assert.equal(
-      LIQ3D_MAX_RENDERED_BALLS,
-      LIQ3D_MAX_RENDERED_CANDLES * LIQ3D_BALLS_PER_CANDLE,
-    )
-    // A visible-window ceiling, not a 40-candle data window.
-    assert.equal(LIQ3D_MAX_RENDERED_CANDLES, 192)
+    // No candle-count ceiling: the instanced mesh starts small and grows to the
+    // balls the visible candles actually draw.
+    assert.equal(LIQ3D_INITIAL_BALL_CAPACITY, 4096)
   })
 
   it('starts every counter at zero', () => {
@@ -108,26 +103,10 @@ describe('liq3dCountsLine', () => {
   })
 })
 
-describe('liq3dViewBudgetNotice', () => {
-  it('says nothing while the zoomed frame fits the render budget', () => {
-    assert.equal(liq3dViewBudgetNotice(budget({ renderedCandles: 9, viewCappedCandles: 0 })), null)
-  })
-
-  it('discloses the blocked candles and that they are retained, not discarded', () => {
-    const notice = liq3dViewBudgetNotice(
-      budget({ renderedCandles: 40, viewCappedCandles: 53 }),
-    )
-    assert.match(notice ?? '', /visible window holds 93 loaded candles/)
-    assert.match(notice ?? '', /newest 40 are drawn/)
-    assert.match(notice ?? '', /192-candle ceiling/)
-    assert.match(notice ?? '', /retained, not discarded/)
-  })
-})
-
 describe('LIQ3D_ZOOM_HINT', () => {
-  it('names the wheel, the buttons, the 40-candle limit and the history gesture', () => {
+  it('names the wheel, the buttons, the no-count-cap scope and the history gesture', () => {
     assert.match(LIQ3D_ZOOM_HINT, /wheel/i)
-    assert.match(LIQ3D_ZOOM_HINT, /up to 40/)
+    assert.match(LIQ3D_ZOOM_HINT, /nothing is capped by count/i)
     assert.match(LIQ3D_ZOOM_HINT, /Shift\+wheel|Horizontal/i)
     assert.match(LIQ3D_ZOOM_HINT, /double-click/i)
   })

@@ -44,7 +44,6 @@ import {
   LIQ3D_BALLS_PER_CANDLE,
   LIQ3D_COUNTS_HINT,
   LIQ3D_LEGEND,
-  LIQ3D_MAX_RENDERED_CANDLES,
   LIQ3D_SOURCE_SCOPE,
   LIQ3D_ZOOM_HINT,
   emptyLiq3dBudget,
@@ -53,7 +52,6 @@ import {
   liq3dBudgetSnapshot,
   liq3dCountsLine,
   liq3dEvictionNotice,
-  liq3dViewBudgetNotice,
   type Liq3dSceneStats,
 } from '@/market/liquidations3dRender'
 import type { LiquidationsWalkCoverage } from '@/market/liquidationsCoverage'
@@ -559,7 +557,6 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       : null
 
   const ballCapNotice = liq3dBallCapNotice(stats.budget)
-  const viewBudgetNotice = liq3dViewBudgetNotice(stats.budget)
   const evictionNotice = liq3dEvictionNotice(counters.evicted, LIQ3D_MAX_RETAINED_BALLS)
   const countsLine = liq3dCountsLine({
     visibleCandles: stats.budget.renderedCandles,
@@ -576,7 +573,6 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
     historyNotice,
     gapNotice,
     evictionNotice,
-    viewBudgetNotice,
     ballCapNotice,
     outsideRangeNotice,
   ].filter((notice): notice is string => Boolean(notice))
@@ -627,7 +623,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
           <ToggleGroupItem
             value="chart"
             disabled={webgl === 'none'}
-            title={`Chart — ${stats.budget.renderedCandles} candles visible now (8 is the home layout; zoom out for more, up to ${LIQ3D_MAX_RENDERED_CANDLES})`}
+            title={`Chart — ${stats.budget.renderedCandles} candles visible now (8 is the home layout); the wheel or − / + changes how many loaded candles are on screen, and every in-frame candle is drawn`}
           >
             Chart
           </ToggleGroupItem>

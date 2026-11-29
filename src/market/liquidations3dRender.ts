@@ -13,15 +13,11 @@ import { LIQ3D_MAX_RETAINED_BALLS, type Liq3dLegend } from './liquidations3d.ts'
 /** Candles on screen (the forming one included), matching the supplied visual. */
 export const LIQ3D_VISIBLE_CANDLES = 8
 /**
- * Safety ceiling for the number of candle views/pools the scene will keep at once.
- *
- * It is **not** a data window and not 40: the budget is the candles the current
- * frame actually intersects (bounded by zoom and candle width), which is why a
- * zoomed-out or orbited frame can legitimately show more than 40 loaded candles.
- * This ceiling only exists so a pathological zoom/width combination cannot create
- * unbounded objects; reaching it is disclosed by the view-budget notice.
+ * Initial instanced-ball capacity. The mesh grows on demand to the balls the
+ * current visible candles actually need (`liq3dNextBallCapacity`), so a large
+ * visible window cannot silently drop balls — and no candle count is capped.
  */
-export const LIQ3D_MAX_RENDERED_CANDLES = 192
+export const LIQ3D_INITIAL_BALL_CAPACITY = 4096
 /**
  * Balls drawn per candle; one event is one ball, so this is an event cap too.
  * Ball collisions are O(n²) per pool, so the drawn cap is also the frame-cost
@@ -29,9 +25,6 @@ export const LIQ3D_MAX_RENDERED_CANDLES = 192
  * (never dropped from state) and counted in the render-cap notice.
  */
 export const LIQ3D_BALLS_PER_CANDLE = 96
-/** Absolute instance capacity of the scene's single instanced mesh. */
-export const LIQ3D_MAX_RENDERED_BALLS =
-  LIQ3D_MAX_RENDERED_CANDLES * LIQ3D_BALLS_PER_CANDLE
 
 /**
  * What one frame actually drew, plus the retained/scene resource counts.
@@ -65,11 +58,11 @@ export type Liq3dSceneBudget = {
   triangles: number
   /** Rendered frames since the scene started; it stops while the scene is paused. */
   frames: number
-  /**
-   * Loaded candles inside the current zoomed frame that the 192-candle visible-window
-   * safety ceiling dropped (0 whenever every intersecting candle has a view).
-   */
-  viewCappedCandles: number
+  /** Loaded candles the current padded frame intersects (the selection size). */
+  frameLoadedCandles: number
+  /** Open time (ms) of the oldest / newest drawn candle, 0 when nothing is drawn. */
+  viewFirstOpen: number
+  viewLastOpen: number
 }
 
 export function emptyLiq3dBudget(): Liq3dSceneBudget {
@@ -91,7 +84,9 @@ export function emptyLiq3dBudget(): Liq3dSceneBudget {
     drawCalls: 0,
     triangles: 0,
     frames: 0,
-    viewCappedCandles: 0,
+    frameLoadedCandles: 0,
+    viewFirstOpen: 0,
+    viewLastOpen: 0,
   }
 }
 
@@ -124,7 +119,7 @@ export function liq3dEvictionNotice(
  * cap holds back, what was evicted, and everything loaded this generation.
  */
 export type Liq3dVisibleCounts = {
-  /** Candles with a live view in the scene (8 on screen, up to 40 zoomed out). */
+  /** Candles with a live view in the scene (whatever the frame intersects). */
   visibleCandles: number
   /** Balls written to the instanced mesh this frame. */
   drawnBalls: number
@@ -160,18 +155,13 @@ export function liq3dCountsLine(counts: Liq3dVisibleCounts): string {
 
 /** Tooltip copy for the counts line: what each scope means. */
 export const LIQ3D_COUNTS_HINT =
-  'visible = candles currently drawn in the zoomed frame, including the one-slot frame margin (8 is only the home-layout slot count; the wheel or − / + changes the count, up to the visible-window safety ceiling) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
+  'visible = candles whose geometry is inside the zoomed frame right now, including the one-slot frame margin (8 is only the home-layout slot count; the wheel or − / + changes the count, and every in-frame candle is drawn) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
 
 /** Discoverable zoom/history help, shown next to the zoom controls. */
 export const LIQ3D_ZOOM_HINT =
-  'Plain wheel or − / + zooms: out shows more loaded candles (up to 40), in shows fewer. Horizontal or Shift+wheel scrolls history; double-click resets the view and returns to live.'
+  'Plain wheel or − / + zooms: out shows more loaded candles, in shows fewer (nothing is capped by count). Horizontal or Shift+wheel scrolls history; double-click resets the view and returns to live.'
 
-/** Notice when the visible-window safety ceiling clips candles the zoomed-out frame contains. */
-export function liq3dViewBudgetNotice(budget: Liq3dSceneBudget): string | null {
-  if (budget.viewCappedCandles <= 0) return null
-  const total = budget.renderedCandles + budget.viewCappedCandles
-  return `View safety ceiling: the visible window holds ${total} loaded candles; the newest ${budget.renderedCandles} are drawn (${LIQ3D_MAX_RENDERED_CANDLES}-candle ceiling). Zoom in to inspect the older ones — they stay retained, not discarded.`
-}
+
 
 /** Honest source scope: what this feed is, and what it is not. */
 export const LIQ3D_SOURCE_SCOPE =

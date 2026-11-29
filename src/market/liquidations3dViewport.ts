@@ -74,28 +74,19 @@ export function liq3dViewRange(input: Liq3dViewRangeInput): Liq3dViewRange {
   return { firstK, lastK, slotsWanted: lastK - firstK + 1 }
 }
 
-export type Liq3dViewBudget = {
-  /** Newest loaded candles that get a view (ascending by slot). */
-  kept: number[]
-  /** Loaded candles the budget had to drop (older side); 0 when everything fits. */
-  clipped: number
-}
-
 /**
- * Apply the render budget to **loaded candle slots** only.
+ * Next instanced-ball capacity for a visible window that needs `needed` balls.
  *
- * `slots` are the slot indices of candles that really exist inside the frame
- * (ascending). Keeping the newest `maxViews` guarantees the live edge stays drawn
- * and that the empty future side of a zoomed-out frame can never consume budget.
+ * Capacity grows on demand to what the visible candles actually draw (never to a
+ * fixed candle-count promise) and is rounded up so growth is amortised. There is
+ * deliberately no upper clamp: a clamp is exactly what silently dropped data before.
  */
-export function liq3dBudgetViews(
-  slots: readonly number[],
-  maxViews: number,
-): Liq3dViewBudget {
-  const limit = Math.max(1, Math.trunc(maxViews))
-  if (slots.length <= limit) return { kept: [...slots], clipped: 0 }
-  const kept = slots.slice(slots.length - limit)
-  return { kept, clipped: slots.length - kept.length }
+export function liq3dNextBallCapacity(current: number, needed: number): number {
+  const safeCurrent = Math.max(0, Math.trunc(current))
+  const safeNeeded = Math.max(0, Math.trunc(needed))
+  if (safeNeeded <= safeCurrent) return safeCurrent
+  const step = 512
+  return Math.ceil(safeNeeded / step) * step
 }
 
 /** Slot indices of one range, oldest first (used by tests and diagnostics). */
