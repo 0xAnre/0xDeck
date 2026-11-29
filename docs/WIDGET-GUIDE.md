@@ -192,8 +192,20 @@ Header controls:
 | Dashboard | `dashboard` | `useWidgetParquetData` | dataset, range |
 | Reports | `reports` | `useWidgetParquetData` | dataset, range |
 | BTC Perp | `btc-perpetual-chart` | `BtcPerpetualChartPanel` (REST + `WidgetStreamClient`) | exchange, interval, indicators, tools (panel header shows no static title — `hideHeaderTitle`) |
+| 3D Liquidations | `3d-liquidations` | `Liquidations3DPanel` (REST + `subscribeWidgetStream`; lazy `src/liquidations3d/` scene) | — (the body toolbar owns timeframe/stage/layout/replay/tune: only `5m`/`15m`/`1h`/`4h` are supported, so the shared interval dropdown is not enabled) |
 
 BTC Perp tools (when `headerSettings.tools` is true): Fixed Range Volume Profile, Rectangle / Box, Line — instances persist per `panelId` (`0xdeck-widget-fixed-range-vp-instances`, `0xdeck-widget-rectangle-instances`, `0xdeck-widget-line-instances`). Rolling VWAP overlay instances (settings embedded per instance) persist under `0xdeck-widget-rolling-vwap-instances`; `0xdeck-widget-rolling-vwap-settings` is legacy migration input only. See [README BTC Perpetual](../README.md#btc-perpetual-widget).
+
+### 3D Liquidations
+
+`3d-liquidations` is a separate widget, not a BTC Perp mode. One real liquidation event is one ball: the relay event `id` is its identity, `notional` is its USD size (radius ∝ ∛notional, normalised per candle) and `price` is its real forced-order execution price, which the ball hangs at. Long liquidations (forced SELL) are red, short liquidations (forced BUY) are green. Candles are the real Binance USD-M `BTCUSDT` OHLC the BTC Perp chart already loads; the widget never derives a candle or a price path from liquidations.
+
+- Data: `/klines` + `/klines/history` + the shared `binance.usdm.btcusdt.kline.{5m,15m,1h,4h}` channel, and the `binance.usdm.btcusdt.liquidations` relay channel + raw-event history walk. Nothing new on the backend.
+- History states: a page-capped event walk, the provider candle floor, "no events recorded", a capped reconnect gap fill and the per-candle draw cap each have their own notice; a failed read is an error, never an empty chart.
+- Replay: recorded events by execution time against final OHLC (disclosed in the footer). No intra-candle path is fabricated.
+- Budget: 8 visible candles (40 zoomed out), 96 drawn balls per candle; held-but-undrawn events are counted in the notice, and the exact event buffer is retained separately.
+- Lifecycle: the three.js chunk is lazy; the render loop and physics pause off screen or on a hidden tab; `dispose()` releases listeners, GPU resources and the WebGL context.
+- Persistence: `0xdeck-widget-liquidations3d-*` per panel instance only.
 
 ### KPI aggregations
 

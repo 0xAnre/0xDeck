@@ -1,4 +1,5 @@
 import { BtcPerpetualChartPanel } from '@/BtcPerpetualChartPanel'
+import { AGGREGATED_LIQUIDATIONS_CHANNEL } from '@/market/aggregatedLiquidations'
 import { ChartPanel } from '@/ChartPanel'
 import {
   BTC_USDM_KLINE_CHANNELS,
@@ -7,6 +8,7 @@ import {
 import { DashboardPanel } from '@/DashboardPanel'
 import { DataTablePanel } from '@/DataTablePanel'
 import { KpiCardPanel } from '@/KpiCardPanel'
+import { Liquidations3DPanel } from '@/Liquidations3DPanel'
 import { MarketTimesPanel } from '@/MarketTimesPanel'
 import { NotesPanel } from '@/NotesPanel'
 import { ReportsPanel } from '@/ReportsPanel'
@@ -135,6 +137,38 @@ export const WIDGET_REGISTRY = [
       channels: [
         ...Object.values(BTC_USDM_KLINE_CHANNELS),
         ...Object.values(HYPERLIQUID_BTC_KLINE_CHANNELS),
+      ],
+    },
+  },
+  {
+    id: '3d-liquidations',
+    title: '3D Liquidations',
+    description: 'Glass candles · real liquidation balls',
+    component: Liquidations3DPanel,
+    grid: { x: 0, y: 0, w: 20, h: 18, minW: 12, minH: 14 },
+    /**
+     * The panel body owns its toolbar: only 5m/15m/1h/4h are supported, so the
+     * shared header interval dropdown (all nine intervals) must not claim them.
+     */
+    headerSettings: {
+      dataset: false,
+      timeRange: false,
+      columns: false,
+      metric: false,
+      aggregation: false,
+      interval: false,
+      indicators: false,
+    },
+    stateScope: 'instance',
+    data: {
+      kind: 'query-and-stream',
+      queries: ['candles'],
+      channels: [
+        BTC_USDM_KLINE_CHANNELS['5m'],
+        BTC_USDM_KLINE_CHANNELS['15m'],
+        BTC_USDM_KLINE_CHANNELS['1h'],
+        BTC_USDM_KLINE_CHANNELS['4h'],
+        AGGREGATED_LIQUIDATIONS_CHANNEL,
       ],
     },
   },

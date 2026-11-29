@@ -1,0 +1,28 @@
+/* 3D Liquidations widget (Issue #284) — layout only. All colours are semantic
+   theme tokens on the panel; nothing here defines a palette. */
+.liq3d-stage {
+  position: absolute;
+  inset: 0;
+  /* Horizontal swipes scroll the chart through time, never the page / browser history. */
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+.liq3d-stage canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.liq3d-stage--picking {
+  cursor: crosshair;
+}
+
+/* The scene toggles these two classes on the close readout. */
+.liq3d-readout-close.up {
+  color: var(--up);
+}
+
+.liq3d-readout-close.down {
+  color: var(--down);
+}

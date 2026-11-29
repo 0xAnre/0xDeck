@@ -32,6 +32,8 @@ A **market research workspace canvas** with a **reusable widget model** — not 
 
 **Included:** draggable/resizable widget grid, layout persistence, 7 built-in color themes (including `black` and the warm light `cream`), shadcn/ui components, local Parquet backend (FastAPI + DuckDB), reusable widget model, Parquet-backed widgets (table, chart, KPI, dashboard, reports preview, notes, market times), **BTC Perpetual** chart (Binance USD-M `BTCUSDT` and Hyperliquid `BTC` klines via backend REST + WebSocket relay, TradingView Lightweight Charts, indicators and chart tools in `src/market/`), plus a global read-only Position Markers wallet (Hyperliquid built-in default, or any Hyperliquid/Lighter address) and automatic Entry/Close markers on the existing candle series.
 
+A separate **3D Liquidations** widget draws the last eight `BTCUSDT` candles as glass prisms with one ball per real liquidation event (ball height = real execution price, volume = USD notional, long vs short side), ported from a user-supplied three.js package and fed only by the existing klines + liquidation relay/history (see [README](README.md#3d-liquidations-widget)).
+
 **Not included:** auth, generic multi-exchange connectors, trade execution APIs. Parquet widgets do not use live feeds; **BTC Perp** is the live market widget (see `src/widgets/stream/`, `/api/ws/{channel}`, `backend/app/market/`).
 
 Stack: Vite, React 19, TypeScript, Tailwind v4, shadcn/ui (Radix Mira), `react-grid-layout` v2, FastAPI, DuckDB.
@@ -43,6 +45,7 @@ App.tsx                    → header (workspaces, wallet, appearance, theme/wid
 widgets/registry/          → WidgetDefinition catalog (id, layout, headerSettings, data metadata)
 widgets/stream/            → WebSocket message contract, client, and `subscribeWidgetStream` (one shared relay connection per channel, ref-counted across panels)
 BtcPerpetualChartPanel.tsx → BTC Perpetual widget body (lightweight-charts, account markers)
+Liquidations3DPanel.tsx  → 3D Liquidations widget body (real BTCUSDT candles + one ball per real liquidation event; lazy three.js scene in `src/liquidations3d/`, pure data/lifecycle modules in `src/market/liquidations3d*.ts`)
 market/                    → Candles, EMA/VWAP indicators, rolling VWAP overlays (native centre + one band primitive per instance), Aggregated Liquidations pane (per-interval backend buckets at 30m+, event paging at 15m and below), FRVP, rectangle/line tools, exchange routing/tick/history limits, account-fill grouping/markers (`positionWallet.ts` global wallet, `lighterAccount.ts`/`lighterFills.ts` Lighter trades)
 screenNavigationShortcuts.ts → Workspace screen jumps (`m` then `1`–`9`) + Screen Lock alignment helpers
 api/client.ts              → Parquet datasets: preview, series, kpi; market klines reads share one response per request key
@@ -197,6 +200,7 @@ Project-local skills for AI agents. Read the relevant `SKILL.md` before working 
 | `kpi-card` | Metric + aggregation + time range via `/kpi` API |
 | `data-table` | Parquet preview table, column picker, workspace defaults |
 | `btc-perpetual-chart` | BTC perpetual candles from **Binance USD-M** (default) or **Hyperliquid**, selected in the header; header exchange + interval (`1m`–`1w`), indicators (3 EMA, 2 EMA, RSI, daily/weekly/monthly/quarterly/yearly VWAP, rolling VWAP overlay instances, Aggregated Liquidations), tools (fixed-range volume profile, rectangle/box, line); global candle Body/Border/Wick colors, visibility and opacity from the header **Appearance** menu; REST history + live kline WebSocket relay |
+| `3d-liquidations` | Glass **BTCUSDT** candles from the existing Binance klines REST/relay plus one ball per real liquidation event from the normalized relay channel and raw-event history; ball height is the real execution price, ball volume is the USD notional, red = long liquidation (forced SELL) / green = short liquidation (forced BUY); `Pinned`/`Axis` price-true layouts, recorded-event replay against final OHLC, lazy three.js chunk, per-panel `0xdeck-widget-liquidations3d-*` settings |
 
 **`src/market/` (BTC Perp):** candle parsing/merge, chart history and live updates, VWAP context requests, rolling VWAP instances/settings UI, fixed-range volume profile selection/render pipeline, Aggregated Liquidations event paging (`aggregatedLiquidationsHistory.ts`) and per-interval bucket requests (`aggregatedLiquidationsBuckets.ts`, `30m` and above; `15m` and below keep the events path), and pure Hyperliquid account fill dedupe/bucketing/side-only marker grouping. Indicator availability is interval-specific (see `market/indicators.ts` and [README.md](README.md) BTC Perpetual section).
 
