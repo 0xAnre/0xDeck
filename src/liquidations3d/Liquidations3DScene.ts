@@ -22,6 +22,7 @@ import {
   type Liq3dTuning,
 } from '@/market/liquidations3dTypes'
 import { clampLiq3dTuningValue } from '@/market/liquidations3dStorage'
+import { liq3dVerticalFit } from '@/market/liquidations3dCamera'
 import {
   liq3dNextBallCapacity,
   liq3dSlotPaddingSlots,
@@ -67,6 +68,8 @@ const SHEAR_Y = OBLIQUE_K * Math.sin(OBLIQUE_ANGLE)
 const CHART_CANDLES = LIQ3D_VISIBLE_CANDLES
 /** Smallest price range (USD, top to bottom) the vertical scale zooms into. */
 const MIN_RANGE_USD = 24
+/** Modest breathing room around the real price range (3 % per side). */
+const VERTICAL_PADDING_FRACTION = 0.06
 /** Camera distance along +z; any value works for an orthographic camera, it just orbits. */
 const CAMERA_DISTANCE = 1000
 const MIN_ZOOM = 0.2
@@ -819,6 +822,7 @@ export class Liquidations3DScene {
     budget.frameLoadedCandles = this.frameLoadedCandles
     budget.viewFirstOpen = this.views.length > 0 ? this.views[0].openTime : 0
     budget.viewLastOpen = this.views.length > 0 ? this.views[this.views.length - 1].openTime : 0
+    budget.screenPxPerUsd = this.pxPerUsd * this.camera.zoom
     budget.renderedBalls = this.drawnBalls
     budget.retainedBalls = this.retainedCount
     let cappedBalls = 0
@@ -1365,14 +1369,30 @@ export class Liquidations3DScene {
     }
     if (!Number.isFinite(high) || !Number.isFinite(low)) return { center: 0, scale: 1 }
     const forming = this.views[this.views.length - 1]
+    // Independent axes: the price fit keeps a readable screen height whatever the
+    // horizontal (time) zoom is, so zooming out never squashes the candles.
+    const fit = liq3dVerticalFit({
+      high,
+      low,
+      halfHeightPx: this.availableHalfHeight(),
+      zoom: this.camera.zoom,
+      paddingFraction: VERTICAL_PADDING_FRACTION,
+      minRangeUsd: MIN_RANGE_USD,
+    })
     if (this.stage !== 'chart' && forming) {
       // Single: the open plane stays on the widget's centre line.
       const open = forming.kline.open
-      const half = Math.max(MIN_RANGE_USD / 2, high - open, open - low)
-      return { center: open, scale: this.availableHalfHeight() / half }
+      const single = liq3dVerticalFit({
+        high: Math.max(high, open + MIN_RANGE_USD / 2),
+        low: Math.min(low, open - MIN_RANGE_USD / 2),
+        halfHeightPx: this.availableHalfHeight(),
+        zoom: this.camera.zoom,
+        paddingFraction: 0,
+        minRangeUsd: MIN_RANGE_USD,
+      })
+      return { center: open, scale: single.worldPxPerUsd }
     }
-    const range = Math.max(MIN_RANGE_USD, high - low)
-    return { center: (high + low) / 2, scale: (2 * this.availableHalfHeight()) / range }
+    return { center: fit.center, scale: fit.worldPxPerUsd }
   }
 
   private scheduleFrame(): void {

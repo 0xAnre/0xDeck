@@ -17,11 +17,13 @@ import {
 } from '@/market/aggregatedLiquidations'
 import { klineChannelForInterval, type MarketKlinesResponse } from '@/market/types'
 import { MARKET_SEMANTIC_NEGATIVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR } from '@/market/marketSemanticColors'
+import { liq3dOlderPagesNeeded } from '@/market/liquidations3dCamera'
 import { parseMarketCandlePayload } from '@/market/parseMarketCandle'
 import {
   LIQ3D_HISTORY_PAGE_CANDLES,
   LIQ3D_INITIAL_CANDLES,
   LIQ3D_MAX_RETAINED_BALLS,
+  LIQ3D_OLDER_HISTORY_MAX_PAGES,
   LIQ3D_PREFETCH_CANDLES,
   liq3dBallFromEvent,
   liq3dCandleFromMarketCandle,
@@ -430,26 +432,55 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       if (loadingOlderRef.current || providerExhaustedRef.current) return
       const oldest = bufferRef.current.candles[0]
       if (!oldest) return
-      if (oldestOpen - LIQ3D_PREFETCH_CANDLES * candleMs >= oldest.openTime) return
+      const pagesNeeded = () => {
+        const currentOldest = bufferRef.current.candles[0]
+        if (!currentOldest) return 0
+        return liq3dOlderPagesNeeded({
+          windowOldestMs: oldestOpen,
+          loadedOldestMs: currentOldest.openTime,
+          candleMs,
+          pageCandles: LIQ3D_HISTORY_PAGE_CANDLES,
+          prefetchCandles: LIQ3D_PREFETCH_CANDLES,
+          maxPages: LIQ3D_OLDER_HISTORY_MAX_PAGES,
+        })
+      }
+      if (pagesNeeded() === 0) return
       loadingOlderRef.current = true
       void (async () => {
+        let pages = 0
         try {
-          const response = await fetchMarketKlinesHistory(
-            LIQ3D_EXCHANGE,
-            timeframe,
-            Math.floor(oldest.openTime / 1000),
-            signal,
-          )
-          if (!guard.isCurrent(generation)) return
-          const page = response.candles
-            .map(liq3dCandleFromMarketCandle)
-            .filter((candle) => candle.openTime < oldest.openTime)
-            .sort((a, b) => a.openTime - b.openTime)
-          if (page.length === 0 || response.history_unavailable === true) {
-            providerExhaustedRef.current = true
+          // A revealed window can need more than one page (zooming out over unloaded
+          // past used to fetch a single page and stall). Walk until the window plus
+          // its prefetch margin is covered, the provider boundary is reached, or the
+          // per-gesture page bound is hit; a later view change asks again.
+          while (
+            pages < LIQ3D_OLDER_HISTORY_MAX_PAGES &&
+            !providerExhaustedRef.current &&
+            guard.isCurrent(generation) &&
+            !signal.aborted
+          ) {
+            if (pagesNeeded() === 0) break
+            const cursorOldest = bufferRef.current.candles[0]
+            if (!cursorOldest) break
+            const response = await fetchMarketKlinesHistory(
+              LIQ3D_EXCHANGE,
+              timeframe,
+              Math.floor(cursorOldest.openTime / 1000),
+              signal,
+            )
+            if (!guard.isCurrent(generation)) return
+            const page = response.candles
+              .map(liq3dCandleFromMarketCandle)
+              .filter((candle) => candle.openTime < cursorOldest.openTime)
+              .sort((a, b) => a.openTime - b.openTime)
+            setCandleNotice(liq3dProviderHorizonNotice(response))
+            if (page.length === 0 || response.history_unavailable === true) {
+              providerExhaustedRef.current = true
+              break
+            }
+            ingestCandles(page.slice(-LIQ3D_HISTORY_PAGE_CANDLES))
+            pages += 1
           }
-          setCandleNotice(liq3dProviderHorizonNotice(response))
-          ingestCandles(page.slice(-LIQ3D_HISTORY_PAGE_CANDLES))
           const newOldest = liq3dOldestCandleMs(bufferRef.current.candles)
           if (
             newOldest !== null &&
@@ -459,10 +490,11 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
               oldestCandleMs: newOldest,
             })
           ) {
+            // One walk for the pages just loaded, not one per page.
             await walkEvents(newOldest)
           }
         } catch {
-          // Keep the range already loaded; the next scroll retries this page.
+          // Keep the range already loaded; the next view change retries this window.
         } finally {
           loadingOlderRef.current = false
         }

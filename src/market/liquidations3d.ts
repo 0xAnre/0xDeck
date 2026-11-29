@@ -38,6 +38,12 @@ export const LIQ3D_HISTORY_PAGE_CANDLES = 60
 /** Start loading the next page when the view is this close to the loaded edge. */
 export const LIQ3D_PREFETCH_CANDLES = 30
 /**
+ * Most history pages one revealed window may request before yielding. A zoom-out
+ * that uncovers more past keeps asking on later view changes; this bound only stops
+ * a single gesture from fanning out without limit.
+ */
+export const LIQ3D_OLDER_HISTORY_MAX_PAGES = 8
+/**
  * Bounded retention for the merged event buffer.
  *
  * This is a **hard ceiling, not a promise that every loaded event is kept**: past

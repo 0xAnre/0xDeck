@@ -63,6 +63,8 @@ export type Liq3dSceneBudget = {
   /** Open time (ms) of the oldest / newest drawn candle, 0 when nothing is drawn. */
   viewFirstOpen: number
   viewLastOpen: number
+  /** On-screen pixels per USD (world scale × camera zoom): the price-axis height. */
+  screenPxPerUsd: number
 }
 
 export function emptyLiq3dBudget(): Liq3dSceneBudget {
@@ -87,6 +89,7 @@ export function emptyLiq3dBudget(): Liq3dSceneBudget {
     frameLoadedCandles: 0,
     viewFirstOpen: 0,
     viewLastOpen: 0,
+    screenPxPerUsd: 0,
   }
 }
 
