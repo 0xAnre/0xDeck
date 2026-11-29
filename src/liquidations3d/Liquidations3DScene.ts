@@ -779,6 +779,9 @@ export class Liquidations3DScene {
     budget.shortEvents = this.shortEvents
     budget.longNotionalUsd = this.longNotional
     budget.shortNotionalUsd = this.shortNotional
+    const outside = this.countOutsideRange()
+    budget.outsideRangeEvents = outside.events
+    budget.outsideRangeCandles = outside.candles
     const resources = this.countSceneResources()
     budget.geometries = resources.geometries
     budget.materials = resources.materials
@@ -803,6 +806,32 @@ export class Liquidations3DScene {
         notionalUsd: this.longNotional + this.shortNotional,
       },
     }
+  }
+
+  /**
+   * Events priced outside their own candle's high/low. They are drawn at their real
+   * price (the vertical scale fits their envelope), so the panel reports the count
+   * instead of moving, clamping or hiding them. Counted only when stats are
+   * published (twice a second), never per frame. This mirrors the pure, unit-tested
+   * `liq3dBallsOutsideCandleRange` rule; the scene walks its own maps to avoid
+   * materialising arrays for a 20k-event buffer.
+   */
+  private countOutsideRange(): { events: number; candles: number } {
+    let events = 0
+    let candles = 0
+    for (const [open, balls] of this.ballData) {
+      const candle = this.klines.get(open)
+      if (!candle || balls.size === 0) continue
+      let outside = 0
+      for (const ball of balls.values()) {
+        if (ball.price < candle.low || ball.price > candle.high) outside += 1
+      }
+      if (outside > 0) {
+        events += outside
+        candles += 1
+      }
+    }
+    return { events, candles }
   }
 
   /**

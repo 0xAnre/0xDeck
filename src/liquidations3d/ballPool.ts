@@ -49,7 +49,6 @@ export type Ball = {
 
 const WALL_RESTITUTION = 0.35
 const BALL_RESTITUTION = 0.3
-const AIR_DAMPING = 0.6 // 1/s
 /** Physics substeps per frame for a normal pool. */
 const SUBSTEPS = 4
 /** A crowded pool halves its substeps: collisions are O(n²), so the cap is a cost bound. */

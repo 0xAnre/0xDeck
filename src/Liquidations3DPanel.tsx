@@ -19,12 +19,10 @@ import { klineChannelForInterval, type MarketKlinesResponse } from '@/market/typ
 import { MARKET_SEMANTIC_NEGATIVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR } from '@/market/marketSemanticColors'
 import { parseMarketCandlePayload } from '@/market/parseMarketCandle'
 import {
-  LIQ3D_EXCHANGE,
   LIQ3D_HISTORY_PAGE_CANDLES,
   LIQ3D_INITIAL_CANDLES,
   LIQ3D_MAX_RETAINED_BALLS,
   LIQ3D_PREFETCH_CANDLES,
-  LIQ3D_SYMBOL,
   liq3dBallFromEvent,
   liq3dCandleFromMarketCandle,
   liq3dLegend,
@@ -54,6 +52,8 @@ import {
 import type { LiquidationsWalkCoverage } from '@/market/liquidationsCoverage'
 import {
   LIQ3D_BALL_MODES,
+  LIQ3D_EXCHANGE,
+  LIQ3D_SYMBOL,
   LIQ3D_TIMEFRAMES,
   LIQ3D_TUNING_DEFAULTS,
   LIQ3D_TUNING_KEYS,
@@ -493,6 +493,15 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
     updateSettings({ fadeMode: settings.fadeMode === mode ? 'off' : mode })
   }
 
+  /**
+   * Events whose real price sits outside their own candle's high/low are drawn at
+   * that real price; the scene counts them when it publishes its budget.
+   */
+  const outsideRangeNotice =
+    stats.budget.outsideRangeEvents > 0
+      ? `${stats.budget.outsideRangeEvents} event(s) in ${stats.budget.outsideRangeCandles} candle(s) are priced outside that candle high/low; they are drawn at their real price.`
+      : null
+
   const ballCapNotice = liq3dBallCapNotice(stats.budget)
   const notices = [
     fatalError,
@@ -501,6 +510,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
     gapNotice,
     retentionNotice,
     ballCapNotice,
+    outsideRangeNotice,
   ].filter((notice): notice is string => Boolean(notice))
 
   const webglReady = webgl !== 'none' && !fatalError

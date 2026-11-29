@@ -44,6 +44,10 @@ export type Liq3dSceneBudget = {
   shortEvents: number
   longNotionalUsd: number
   shortNotionalUsd: number
+  /** Events whose real price is outside their own candle's high/low (drawn as-is). */
+  outsideRangeEvents: number
+  /** How many loaded candles that affects. */
+  outsideRangeCandles: number
   /** Live WebGL resources reported by the renderer (`renderer.info.memory`). */
   geometries: number
   materials: number
@@ -64,6 +68,8 @@ export function emptyLiq3dBudget(): Liq3dSceneBudget {
     shortEvents: 0,
     longNotionalUsd: 0,
     shortNotionalUsd: 0,
+    outsideRangeEvents: 0,
+    outsideRangeCandles: 0,
     geometries: 0,
     materials: 0,
     textures: 0,
