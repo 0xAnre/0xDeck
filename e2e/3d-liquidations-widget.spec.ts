@@ -411,11 +411,21 @@ test.describe('3D Liquidations widget', () => {
     await expect(panel.getByText(/Short liquidation \(forced BUY closes a short\)/)).toBeVisible()
 
     // Pixel proof: the composited canvas frame has many colours and both ball hues.
-    const screenshot = await panel.locator('canvas').screenshot()
-    const pixels = analysePixels(decodePng(screenshot))
+    // A canvas without preserveDrawingBuffer can be captured a frame before the
+    // compositor shows the scene, so the capture is retried while the render loop is
+    // provably running; the assertion itself stays strict.
+    let pixels = analysePixels(decodePng(await panel.locator('canvas').screenshot()))
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      if (pixels.distinctColours > 40 && pixels.reddish > 40 && pixels.greenish > 40) break
+      await page.waitForTimeout(400)
+      pixels = analysePixels(decodePng(await panel.locator('canvas').screenshot()))
+    }
     expect(pixels.width).toBeGreaterThan(200)
     expect(pixels.height).toBeGreaterThan(80)
-    expect(pixels.distinctColours).toBeGreaterThan(40)
+    expect(
+      pixels.distinctColours,
+      `rendered colours (red ${pixels.reddish}, green ${pixels.greenish})`,
+    ).toBeGreaterThan(40)
     expect(pixels.reddish).toBeGreaterThan(40)
     expect(pixels.greenish).toBeGreaterThan(40)
 
