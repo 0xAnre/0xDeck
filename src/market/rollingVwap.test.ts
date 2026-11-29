@@ -524,6 +524,94 @@ describe('rolling VWAP percentage bands', () => {
   })
 })
 
+describe('rolling VWAP band projection selection', () => {
+  function countingRecord<T extends Record<string, number>>(
+    record: T,
+    count: () => void,
+  ): T {
+    return new Proxy(record, {
+      get(target, property, receiver) {
+        if (typeof property === 'string') count()
+        return Reflect.get(target, property, receiver)
+      },
+    })
+  }
+
+  function projectionReads(mode: 'stdev' | 'percentage', candleCount: number): number {
+    let reads = 0
+    const multipliers = countingRecord(
+      { multiplier1: 1, multiplier2: 2, multiplier3: 3 },
+      () => {
+        reads += 1
+      },
+    )
+    const percentages = countingRecord({ band1: 2, band2: 4, band3: 6 }, () => {
+      reads += 1
+    })
+    const candles = Array.from({ length: candleCount }, (_, index) =>
+      candle({
+        time: 1_700_000_000 + index * 60,
+        high: 100 + index,
+        low: 90 + index,
+        close: 95 + index,
+        volume: 1,
+      }),
+    )
+    computeRollingVwap(candles, MS_IN_DAY, {
+      minBars: 1,
+      bandType: mode,
+      multipliers,
+      percentages,
+    })
+    return reads
+  }
+
+  it('selects the band projection once per compute call, not per point', () => {
+    // The mode is chosen and its settings destructured once per call; a
+    // per-point projection would read them once for every produced candle.
+    for (const mode of ['stdev', 'percentage'] as const) {
+      const small = projectionReads(mode, 3)
+      const large = projectionReads(mode, 200)
+      assert.equal(large, small, `${mode} projection reads grew with candle count`)
+      // Validation plus the one-time destructure; a per-point projection would
+      // scale with the 200 candles instead of staying a small constant.
+      assert.ok(large <= 20, `${mode} projection reads: ${large}`)
+    }
+  })
+
+  it('keeps both projections numerically identical to their literals', () => {
+    const candles = Array.from({ length: 8 }, (_, index) =>
+      candle({
+        time: 1_700_000_000 + index * 60,
+        high: 100 + index,
+        low: 90 + index,
+        close: 95 + index,
+        volume: 1,
+      }),
+    )
+    for (const point of computeRollingVwap(candles, MS_IN_DAY, {
+      minBars: 1,
+      bandType: 'stdev',
+      multipliers: { multiplier1: 1, multiplier2: 2, multiplier3: 3 },
+    })) {
+      if (point.vwap === null || point.stdev === null) continue
+      assert.equal(point.upper1, point.vwap + point.stdev * 1)
+      assert.equal(point.lower2, point.vwap - point.stdev * 2)
+      assert.equal(point.upper3, point.vwap + point.stdev * 3)
+    }
+    for (const point of computeRollingVwap(candles, MS_IN_DAY, {
+      minBars: 1,
+      bandType: 'percentage',
+      percentages: { band1: 2, band2: 4, band3: 6 },
+    })) {
+      if (point.vwap === null) continue
+      assert.equal(point.upper1, point.vwap * (1 + 2 / 100))
+      assert.equal(point.lower2, point.vwap * (1 - 4 / 100))
+      assert.equal(point.upper3, point.vwap * (1 + 6 / 100))
+    }
+  })
+})
+
 describe('rolling VWAP band type guards', () => {
   it('sanitizes missing/invalid band types to standard deviation', () => {
     assert.equal(isRollingVwapBandType('stdev'), true)

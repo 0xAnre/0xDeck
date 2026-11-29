@@ -376,52 +376,56 @@ function removeCandleFromTotals(totals: RollingTotals, candle: MarketCandle): vo
   totals.sumSrcSrcVol -= vol * src * src
 }
 
-type RollingVwapBandValues = Pick<
-  RollingVwapPoint,
-  'upper1' | 'lower1' | 'upper2' | 'lower2' | 'upper3' | 'lower3'
->
-
-/**
- * Band offsets around the unchanged VWAP centre. `stdev` keeps the Pine
- * `vwap +/- stdev * multiplier` math; `percentage` is
- * `vwap * (1 +/- p / 100)` using the instance's own VWAP.
- */
-function bandValuesFromCenter(
+type RollingVwapPointEmitter = (
+  time: number,
   vwap: number,
   stdev: number,
+) => RollingVwapPoint
+
+/**
+ * Selects the band projection once per `computeRollingVwap` call, not per
+ * candle. Each projection returns the complete point in one object literal:
+ * there is no per-point band-type branch, no intermediate band object and no
+ * property spread on the hot loop.
+ */
+function createRollingVwapPointEmitter(
   bandType: RollingVwapBandType,
   multipliers: RollingVwapStdevMultipliers,
   percentages: RollingVwapBandPercentages,
-): RollingVwapBandValues {
+): RollingVwapPointEmitter {
   if (bandType === 'percentage') {
     const { band1, band2, band3 } = percentages
-    return {
+    return (time, vwap, stdev) => ({
+      time,
+      vwap,
+      stdev,
       upper1: vwap * (1 + band1 / 100),
       lower1: vwap * (1 - band1 / 100),
       upper2: vwap * (1 + band2 / 100),
       lower2: vwap * (1 - band2 / 100),
       upper3: vwap * (1 + band3 / 100),
       lower3: vwap * (1 - band3 / 100),
-    }
+    })
   }
 
   const { multiplier1, multiplier2, multiplier3 } = multipliers
-  return {
+  return (time, vwap, stdev) => ({
+    time,
+    vwap,
+    stdev,
     upper1: vwap + stdev * multiplier1,
     lower1: vwap - stdev * multiplier1,
     upper2: vwap + stdev * multiplier2,
     lower2: vwap - stdev * multiplier2,
     upper3: vwap + stdev * multiplier3,
     lower3: vwap - stdev * multiplier3,
-  }
+  })
 }
 
 function pointFromTotals(
   time: number,
   totals: RollingTotals,
-  bandType: RollingVwapBandType,
-  multipliers: RollingVwapStdevMultipliers,
-  percentages: RollingVwapBandPercentages,
+  emitPoint: RollingVwapPointEmitter,
 ): RollingVwapPoint {
   const nullPoint: RollingVwapPoint = {
     time,
@@ -452,12 +456,7 @@ function pointFromTotals(
     return nullPoint
   }
 
-  return {
-    time,
-    vwap,
-    stdev,
-    ...bandValuesFromCenter(vwap, stdev, bandType, multipliers, percentages),
-  }
+  return emitPoint(time, vwap, stdev)
 }
 
 /**
@@ -485,6 +484,7 @@ export function computeRollingVwap(
   }
   const percentages = options.percentages ?? DEFAULT_ROLLING_VWAP_BAND_PERCENTAGES
   validateRollingVwapBandPercentages(percentages)
+  const emitPoint = createRollingVwapPointEmitter(bandType, multipliers, percentages)
   const normalized = normalizeRollingVwapCandles(candles)
   if (normalized.length === 0) {
     return []
@@ -513,7 +513,7 @@ export function computeRollingVwap(
     }
 
     addCandleToTotals(totals, candle)
-    points.push(pointFromTotals(candle.time, totals, bandType, multipliers, percentages))
+    points.push(pointFromTotals(candle.time, totals, emitPoint))
   }
 
   return points
