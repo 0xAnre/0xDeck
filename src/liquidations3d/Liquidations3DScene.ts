@@ -286,7 +286,7 @@ export class Liquidations3DScene {
   private longColorOverride: string | null = null
   private shortColorOverride: string | null = null
   /** Soft studio reflections for the glossy balls (only PBR materials sample it). */
-  private envMap: THREE.Texture
+  private envMap: THREE.Texture | null = null
   private ambient: THREE.AmbientLight
   private keyLight: THREE.DirectionalLight
   private ballMatrix = new THREE.Matrix4()
@@ -307,6 +307,8 @@ export class Liquidations3DScene {
   /** Replay: virtual clock (ms) running from the picked candle's open up to now; null = off. */
   private replay: { clock: number } | null = null
   private replaySecPerCandle = REPLAY_SECONDS_PER_CANDLE
+  /** Per replay candle: the clock its pool has already been fed up to. */
+  private replayFedUntil = new Map<number, number>()
   private pickVec = new THREE.Vector3()
   /** Slots (fractional) at the canvas's left / right edge for the current camera. */
   private frame = { min: 0, max: CHART_CANDLES }
@@ -446,10 +448,16 @@ export class Liquidations3DScene {
     this.ballMesh.frustumCulled = false
     this.ballMesh.renderOrder = 2
     this.scene.add(this.ballMesh)
-    const pmrem = new THREE.PMREMGenerator(this.renderer)
-    this.envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-    pmrem.dispose()
-    this.scene.environment = this.envMap
+    // The room environment is a nicety, not a prerequisite: a browser that cannot
+    // build the PMREM texture still gets a lit, usable scene instead of a failed one.
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer)
+      this.envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+      pmrem.dispose()
+      this.scene.environment = this.envMap
+    } catch {
+      this.envMap = null
+    }
     this.ambient = new THREE.AmbientLight(0xffffff, 0.25)
     this.keyLight = new THREE.DirectionalLight(0xffffff, LIQ3D_TUNING_DEFAULTS.keyLight)
     this.keyLight.position.set(-1, 2, 3)
@@ -509,9 +517,13 @@ export class Liquidations3DScene {
       extent.max = Math.max(extent.max, ball.price)
       extent.count += 1
     }
-    // A replay feeds the candle it is in (and later ones) itself, as its clock passes.
+    // A replay owns the forming candle and later ones: an event is drawn when the
+    // replay clock passes it, and a late event that is already due is fed right away.
     const forming = this.formingOpen()
-    if (this.replay && forming != null && ball.candleOpen >= forming) return
+    if (this.replay && forming != null) {
+      if (ball.candleOpen > forming) return
+      if (ball.candleOpen === forming && ball.timeMs > this.replay.clock) return
+    }
     this.pools.get(ball.candleOpen)?.upsert(ball)
   }
 
@@ -546,6 +558,7 @@ export class Liquidations3DScene {
     if (this.snapTimer != null) window.clearTimeout(this.snapTimer)
     this.replay = { clock: open }
     this.viewHead = null
+    this.replayFedUntil.clear()
     this.disposeViews()
     this.shownHead = Number.NaN
     this.freshOpen = null
@@ -557,6 +570,7 @@ export class Liquidations3DScene {
   stopReplay(): void {
     if (!this.replay) return
     this.replay = null
+    this.replayFedUntil.clear()
     if (this.latestOpen != null) this.freshOpen = this.latestOpen
     for (const [open, pool] of this.pools) {
       pool.spawnInterval = SPAWN_INTERVAL_S
@@ -580,6 +594,7 @@ export class Liquidations3DScene {
 
   /** Pour every shown candle's balls in again from the start of its price band. */
   redistribute(): void {
+    this.replayFedUntil.clear()
     const forming = this.formingOpen()
     for (const view of this.views) {
       const pool = this.newPool()
@@ -867,7 +882,7 @@ export class Liquidations3DScene {
     this.ballMesh.dispose()
     this.glossMaterial.dispose()
     this.softMaterial.dispose()
-    this.envMap.dispose()
+    this.envMap?.dispose()
     this.renderer.dispose()
     // Release the GPU context explicitly: a timeframe switch or a closed panel must
     // not leave a WebGL context (browsers cap them) behind.
@@ -943,6 +958,20 @@ export class Liquidations3DScene {
     if (replay.clock >= Date.now()) {
       this.stopReplay()
     }
+  }
+
+  /**
+   * Feed only the events whose execution time the replay clock just passed, so a
+   * replay frame never re-sorts a candle's whole event list.
+   */
+  private feedReplayPool(pool: BallPool, open: number, until: number): void {
+    const fed = this.replayFedUntil.get(open)
+    if (fed !== undefined && until <= fed) return
+    const updates = [...(this.ballData.get(open)?.values() ?? [])]
+      .filter((ball) => ball.timeMs <= until && (fed === undefined || ball.timeMs > fed))
+      .sort((a, b) => a.timeMs - b.timeMs || (a.id < b.id ? -1 : 1))
+    for (const ball of updates) pool.upsert(ball)
+    this.replayFedUntil.set(open, until)
   }
 
   private replaySpawnInterval(): number {
@@ -1076,7 +1105,7 @@ export class Liquidations3DScene {
     const replayPool = this.replay && forming != null ? this.pools.get(forming) : undefined
     if (replayPool && forming != null && this.replay) {
       replayPool.spawnInterval = this.replaySpawnInterval()
-      this.feedPool(replayPool, forming, this.replay.clock)
+      this.feedReplayPool(replayPool, forming, this.replay.clock)
     }
   }
 
@@ -1084,6 +1113,7 @@ export class Liquidations3DScene {
     for (const view of this.views) view.dispose()
     this.views = []
     this.pools.clear()
+    this.replayFedUntil.clear()
   }
 
   private readColors(): ThemeColors {

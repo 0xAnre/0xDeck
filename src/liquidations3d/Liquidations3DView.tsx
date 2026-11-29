@@ -63,6 +63,9 @@ export default function Liquidations3DView(props: Liquidations3DViewProps) {
         },
       )
     } catch (error) {
+      // A scene that failed to construct may still have attached a canvas:
+      // clear the host instead of leaving a dead element behind.
+      host.replaceChildren()
       propsRef.current.onFatalError(
         error instanceof Error ? error.message : 'The 3D scene could not start',
       )
