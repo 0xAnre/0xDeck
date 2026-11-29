@@ -145,7 +145,7 @@ export const WIDGET_REGISTRY = [
     title: '3D Liquidations',
     description: 'Glass candles · real liquidation balls',
     component: Liquidations3DPanel,
-    grid: { x: 0, y: 0, w: 20, h: 18, minW: 12, minH: 14 },
+    grid: { x: 0, y: 0, w: 26, h: 26, minW: 14, minH: 18 },
     /**
      * The panel body owns its toolbar: only 5m/15m/1h/4h are supported, so the
      * shared header interval dropdown (all nine intervals) must not claim them.

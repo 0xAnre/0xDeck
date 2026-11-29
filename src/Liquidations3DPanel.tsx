@@ -531,11 +531,12 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       data-liq3d-panel={panelId}
       data-liq3d-stats={liq3dBudgetSnapshot(stats.budget)}
     >
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5">
         <ToggleGroup
           type="single"
           size="sm"
           variant="outline"
+          className="shrink-0"
           aria-label="Liquidation candle timeframe"
           value={settings.timeframe}
           onValueChange={(value) => {
@@ -556,6 +557,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
           type="single"
           size="sm"
           variant="outline"
+          className="shrink-0"
           aria-label="Candles shown"
           value={settings.stage}
           onValueChange={(value) => {
@@ -574,6 +576,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
           type="single"
           size="sm"
           variant="outline"
+          className="shrink-0"
           aria-label="Ball layout"
           value={settings.ballMode}
           onValueChange={(value) => {
@@ -597,7 +600,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
           ))}
         </ToggleGroup>
 
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+        <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
           <Button
             type="button"
             size="sm"
@@ -707,7 +710,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.65rem] text-muted-foreground">
+      <div className="flex shrink-0 items-center gap-x-3 overflow-x-auto whitespace-nowrap pb-0.5 text-[0.65rem] text-muted-foreground">
         <span className="flex items-center gap-1">
           <span
             aria-hidden
@@ -806,7 +809,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       </div>
 
       {notices.length > 0 ? (
-        <div className="flex max-h-16 flex-col gap-0.5 overflow-auto text-[0.65rem] text-muted-foreground">
+        <div className="flex max-h-12 shrink-0 flex-col gap-0.5 overflow-auto text-[0.65rem] text-muted-foreground">
           {notices.map((notice) => (
             <p key={notice} className="flex items-start gap-1">
               <SparklesIcon data-icon="inline-start" aria-hidden />
@@ -815,7 +818,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
           ))}
         </div>
       ) : null}
-      <p className="text-[0.6rem] text-muted-foreground">
+      <p className="shrink-0 truncate text-[0.6rem] text-muted-foreground" title="Source: Binance USD-M BTCUSDT klines + 0xDeck liquidation relay/history">
         Source: Binance USD-M BTCUSDT klines + 0xDeck liquidation relay/history · ball volume is
         USD notional (radius ∝ ∛notional) · replay runs recorded events against final candle OHLC ·
         {` max ${LIQ3D_BALLS_PER_CANDLE} drawn events per candle`}
