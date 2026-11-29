@@ -92,10 +92,15 @@ async function readStoredBandLineStyles(page: Page): Promise<StoredBandStyles | 
   return instances[0]?.settings?.bandLineStyles ?? null
 }
 
-/** Persisted Background fill for the one seeded instance, or `null` before any save. */
-async function readStoredBackground(
-  page: Page,
-): Promise<{ fillColor?: string; fillOpacity?: number } | null> {
+type StoredBackgrounds = {
+  bandFillColors?: Record<string, string>
+  bandFillOpacities?: Record<string, number>
+  fillColor?: string
+  fillOpacity?: number
+}
+
+/** Persisted Backgrounds for the one seeded instance, or `null` before any save. */
+async function readStoredBackgrounds(page: Page): Promise<StoredBackgrounds | null> {
   const stored = await page.evaluate((storageKey) => {
     const raw = window.localStorage.getItem(storageKey)
     return raw === null ? null : (JSON.parse(raw) as Record<string, unknown>)
@@ -104,32 +109,42 @@ async function readStoredBackground(
   if (stored === null) return null
   const instances = Object.values(stored).flatMap((value) =>
     Array.isArray(value) ? value : [],
-  ) as {
-    settings?: { fillColor?: string; fillOpacity?: number }
-  }[]
+  ) as { settings?: StoredBackgrounds }[]
   expect(instances).toHaveLength(1)
   const settings = instances[0]?.settings
-  return settings === undefined
-    ? null
-    : { fillColor: settings.fillColor, fillOpacity: settings.fillOpacity }
+  if (settings === undefined) return null
+  return {
+    bandFillColors: settings.bandFillColors,
+    bandFillOpacities: settings.bandFillOpacities,
+    fillColor: settings.fillColor,
+    fillOpacity: settings.fillOpacity,
+  }
 }
 
-/** Picks a palette swatch in the Background color popover and closes it. */
-async function selectBackgroundColor(page: Page, name: string) {
-  await page.locator('#rolling-vwap-fill-color').click()
+function bandFillColorTrigger(page: Page, band: 1 | 2 | 3) {
+  return page.locator(`#rolling-vwap-band${band}-fill-color`)
+}
+
+function bandFillOpacitySlider(page: Page, band: 1 | 2 | 3) {
+  return colorPopover(page).locator(`#rolling-vwap-band${band}-fill-color-opacity`)
+}
+
+/** Picks a palette swatch in one band's Background color popover and closes it. */
+async function selectBackgroundColor(page: Page, band: 1 | 2 | 3, name: string) {
+  await bandFillColorTrigger(page, band).click()
   await expect(colorPopover(page)).toBeVisible()
   await colorPopover(page).getByRole('gridcell', { name }).click()
   await page.keyboard.press('Escape')
   await expect(colorPopover(page)).toHaveCount(0)
 }
 
-/** Drives the Background opacity slider inside its popover to an exact 0–100 value. */
-async function setBackgroundOpacity(page: Page, percent: number) {
+/** Drives one band's Background opacity slider to an exact 0–100 value. */
+async function setBackgroundOpacity(page: Page, band: 1 | 2 | 3, percent: number) {
   if (!(await colorPopover(page).isVisible())) {
-    await page.locator('#rolling-vwap-fill-color').click()
+    await bandFillColorTrigger(page, band).click()
     await expect(colorPopover(page)).toBeVisible()
   }
-  const slider = colorPopover(page).locator('#rolling-vwap-fill-opacity')
+  const slider = bandFillOpacitySlider(page, band)
   await slider.focus()
   await slider.press('Home')
   for (let step = 0; step < percent; step += 1) {
@@ -250,7 +265,7 @@ test.describe('chart settings color picker', () => {
     })
   })
 
-  test('#189 persists the Rolling VWAP Background color and opacity across save and reload', async ({
+  test('#189 persists each band\'s Rolling VWAP Background color and opacity across save and reload', async ({
     page,
   }) => {
     await openBtcPerpWorkspace(page)
@@ -258,44 +273,64 @@ test.describe('chart settings color picker', () => {
     await openRollingVwapSettings(page)
     const dialog = settingsDialog(page)
 
-    await selectBackgroundColor(page, 'Blue base')
-    await setBackgroundOpacity(page, 40)
+    // One Background per band pair; there is no general chart-surface control.
+    await expect(dialog.locator('#rolling-vwap-fill-color')).toHaveCount(0)
+    for (const band of [1, 2, 3] as const) {
+      await expect(bandFillColorTrigger(page, band)).toBeVisible()
+    }
+
+    await selectBackgroundColor(page, 1, 'Blue base')
+    await setBackgroundOpacity(page, 1, 40)
+    await selectBackgroundColor(page, 2, 'Green base')
+    await setBackgroundOpacity(page, 2, 25)
 
     await dialog.getByRole('button', { name: 'Save' }).click()
     await expect(dialog).toHaveCount(0)
 
-    expect(await readStoredBackground(page)).toEqual({
-      fillColor: '#2563EB',
-      fillOpacity: 40,
+    expect(await readStoredBackgrounds(page)).toEqual({
+      bandFillColors: { band1: '#2563EB', band2: '#1E9E55', band3: '#A3A3A3' },
+      bandFillOpacities: { band1: 40, band2: 25, band3: 15 },
+      // The legacy shared fill stops rendering but stays as a fallback seed.
+      fillColor: '#A3A3A3',
+      fillOpacity: 15,
     })
 
-    // Reload from localStorage and confirm the dialog shows the saved Background.
+    // Reload from localStorage and confirm each band shows its saved Background.
     await page.reload()
     await expect(indicatorsTrigger(page)).toBeVisible()
     await openRollingVwapSettings(page)
 
-    await page.locator('#rolling-vwap-fill-color').click()
+    await bandFillColorTrigger(page, 1).click()
     await expect(colorPopover(page)).toBeVisible()
     await expect(colorPopover(page).getByRole('gridcell', { name: 'Blue base' })).toHaveAttribute(
       'aria-selected',
       'true',
     )
-    await expect(colorPopover(page).locator('#rolling-vwap-fill-opacity')).toHaveAttribute(
-      'aria-valuenow',
-      '40',
-    )
+    await expect(bandFillOpacitySlider(page, 1)).toHaveAttribute('aria-valuenow', '40')
     await page.keyboard.press('Escape')
     await expect(colorPopover(page)).toHaveCount(0)
 
-    // Cancel discards a draft Background edit without writing the saved payload.
-    await selectBackgroundColor(page, 'Red base')
-    await setBackgroundOpacity(page, 0)
+    await bandFillColorTrigger(page, 2).click()
+    await expect(colorPopover(page)).toBeVisible()
+    await expect(colorPopover(page).getByRole('gridcell', { name: 'Green base' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await expect(bandFillOpacitySlider(page, 2)).toHaveAttribute('aria-valuenow', '25')
+    await page.keyboard.press('Escape')
+    await expect(colorPopover(page)).toHaveCount(0)
+
+    // Cancel discards a draft edit of one band without writing the saved payload.
+    await selectBackgroundColor(page, 1, 'Red base')
+    await setBackgroundOpacity(page, 1, 0)
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toHaveCount(0)
 
-    expect(await readStoredBackground(page)).toEqual({
-      fillColor: '#2563EB',
-      fillOpacity: 40,
+    expect(await readStoredBackgrounds(page)).toEqual({
+      bandFillColors: { band1: '#2563EB', band2: '#1E9E55', band3: '#A3A3A3' },
+      bandFillOpacities: { band1: 40, band2: 25, band3: 15 },
+      fillColor: '#A3A3A3',
+      fillOpacity: 15,
     })
   })
 })
