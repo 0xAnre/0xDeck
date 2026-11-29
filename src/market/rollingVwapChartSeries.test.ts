@@ -10,7 +10,7 @@ import {
   ROLLING_VWAP_BAND_SERIES_KEYS,
   ROLLING_VWAP_LINE_CHART_OPTIONS,
   applyRollingVwapChartBandColors,
-  applyRollingVwapChartBandFillStyle,
+  applyRollingVwapChartBandFillStyles,
   applyRollingVwapChartBandLineStyles,
   applyRollingVwapChartBandLineWidths,
   applyRollingVwapChartInstancePresentation,
@@ -32,7 +32,6 @@ import {
 import type { RollingVwapPoint } from './rollingVwap.ts'
 import {
   createDefaultRollingVwapSettings,
-  DEFAULT_ROLLING_VWAP_FILL_OPACITY,
   type RollingVwapSettings,
 } from './rollingVwapSettings.ts'
 import {
@@ -235,10 +234,20 @@ describe('rollingVwap style application', () => {
     assert.equal(style.outlines.upper3.widthPx, 4)
     assert.equal(style.outlines.upper1.lineStyle, 'solid')
     assert.equal(style.outlines.upper2.lineStyle, 'dotted')
-    assert.equal(style.fillStyle, marketStyleColorWithOpacity(
-      settings.fillColor,
-      DEFAULT_ROLLING_VWAP_FILL_OPACITY,
-    ))
+    assert.deepEqual(style.fills, {
+      band1: marketStyleColorWithOpacity(
+        settings.bandFillColors.band1,
+        settings.bandFillOpacities.band1,
+      ),
+      band2: marketStyleColorWithOpacity(
+        settings.bandFillColors.band2,
+        settings.bandFillOpacities.band2,
+      ),
+      band3: marketStyleColorWithOpacity(
+        settings.bandFillColors.band3,
+        settings.bandFillOpacities.band3,
+      ),
+    })
   })
 
   it('applies colors, widths, styles and fill independently with one request each', () => {
@@ -271,9 +280,24 @@ describe('rollingVwap style application', () => {
     assert.equal(styleOf(bundle).outlines.upper1.lineStyle, 'dotted')
     assert.equal(styleOf(bundle).outlines.upper2.lineStyle, 'solid')
 
-    applyRollingVwapChartBandFillStyle(bundle, { fillColor: '#123456', fillOpacity: 0 })
+    applyRollingVwapChartBandFillStyles(bundle, {
+      ...settings,
+      bandFillColors: { band1: '#123456', band2: '#654321', band3: '#ABCDEF' },
+      bandFillOpacities: { band1: 0, band2: 25, band3: 100 },
+    })
     assert.equal(requests(), before + 4)
-    assert.equal(styleOf(bundle).fillStyle, marketStyleColorWithOpacity('#123456', 0))
+    assert.deepEqual(styleOf(bundle).fills, {
+      band1: marketStyleColorWithOpacity('#123456', 0),
+      band2: marketStyleColorWithOpacity('#654321', 25),
+      band3: marketStyleColorWithOpacity('#ABCDEF', 100),
+    })
+    // A second identical application is a no-op: no extra invalidation.
+    applyRollingVwapChartBandFillStyles(bundle, {
+      ...settings,
+      bandFillColors: { band1: '#123456', band2: '#654321', band3: '#ABCDEF' },
+      bandFillOpacities: { band1: 0, band2: 25, band3: 100 },
+    })
+    assert.equal(requests(), before + 4)
   })
 
   it('applies the full instance presentation through one primitive style set', () => {
@@ -408,6 +432,51 @@ describe('rollingVwap visibility and identity', () => {
     assert.equal(requests(), before + 1)
   })
 
+  it('derives pair visibility from the selected band type, not the inactive values', () => {
+    const capture = (settings: RollingVwapSettings) => {
+      const { chart } = createFakeChart()
+      const bundle = createRollingVwapChartSeriesBundle(chart, settings)
+      const seen: Record<string, boolean>[] = []
+      const setVisibility = bundle.bands.setVisibility
+      bundle.bands.setVisibility = (visible, bandVisible) => {
+        seen.push({ ...bandVisible })
+        setVisibility(visible, bandVisible)
+      }
+      const instance = createRollingVwapInstance({ id: 'rv', settings })
+      setRollingVwapInstanceSeriesVisibility(bundle, instance, '1m')
+      return seen.at(-1)
+    }
+
+    const settings = createDefaultRollingVwapSettings()
+    settings.multipliers = { multiplier1: 1, multiplier2: 0, multiplier3: 2 }
+    settings.bandPercentages = { band1: 0, band2: 5, band3: 0 }
+    assert.deepEqual(capture(settings), { band1: true, band2: false, band3: true })
+
+    // Percentage mode hides a pair with a 0 percentage even though its stdev
+    // multiplier is non-zero, and shows one whose multiplier is 0.
+    settings.bandType = 'percentage'
+    assert.deepEqual(capture(settings), { band1: false, band2: true, band3: false })
+
+    // A disabled instance hides every pair in both modes.
+    const disabled = createDefaultRollingVwapSettings()
+    disabled.bandType = 'percentage'
+    disabled.bandPercentages = { band1: 1, band2: 2, band3: 3 }
+    const { chart } = createFakeChart()
+    const bundle = createRollingVwapChartSeriesBundle(chart, disabled)
+    const seen: Record<string, boolean>[] = []
+    const setVisibility = bundle.bands.setVisibility
+    bundle.bands.setVisibility = (visible, bandVisible) => {
+      seen.push({ ...bandVisible })
+      setVisibility(visible, bandVisible)
+    }
+    setRollingVwapInstanceSeriesVisibility(
+      bundle,
+      createRollingVwapInstance({ id: 'rv', enabled: false, settings: disabled }),
+      '1m',
+    )
+    assert.deepEqual(seen.at(-1), { band1: false, band2: false, band3: false })
+  })
+
   it('marks an unsupported timeframe on the centre label and hides all bands', () => {
     const { chart, created } = createFakeChart()
     const settings = createDefaultRollingVwapSettings()
@@ -462,6 +531,19 @@ describe('settings storage compatibility', () => {
     const style = styleOf(bundle)
     assert.equal(style.outlines.upper1.lineStyle, settings.bandLineStyles.band1)
     assert.equal(style.outlines.upper1.widthPx, settings.bandLineWidths.band1)
-    assert.equal(style.fillStyle, marketStyleColorWithOpacity(settings.fillColor, settings.fillOpacity))
+    assert.deepEqual(style.fills, {
+      band1: marketStyleColorWithOpacity(
+        settings.bandFillColors.band1,
+        settings.bandFillOpacities.band1,
+      ),
+      band2: marketStyleColorWithOpacity(
+        settings.bandFillColors.band2,
+        settings.bandFillOpacities.band2,
+      ),
+      band3: marketStyleColorWithOpacity(
+        settings.bandFillColors.band3,
+        settings.bandFillOpacities.band3,
+      ),
+    })
   })
 })

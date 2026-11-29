@@ -232,7 +232,19 @@ function makeSettings(config: RollingVwapHarnessConfig): RollingVwapSettings {
     band2: config.bandLineWidths[1],
     band3: config.bandLineWidths[2],
   }
+  // The harness keeps one shared fill option; seed all three pair Backgrounds
+  // from it so the native reference and the primitive receive identical fills.
   settings.fillOpacity = config.fillOpacity
+  settings.bandFillColors = {
+    band1: settings.fillColor,
+    band2: settings.fillColor,
+    band3: settings.fillColor,
+  }
+  settings.bandFillOpacities = {
+    band1: config.fillOpacity,
+    band2: config.fillOpacity,
+    band3: config.fillOpacity,
+  }
   return settings
 }
 
@@ -404,7 +416,7 @@ function createBaseSide(
       fills[band] = attachSessionVwapBandSeriesPrimitive(center, {
         points: bandFillPoints(points, band),
         visible: bandVisible(settings, instance, band),
-        fillStyle: style.fillStyle,
+        fillStyle: style.fills[band],
       })
     }
 
@@ -539,7 +551,7 @@ function applySideStyle(side: ChartSide, variant: 'base' | 'consolidated'): void
         })
       }
       for (const band of ['band1', 'band2', 'band3'] as const) {
-        rolling.fills[band].setFillStyle(style.fillStyle)
+        rolling.fills[band].setFillStyle(style.fills[band])
         rolling.fills[band].setBandVisible(bandVisible(settings, instance, band))
       }
     } else if (rolling.bundle) {
@@ -921,7 +933,14 @@ async function setStyle(patch: {
       band3: patch.bandLineWidths[2],
     }
   }
-  if (patch.fillOpacity !== undefined) state.instances[0].settings.fillOpacity = patch.fillOpacity
+  if (patch.fillOpacity !== undefined) {
+    state.instances[0].settings.fillOpacity = patch.fillOpacity
+    state.instances[0].settings.bandFillOpacities = {
+      band1: patch.fillOpacity,
+      band2: patch.fillOpacity,
+      band3: patch.fillOpacity,
+    }
+  }
   if (state.base) applySideStyle(state.base, 'base')
   if (state.consolidated) applySideStyle(state.consolidated, 'consolidated')
   await waitFrames(3)

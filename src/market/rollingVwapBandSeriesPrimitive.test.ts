@@ -314,6 +314,21 @@ describe('rolling VWAP band primitive views', () => {
     assert.equal(rendererOf(harness.primitive(), 'top'), null)
   })
 
+  it('paints each band Background with its own color and opacity', () => {
+    const settings = createDefaultRollingVwapSettings()
+    settings.bandFillColors = { band1: '#ff0000', band2: '#00ff00', band3: '#0000ff' }
+    settings.bandFillOpacities = { band1: 40, band2: 0, band3: 25 }
+    const harness = createHarness()
+    harness.attachment.setStyle(resolveRollingVwapBandPrimitiveStyle(settings))
+    harness.primitive().updateAllViews()
+    const fills = recordCanvas(rendererOf(harness.primitive(), 'bottom')!)
+    assert.deepEqual(fills.fills.map((fill) => fill.fillStyle), [
+      'rgba(255, 0, 0, 0.4)',
+      'rgba(0, 255, 0, 0)',
+      'rgba(0, 0, 255, 0.25)',
+    ])
+  })
+
   it('draws a dotted outline with the library dash pattern', () => {
     const settings = createDefaultRollingVwapSettings()
     settings.bandLineStyles = { band1: 'dotted', band2: 'dotted', band3: 'dotted' }
