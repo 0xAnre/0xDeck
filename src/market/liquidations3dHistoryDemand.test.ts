@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { liq3dOlderPagesNeeded } from './liquidations3dHistoryDemand.ts'
 
+const MINUTE = 60_000
+
 describe('liq3dOlderPagesNeeded (demand-driven history)', () => {
   const base = {
     candleMs: 5 * MINUTE,
