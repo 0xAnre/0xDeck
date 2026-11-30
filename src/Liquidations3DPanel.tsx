@@ -17,7 +17,7 @@ import {
 } from '@/market/aggregatedLiquidations'
 import { klineChannelForInterval, type MarketKlinesResponse } from '@/market/types'
 import { MARKET_SEMANTIC_NEGATIVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR } from '@/market/marketSemanticColors'
-import { liq3dOlderPagesNeeded } from '@/market/liquidations3dCamera'
+import { liq3dOlderPagesNeeded } from '@/market/liquidations3dHistoryDemand'
 import { parseMarketCandlePayload } from '@/market/parseMarketCandle'
 import {
   LIQ3D_HISTORY_PAGE_CANDLES,
