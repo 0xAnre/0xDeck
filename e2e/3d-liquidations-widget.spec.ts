@@ -386,6 +386,50 @@ function analysePixels(image: DecodedImage): PixelReport {
   return { width, height, distinctColours: colours.size, reddish, greenish }
 }
 
+/** Ink columns of a canvas frame: x extents of non-background pixels (screen-space proof). */
+function inkExtent(image: DecodedImage): { columns: number; first: number; last: number; centroid: number } {
+  const { width, height, channels, data } = image
+  const columnInk = new Array<number>(width).fill(0)
+  let background: [number, number, number] = [0, 0, 0]
+  const counts = new Map<string, number>()
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = (y * width + x) * channels
+      const key = `${data[i] >> 4},${data[i + 1] >> 4},${data[i + 2] >> 4}`
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+  }
+  let best = 0
+  for (const [key, count] of counts) {
+    if (count > best) {
+      best = count
+      background = key.split(',').map((part) => Number(part) * 16) as [number, number, number]
+    }
+  }
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = (y * width + x) * channels
+      const d =
+        Math.abs(data[i] - background[0]) +
+        Math.abs(data[i + 1] - background[1]) +
+        Math.abs(data[i + 2] - background[2])
+      if (d > 36) columnInk[x] += 1
+    }
+  }
+  let first = -1
+  let last = -1
+  let weighted = 0
+  let total = 0
+  for (let x = 0; x < width; x += 1) {
+    if (columnInk[x] < 2) continue
+    if (first < 0) first = x
+    last = x
+    weighted += x * columnInk[x]
+    total += columnInk[x]
+  }
+  return { columns: total === 0 ? 0 : last - first + 1, first, last, centroid: total === 0 ? -1 : weighted / total }
+}
+
 test.describe('3D Liquidations widget', () => {
   test('draws real fixture candles with one ball per real liquidation event', async ({
     page,
@@ -705,6 +749,59 @@ test.describe('3D Liquidations widget', () => {
     // A camera change is not a data change: no refetch, no re-walk, same events.
     expect(plainKlineRequests()).toBe(plainBefore)
     expect((await readBudget(panel))?.retainedBalls).toBe(initial?.retainedBalls)
+  })
+
+  test('right-drag pans through time and keeps the painted strip on the canvas', async ({
+    page,
+  }) => {
+    const { panel, log } = await openLiquidationWorkspace(page, { relay: 'closed' })
+    await waitForScene(panel)
+    await expect
+      .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0)
+      .toBe(6)
+
+    const shot = async () => {
+      const buffer = await panel.locator('canvas').screenshot()
+      const image = decodePng(buffer)
+      return { image, ink: inkExtent(image) }
+    }
+    const baseline = await shot()
+    const width = baseline.image.width
+    expect(baseline.ink.columns).toBeGreaterThan(width * 0.3)
+    const plainBefore = log.klines.filter((request) => !request.includes('/history')).length
+
+    const box = await panel.locator('canvas').boundingBox()
+    if (!box) throw new Error('canvas box missing')
+    const cx = box.x + box.width * 0.5
+    const cy = box.y + box.height * 0.5
+    const dragRight = async () => {
+      await page.mouse.move(cx, cy)
+      await page.mouse.down({ button: 'right' })
+      for (let step = 1; step <= 10; step += 1) await page.mouse.move(cx + step * 14, cy)
+      await page.mouse.up({ button: 'right' })
+      await page.waitForTimeout(1800)
+    }
+
+    // Six right-drags (~140 px each): the painted strip must stay on the canvas and
+    // keep sliding right while real older candles enter from the left.
+    for (let drag = 0; drag < 6; drag += 1) await dragRight()
+    const afterSix = await shot()
+    expect(afterSix.ink.columns, 'ink after six drags').toBeGreaterThan(width * 0.25)
+    expect(afterSix.ink.first).toBeGreaterThanOrEqual(0)
+    expect(afterSix.ink.last).toBeLessThan(width)
+    // Not migrated out: the ink centroid stays within a strip-width of its home.
+    expect(Math.abs(afterSix.ink.centroid - baseline.ink.centroid)).toBeLessThan(width * 0.25)
+    const sixBudget = await readBudget(panel)
+    expect(sixBudget?.renderedCandles).toBe(sixBudget?.frameLoadedCandles)
+
+    // Twelve drags: still painted (counters alone were not proof before this fix).
+    for (let drag = 6; drag < 12; drag += 1) await dragRight()
+    const afterTwelve = await shot()
+    expect(afterTwelve.ink.columns, 'ink after twelve drags').toBeGreaterThan(width * 0.2)
+    expect(afterTwelve.ink.last).toBeLessThan(width)
+
+    // Panning is time navigation, not a refetch: no plain klines request.
+    expect(log.klines.filter((request) => !request.includes('/history')).length).toBe(plainBefore)
   })
 
   test('stops rendering while the panel is off screen and resumes when it returns', async ({

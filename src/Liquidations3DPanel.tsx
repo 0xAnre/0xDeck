@@ -3,6 +3,7 @@ import { SparklesIcon } from 'lucide-react'
 import { fetchMarketKlines, fetchMarketKlinesHistory } from '@/api/client'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Slider } from '@/components/ui/slider'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -17,6 +18,12 @@ import {
 } from '@/market/aggregatedLiquidations'
 import { klineChannelForInterval, type MarketKlinesResponse } from '@/market/types'
 import { MARKET_SEMANTIC_NEGATIVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR } from '@/market/marketSemanticColors'
+import {
+  LIQ3D_SIDE_FILTERS,
+  liq3dNoMatchingEventsNotice,
+  parseLiq3dMinNotionalInput,
+  type Liq3dSideFilter,
+} from '@/market/liquidations3dFilter'
 import { liq3dOlderPagesNeeded } from '@/market/liquidations3dHistoryDemand'
 import { parseMarketCandlePayload } from '@/market/parseMarketCandle'
 import {
@@ -175,6 +182,9 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
   const [fatalError, setFatalError] = useState<string | null>(null)
   const [picking, setPicking] = useState(false)
   const [replaySpeed, setReplaySpeed] = useState(1)
+  const [minNotionalDraft, setMinNotionalDraft] = useState(() =>
+    settings.filter.minNotionalUsd > 0 ? String(settings.filter.minNotionalUsd) : '',
+  )
   const replaySpeedRef = useRef(1)
   const bufferRef = useRef<Liq3dBuffer>({
     timeframe: settings.timeframe,
@@ -589,6 +599,13 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
       : null
 
   const ballCapNotice = liq3dBallCapNotice(stats.budget)
+  const filterNotice = liq3dNoMatchingEventsNotice(
+    {
+      retainedEvents: stats.budget.retainedBalls,
+      eligibleEvents: stats.budget.eligibleBalls,
+    },
+    settings.filter,
+  )
   const evictionNotice = liq3dEvictionNotice(counters.evicted, LIQ3D_MAX_RETAINED_BALLS)
   const countsLine = liq3dCountsLine({
     visibleCandles: stats.budget.renderedCandles,
@@ -597,6 +614,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
     heldBalls: stats.budget.cappedBalls,
     evictedBalls: counters.evicted,
     loadedBalls: counters.loaded,
+    filteredBalls: stats.budget.filteredBalls,
     historyCoverage,
   })
   const notices = [
@@ -605,6 +623,7 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
     historyNotice,
     gapNotice,
     evictionNotice,
+    filterNotice,
     ballCapNotice,
     outsideRangeNotice,
   ].filter((notice): notice is string => Boolean(notice))
@@ -697,6 +716,52 @@ export function Liquidations3DPanel({ panelId }: WidgetInstanceProps) {
         </ToggleGroup>
 
         <div className="flex shrink-0 items-center gap-1">
+          <Input
+            id={`${panelId}-min-notional`}
+            type="number"
+            inputMode="decimal"
+            min={0}
+            step="any"
+            placeholder="Min USD"
+            aria-label="Minimum liquidation USD notional (strictly greater)"
+            title="Show only bubbles strictly above this USD notional. Empty or 0 shows every valid event; candles and the retained buffer are unaffected."
+            className="h-6 w-[6.5rem] text-[0.65rem]"
+            value={minNotionalDraft}
+            onChange={(event) => {
+              const raw = event.target.value
+              setMinNotionalDraft(raw)
+              const minNotionalUsd = parseLiq3dMinNotionalInput(raw)
+              if (minNotionalUsd !== settings.filter.minNotionalUsd) {
+                updateSettings({ filter: { ...settings.filter, minNotionalUsd } })
+              }
+            }}
+          />
+          <ToggleGroup
+            type="single"
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            aria-label="Liquidation side filter"
+            value={settings.filter.side}
+            onValueChange={(value) => {
+              if (!value) return
+              updateSettings({
+                filter: { ...settings.filter, side: value as Liq3dSideFilter },
+              })
+            }}
+          >
+            {LIQ3D_SIDE_FILTERS.map((side) => (
+              <ToggleGroupItem key={side} value={side} title={
+                side === 'both'
+                  ? 'Show long and short liquidations'
+                  : side === 'long'
+                    ? 'Show only long liquidations (forced SELL)'
+                    : 'Show only short liquidations (forced BUY)'
+              }>
+                {side === 'both' ? 'Both' : side === 'long' ? 'Long' : 'Short'}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
           <Button
             type="button"
             size="sm"

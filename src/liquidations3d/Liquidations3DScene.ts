@@ -13,6 +13,13 @@ import {
   type Liq3dSceneStats,
 } from '@/market/liquidations3dRender'
 import {
+  LIQ3D_DISPLAY_FILTER_DEFAULT,
+  isLiq3dEventEligible,
+  liq3dPoolEvents,
+  normalizeLiq3dDisplayFilter,
+  type Liq3dDisplayFilter,
+} from '@/market/liquidations3dFilter'
+import {
   LIQ3D_TUNING_DEFAULTS,
   type Liq3dBall,
   type Liq3dBallMode,
@@ -306,6 +313,13 @@ export class Liquidations3DScene {
   private shortEvents = 0
   private longNotional = 0
   private shortNotional = 0
+  /** Display filter (bubbles only) and its eligibility counters over the retained set. */
+  private filter: Liq3dDisplayFilter = LIQ3D_DISPLAY_FILTER_DEFAULT
+  private eligibleLong = 0
+  private eligibleShort = 0
+  private eligibleLongNotional = 0
+  private eligibleShortNotional = 0
+  private eligibleCount = 0
   private drawnBalls = 0
   /** Replay: virtual clock (ms) running from the picked candle's open up to now; null = off. */
   private replay: { clock: number } | null = null
@@ -326,6 +340,13 @@ export class Liquidations3DScene {
   private snapTimer: number | null = null
   /** Loaded candles the current padded frame intersects (selection size). */
   private frameLoadedCandles = 0
+  /**
+   * Last orbit-controls target. Horizontal/vertical pan translation is absorbed:
+   * the gesture becomes a **time scroll** (and a no-op vertically) instead of
+   * dragging the whole candle strip out of the canvas.
+   */
+  private lastTargetX: number | null = null
+  private lastTargetY: number | null = null
   /** Real visible price range (USD) the last vertical fit covered. */
   private fitRangeUsd = 0
   /** The first candles shown pour their balls in; later ones (scrolled in) appear settled. */
@@ -514,6 +535,16 @@ export class Liquidations3DScene {
       this.shortEvents += 1
       this.shortNotional += ball.notionalUsd
     }
+    if (isLiq3dEventEligible(ball, this.filter)) {
+      this.eligibleCount += 1
+      if (ball.side === 'long') {
+        this.eligibleLong += 1
+        this.eligibleLongNotional += ball.notionalUsd
+      } else {
+        this.eligibleShort += 1
+        this.eligibleShortNotional += ball.notionalUsd
+      }
+    }
     const extent = this.ballExtents.get(ball.candleOpen)
     if (!extent) {
       this.ballExtents.set(ball.candleOpen, {
@@ -526,6 +557,9 @@ export class Liquidations3DScene {
       extent.max = Math.max(extent.max, ball.price)
       extent.count += 1
     }
+    // Ineligible events (display filter) stay retained but never enter a pool, so the
+    // per-candle draw cap is spent on eligible events only.
+    if (!isLiq3dEventEligible(ball, this.filter)) return
     // A replay owns the forming candle and later ones: an event is drawn when the
     // replay clock passes it, and a late event that is already due is fed right away.
     const forming = this.formingOpen()
@@ -561,6 +595,16 @@ export class Liquidations3DScene {
       } else {
         this.shortEvents -= 1
         this.shortNotional -= ball.notionalUsd
+      }
+      if (isLiq3dEventEligible(ball, this.filter)) {
+        this.eligibleCount -= 1
+        if (ball.side === 'long') {
+          this.eligibleLong -= 1
+          this.eligibleLongNotional -= ball.notionalUsd
+        } else {
+          this.eligibleShort -= 1
+          this.eligibleShortNotional -= ball.notionalUsd
+        }
       }
       this.pools.get(ball.candleOpen)?.remove(ball.id)
       touched.add(ball.candleOpen)
@@ -761,6 +805,47 @@ export class Liquidations3DScene {
     this.refreshTheme()
   }
 
+  /**
+   * Change the display filter (minimum USD notional / liquidation side).
+   *
+   * Presentation only: retained events, replay data and candles are untouched, so a
+   * lowered threshold restores already-retained bubbles immediately (no fetch). The
+   * visible pools are rebuilt from the retained buffer with the new predicate, so the
+   * per-candle 96 cap counts eligible events only.
+   */
+  setDisplayFilter(filter: Partial<Liq3dDisplayFilter>): void {
+    const next = normalizeLiq3dDisplayFilter({ ...this.filter, ...filter })
+    if (next.minNotionalUsd === this.filter.minNotionalUsd && next.side === this.filter.side) {
+      return
+    }
+    this.filter = next
+    this.recountEligibility()
+    this.redistribute()
+    this.notifyView()
+  }
+
+  /** Recompute the eligible counters over the retained buffer (O(retained), on change only). */
+  private recountEligibility(): void {
+    this.eligibleLong = 0
+    this.eligibleShort = 0
+    this.eligibleLongNotional = 0
+    this.eligibleShortNotional = 0
+    this.eligibleCount = 0
+    for (const windows of this.ballData.values()) {
+      for (const ball of windows.values()) {
+        if (!isLiq3dEventEligible(ball, this.filter)) continue
+        this.eligibleCount += 1
+        if (ball.side === 'long') {
+          this.eligibleLong += 1
+          this.eligibleLongNotional += ball.notionalUsd
+        } else {
+          this.eligibleShort += 1
+          this.eligibleShortNotional += ball.notionalUsd
+        }
+      }
+    }
+  }
+
   /** Re-read palette variables after a theme switch. */
   refreshTheme(): void {
     this.colors = this.readColors()
@@ -836,6 +921,8 @@ export class Liquidations3DScene {
     budget.cappedCandles = cappedCandles
     budget.longEvents = this.longEvents
     budget.shortEvents = this.shortEvents
+    budget.eligibleBalls = this.eligibleCount
+    budget.filteredBalls = Math.max(0, this.retainedCount - this.eligibleCount)
     budget.longNotionalUsd = this.longNotional
     budget.shortNotionalUsd = this.shortNotional
     const outside = this.countOutsideRange()
@@ -854,16 +941,16 @@ export class Liquidations3DScene {
       legend: {
         long: {
           side: 'long',
-          events: this.longEvents,
-          notionalUsd: this.longNotional,
+          events: this.eligibleLong,
+          notionalUsd: this.eligibleLongNotional,
         },
         short: {
           side: 'short',
-          events: this.shortEvents,
-          notionalUsd: this.shortNotional,
+          events: this.eligibleShort,
+          notionalUsd: this.eligibleShortNotional,
         },
-        events: this.longEvents + this.shortEvents,
-        notionalUsd: this.longNotional + this.shortNotional,
+        events: this.eligibleLong + this.eligibleShort,
+        notionalUsd: this.eligibleLongNotional + this.eligibleShortNotional,
       },
     }
   }
@@ -950,9 +1037,51 @@ export class Liquidations3DScene {
   /** Back to the default camera framing and the live candle (button equivalent of double-click). */
   resetCamera(): void {
     this.controls.reset()
+    this.lastTargetX = null
+    this.lastTargetY = null
     this.goLive()
     this.updateFrame()
     this.notifyView()
+  }
+
+  /**
+   * Turn camera **pan translation** into a time scroll and keep the strip anchored.
+   *
+   * A native OrbitControls pan moves the camera *and* the target, so the candle strip
+   * slid up/right out of the canvas while the render counters still reported drawn
+   * candles. Here the translation is undone (position and target move together, so the
+   * view direction is unchanged) and the horizontal part is converted into a
+   * `viewHead` shift: the strip stays in the canvas while older candles enter from the
+   * left. Vertical pan is anchored (no drift). Orbit rotates the camera without moving
+   * the target, and zoom changes camera.zoom, so neither is affected.
+   */
+  private absorbPan(): void {
+    const target = this.controls.target
+    if (this.lastTargetX === null || this.lastTargetY === null) {
+      this.lastTargetX = target.x
+      this.lastTargetY = target.y
+      return
+    }
+    const dx = target.x - this.lastTargetX
+    const dy = target.y - this.lastTargetY
+    if (dx !== 0 || dy !== 0) {
+      this.camera.position.x -= dx
+      this.camera.position.y -= dy
+      target.x -= dx
+      target.y -= dy
+      this.lastTargetX = target.x
+      this.lastTargetY = target.y
+      if (this.stage === 'chart' && this.intervalMs > 0 && this.slotSpacing > 0 && !this.replay) {
+        const latest = this.latestOpen == null ? null : this.latestOpen / this.intervalMs
+        if (latest !== null) {
+          // Dragging the strip right (target moves left, dx < 0) walks backwards in time.
+          const slots = dx / this.slotSpacing
+          const next = THREE.MathUtils.clamp((this.viewHead ?? latest) + slots, this.minHead(), latest)
+          this.viewHead = next >= latest - 1e-6 ? null : next
+          this.notifyView()
+        }
+      }
+    }
   }
 
   /** Pause/resume the render loop (widget off screen, workspace inactive, document hidden). */
@@ -1082,7 +1211,12 @@ export class Liquidations3DScene {
     const fed = this.replayFedUntil.get(open)
     if (fed !== undefined && until <= fed) return
     const updates = [...(this.ballData.get(open)?.values() ?? [])]
-      .filter((ball) => ball.timeMs <= until && (fed === undefined || ball.timeMs > fed))
+      .filter(
+        (ball) =>
+          ball.timeMs <= until &&
+          (fed === undefined || ball.timeMs > fed) &&
+          isLiq3dEventEligible(ball, this.filter),
+      )
       .sort((a, b) => a.timeMs - b.timeMs || (a.id < b.id ? -1 : 1))
     for (const ball of updates) pool.upsert(ball)
     this.replayFedUntil.set(open, until)
@@ -1098,12 +1232,19 @@ export class Liquidations3DScene {
     return pool
   }
 
-  /** Give a pool the candle's balls whose execution time is at/before `until`. */
+  /**
+   * Give a pool the candle's eligible balls whose execution time is at/before `until`.
+   * The 96-event cap is applied after the display filter (`liq3dPoolEvents`), so
+   * filtered-out events can never occupy pool slots and hide an eligible large event.
+   */
   private feedPool(pool: BallPool, open: number, until: number): void {
-    const updates = [...(this.ballData.get(open)?.values() ?? [])]
-      .filter((ball) => ball.timeMs <= until)
-      .sort((a, b) => a.timeMs - b.timeMs || (a.id < b.id ? -1 : 1))
-    for (const ball of updates) pool.upsert(ball)
+    const events = liq3dPoolEvents(
+      this.ballData.get(open)?.values() ?? [],
+      this.filter,
+      until,
+      LIQ3D_BALLS_PER_CANDLE,
+    )
+    for (const ball of events) pool.upsert(ball)
   }
 
   private snapScroll = (): void => {
@@ -1394,6 +1535,7 @@ export class Liquidations3DScene {
     const dt = Math.min(0.1, Math.max(0, (now - this.lastFrameMs) / 1000))
     this.lastFrameMs = now
     this.controls.update()
+    this.absorbPan()
     this.update(dt)
     this.renderer.render(this.scene, this.camera)
     this.frames += 1
@@ -1417,6 +1559,8 @@ export class Liquidations3DScene {
       Math.round(stats.budget.shortNotionalUsd),
       stats.budget.outsideRangeEvents,
       stats.budget.outsideRangeCandles,
+      stats.budget.eligibleBalls,
+      stats.budget.filteredBalls,
       stats.budget.geometries,
       stats.budget.materials,
       stats.budget.textures,

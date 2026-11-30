@@ -104,6 +104,7 @@ export default function Liquidations3DView(props: Liquidations3DViewProps) {
       setTuning: (tuning) => scene.setTuning(tuning),
       resetLook: () => scene.resetLook(),
       setBallColors: (colors) => scene.setBallColors(colors),
+      setDisplayFilter: (filter) => scene.setDisplayFilter(filter),
       setReplaySpeed: (secondsPerCandle) => scene.setReplaySpeed(secondsPerCandle),
       startReplay: (openTime) => scene.startReplay(openTime),
       stopReplay: () => scene.stopReplay(),
@@ -136,6 +137,7 @@ export default function Liquidations3DView(props: Liquidations3DViewProps) {
     scene.setSoftBalls(props.settings.softBalls)
     scene.setTuning(props.settings.tuning)
     scene.setBallColors(props.settings.colors)
+    scene.setDisplayFilter(props.settings.filter)
   }, [props.settings])
 
   return (

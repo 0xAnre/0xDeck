@@ -67,6 +67,10 @@ export type Liq3dSceneBudget = {
   screenPxPerUsd: number
   /** Real visible price range (USD) the vertical fit currently covers. */
   priceRangeUsd: number
+  /** Retained events the display filter lets through. */
+  eligibleBalls: number
+  /** Retained events the display filter hides (still retained, never deleted). */
+  filteredBalls: number
 }
 
 export function emptyLiq3dBudget(): Liq3dSceneBudget {
@@ -93,6 +97,8 @@ export function emptyLiq3dBudget(): Liq3dSceneBudget {
     viewLastOpen: 0,
     screenPxPerUsd: 0,
     priceRangeUsd: 0,
+    eligibleBalls: 0,
+    filteredBalls: 0,
   }
 }
 
@@ -137,6 +143,8 @@ export type Liq3dVisibleCounts = {
   evictedBalls: number
   /** Cumulative unique events ingested this generation (history + live). */
   loadedBalls: number
+  /** Retained events hidden by the display filter (bubbles only). */
+  filteredBalls?: number
   /**
    * Oldest→newest range the completed history walk actually covered, already
    * formatted (`12:00 → 15:30 UTC`). Absent/`null` when the walk was not completed.
@@ -155,13 +163,14 @@ export function liq3dCountsLine(counts: Liq3dVisibleCounts): string {
     `evicted ${counts.evictedBalls}`,
     `loaded ${counts.loadedBalls}`,
   ]
+  if (counts.filteredBalls) parts.push(`filtered ${counts.filteredBalls}`)
   if (counts.historyCoverage) parts.push(`history ${counts.historyCoverage}`)
   return parts.join(' · ')
 }
 
 /** Tooltip copy for the counts line: what each scope means. */
 export const LIQ3D_COUNTS_HINT =
-  'visible = candles whose geometry is inside the zoomed frame right now, including the one-slot frame margin (8 is only the home-layout slot count; the wheel or − / + changes the count, and every in-frame candle is drawn) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
+  'filtered = retained events hidden by the display filter (bubbles only; candles, the raw buffer and fetching are unaffected) · visible = candles whose geometry is inside the zoomed frame right now, including the one-slot frame margin (8 is only the home-layout slot count; the wheel or − / + changes the count, and every in-frame candle is drawn) · drawn = balls written to the scene this frame · retained = events kept in the buffer (and scene) · held = retained but not drawn because of the 96/candle draw cap · evicted = oldest events dropped by the 20,000-event buffer cap and no longer drawn · loaded = unique events ingested into this generation (history + live; an event re-read after eviction can count again) · history = oldest→newest range the completed history walk covered'
 
 /** Discoverable zoom/history help, shown next to the zoom controls. */
 export const LIQ3D_ZOOM_HINT =

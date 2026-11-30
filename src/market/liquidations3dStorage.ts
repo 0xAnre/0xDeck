@@ -17,6 +17,12 @@
  * browser.
  */
 import {
+  LIQ3D_SIDE_FILTERS,
+  normalizeLiq3dDisplayFilter,
+  type Liq3dDisplayFilter,
+  type Liq3dSideFilter,
+} from './liquidations3dFilter.ts'
+import {
   LIQ3D_BALL_MODES,
   LIQ3D_DEFAULT_SETTINGS,
   LIQ3D_TIMEFRAMES,
@@ -43,6 +49,8 @@ export const LIQ3D_SETTING_FIELDS = [
   'soft-balls',
   'tuning',
   'colors',
+  'min-notional',
+  'side-filter',
 ] as const
 
 export type Liq3dSettingField = (typeof LIQ3D_SETTING_FIELDS)[number]
@@ -97,6 +105,22 @@ export function parseLiq3dColors(raw: unknown): Liq3dColors {
   const read = (value: unknown): string | null =>
     typeof value === 'string' && HEX_COLOR.test(value) ? value.toLowerCase() : null
   return { long: read(raw.long), short: read(raw.short) }
+}
+
+/** Display filter from the two existing per-panel keys (invalid values fall back). */
+export function readLiq3dFilter(
+  read: (key: string) => string | null,
+  panelId: string,
+): Liq3dDisplayFilter {
+  const rawMin = read(liq3dStorageKey(panelId, 'min-notional'))
+  const parsedMin = rawMin === null || rawMin.trim() === '' ? 0 : Number(rawMin)
+  const side = read(liq3dStorageKey(panelId, 'side-filter'))
+  return normalizeLiq3dDisplayFilter({
+    minNotionalUsd: Number.isFinite(parsedMin) ? parsedMin : 0,
+    side: (LIQ3D_SIDE_FILTERS as readonly string[]).includes(side ?? '')
+      ? (side as Liq3dSideFilter)
+      : 'both',
+  })
 }
 
 function parseBoolean(raw: string | null | undefined, fallback: boolean): boolean {
@@ -154,6 +178,7 @@ export function readLiq3dSettings(
     ),
     tuning: parseLiq3dTuning(readJson(read(liq3dStorageKey(panelId, 'tuning')))),
     colors: parseLiq3dColors(readJson(read(liq3dStorageKey(panelId, 'colors')))),
+    filter: readLiq3dFilter(read, panelId),
   }
 }
 
@@ -199,6 +224,10 @@ function serializeField(field: Liq3dSettingField, value: unknown): string {
       return JSON.stringify(value)
     case 'colors':
       return JSON.stringify(value)
+    case 'min-notional':
+      return String(value)
+    case 'side-filter':
+      return String(value)
     default: {
       const _exhaustive: never = field
       return _exhaustive
@@ -215,7 +244,7 @@ const FIELD_BY_SETTING = {
   softBalls: 'soft-balls',
   tuning: 'tuning',
   colors: 'colors',
-} as const satisfies Record<keyof Liq3dSettings, Liq3dSettingField>
+} as const satisfies Record<Exclude<keyof Liq3dSettings, 'filter'>, Liq3dSettingField>
 
 /**
  * Persist only the settings that changed. A failed write (quota, blocked
@@ -227,7 +256,19 @@ export function saveLiq3dSettings(
   storage: Liq3dStorageLike | null = browserStorage(),
 ): void {
   if (!storage) return
+  // The display filter spans its own two keys (min-notional + side-filter) so the
+  // existing per-instance sanitizer can read it back; no second store is added.
+  if (patch.filter) {
+    const filter = normalizeLiq3dDisplayFilter(patch.filter)
+    try {
+      storage.setItem(liq3dStorageKey(panelId, 'min-notional'), String(filter.minNotionalUsd))
+      storage.setItem(liq3dStorageKey(panelId, 'side-filter'), filter.side)
+    } catch {
+      // Storage unavailable: the filter still applies for this session.
+    }
+  }
   for (const key of Object.keys(patch) as (keyof Liq3dSettings)[]) {
+    if (key === 'filter') continue
     const field = FIELD_BY_SETTING[key]
     const value = patch[key]
     if (value === undefined) continue

@@ -97,6 +97,25 @@ describe('loadLiq3dSettings', () => {
     assert.equal(loadLiq3dSettings('panel-default', storage).timeframe, '5m')
   })
 
+  it('round-trips the per-instance display filter and repairs invalid values', () => {
+    const { storage } = memoryStorage()
+    saveLiq3dSettings('panel-filter', { filter: { minNotionalUsd: 100_000, side: 'short' } }, storage)
+    const loaded = loadLiq3dSettings('panel-filter', storage)
+    assert.deepEqual(loaded.filter, { minNotionalUsd: 100_000, side: 'short' })
+    // Another panel is unaffected (one store, per-instance keys).
+    assert.deepEqual(loadLiq3dSettings('panel-other', storage).filter, {
+      minNotionalUsd: 0,
+      side: 'both',
+    })
+    // Hand-edited garbage falls back to the safe default instead of throwing.
+    storage.setItem(liq3dStorageKey('panel-filter', 'min-notional'), 'abc')
+    storage.setItem(liq3dStorageKey('panel-filter', 'side-filter'), 'sideways')
+    assert.deepEqual(loadLiq3dSettings('panel-filter', storage).filter, {
+      minNotionalUsd: 0,
+      side: 'both',
+    })
+  })
+
   it('round-trips tuning, colours and mode toggles', () => {
     const { storage } = memoryStorage()
     saveLiq3dSettings(

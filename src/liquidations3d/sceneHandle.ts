@@ -32,6 +32,8 @@ export type Liq3dSceneHandle = {
   setTuning(tuning: Partial<Liq3dTuning>): void
   resetLook(): void
   setBallColors(colors: { long?: string | null; short?: string | null }): void
+  /** Display filter (bubbles only): minimum USD notional and liquidation side. */
+  setDisplayFilter(filter: { minNotionalUsd: number; side: 'both' | 'long' | 'short' }): void
   /** Real seconds each replayed candle takes (the replay speed control). */
   setReplaySpeed(secondsPerCandle: number): void
   /** Replay the recorded events from a candle open time (ms). */

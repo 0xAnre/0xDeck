@@ -19,6 +19,8 @@
  *   the forced BUY that closes a short.
  */
 import type { LiquidationSide } from './aggregatedLiquidations.ts'
+import type { Liq3dDisplayFilter } from './liquidations3dFilter.ts'
+import { LIQ3D_DISPLAY_FILTER_DEFAULT } from './liquidations3dFilter.ts'
 
 /**
  * Candle buckets this widget can render. A subset of the chart intervals; the
@@ -154,6 +156,11 @@ export const LIQ3D_DEFAULT_COLORS: Liq3dColors = { long: null, short: null }
 /** Everything the widget persists per panel instance. */
 export type Liq3dSettings = {
   timeframe: Liq3dTimeframe
+  /**
+   * Display filter (bubbles only): minimum source USD notional and liquidation side.
+   * It never affects candles, the raw buffer or the backend.
+   */
+  filter: Liq3dDisplayFilter
   ballMode: Liq3dBallMode
   stage: Liq3dStage
   wickBoxes: boolean
@@ -165,6 +172,7 @@ export type Liq3dSettings = {
 
 export const LIQ3D_DEFAULT_SETTINGS: Liq3dSettings = {
   timeframe: '5m',
+  filter: LIQ3D_DISPLAY_FILTER_DEFAULT,
   ballMode: 'pinned',
   stage: 'chart',
   wickBoxes: false,
