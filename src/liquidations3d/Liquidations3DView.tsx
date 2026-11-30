@@ -162,7 +162,10 @@ export default function Liquidations3DView(props: Liquidations3DViewProps) {
         onMouseDown={(event) => event.stopPropagation()}
         onTouchStart={(event) => event.stopPropagation()}
       />
-      <div className="pointer-events-none absolute inset-0 text-[0.6875rem] tabular-nums">
+      <div
+        data-liq3d-hud
+        className="pointer-events-none absolute inset-0 text-[0.6875rem] tabular-nums"
+      >
         <div className="absolute left-2 top-1.5 flex flex-col gap-0.5 text-muted-foreground">
           <span ref={timeRef} className="text-foreground" hidden />
           <span ref={openRef} hidden />

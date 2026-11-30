@@ -277,6 +277,11 @@ type Budget = {
   drawCalls: number
   triangles: number
   frames: number
+  frameLoadedCandles: number
+  viewFirstOpen: number
+  viewLastOpen: number
+  cappedBalls: number
+  cappedCandles: number
 }
 
 async function readBudget(panel: Locator): Promise<Budget | null> {
@@ -386,48 +391,112 @@ function analysePixels(image: DecodedImage): PixelReport {
   return { width, height, distinctColours: colours.size, reddish, greenish }
 }
 
-/** Ink columns of a canvas frame: x extents of non-background pixels (screen-space proof). */
-function inkExtent(image: DecodedImage): { columns: number; first: number; last: number; centroid: number } {
+type CanvasInk = {
+  width: number
+  height: number
+  /** Pixels that differ from the canvas background luminance: real WebGL paint. */
+  inkPixels: number
+  /** Columns with at least two painted pixels — a count, not a first/last span. */
+  inkColumns: number
+  inkFirst: number
+  inkLast: number
+  /** Columns carrying a candle's vertical edge (>= 6 rows with a strong luminance step). */
+  edgeColumns: number
+  edgeFirst: number
+  edgeLast: number
+  leftGap: number
+  rightGap: number
+}
+
+/**
+ * HUD-free WebGL ink report for a canvas-region screenshot.
+ *
+ * The OHLC readout is an HTML overlay inside the panel, so the caller hides it before
+ * the shot: a composited label could otherwise supply the left edge and make a span
+ * look like a painted strip. `edgeColumns` counts columns with real vertical candle
+ * edges (a strong luminance step on both sides of the pixel), and `inkColumns` counts
+ * painted columns instead of reporting a first/last span, so two stray pixels, a label
+ * or the background cannot pass. An all-one-colour frame reports zero (the negative
+ * case in the pan test).
+ */
+function canvasInk(image: DecodedImage): CanvasInk {
   const { width, height, channels, data } = image
-  const columnInk = new Array<number>(width).fill(0)
-  let background: [number, number, number] = [0, 0, 0]
+  const luminance = new Float32Array(width * height)
   const counts = new Map<string, number>()
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      const i = (y * width + x) * channels
-      const key = `${data[i] >> 4},${data[i + 1] >> 4},${data[i + 2] >> 4}`
+      const p = y * width + x
+      const i = p * channels
+      const r = data[i]
+      const g = data[i + 1] ?? 0
+      const b = data[i + 2] ?? 0
+      luminance[p] = 0.2126 * r + 0.7152 * g + 0.0722 * b
+      const key = `${r >> 3},${g >> 3},${b >> 3}`
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }
   }
+  let background = '0,0,0'
   let best = 0
   for (const [key, count] of counts) {
     if (count > best) {
       best = count
-      background = key.split(',').map((part) => Number(part) * 16) as [number, number, number]
+      background = key
     }
   }
+  const [br, bg, bb] = background.split(',').map(Number)
+  const backgroundLum = 0.2126 * br * 8 + 0.7152 * bg * 8 + 0.0722 * bb * 8
+
+  const columnInk = new Int32Array(width)
+  const edgeRows = new Int32Array(width)
+  let inkPixels = 0
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      const i = (y * width + x) * channels
-      const d =
-        Math.abs(data[i] - background[0]) +
-        Math.abs(data[i + 1] - background[1]) +
-        Math.abs(data[i + 2] - background[2])
-      if (d > 36) columnInk[x] += 1
+      const p = y * width + x
+      if (Math.abs(luminance[p] - backgroundLum) > 6) {
+        inkPixels += 1
+        columnInk[x] += 1
+      }
+      if (x >= 1 && x < width - 1 && y >= 2 && y < height - 2) {
+        if (
+          Math.abs(luminance[p] - luminance[p - 1]) > 26 &&
+          Math.abs(luminance[p] - luminance[p + 1]) > 26
+        ) {
+          edgeRows[x] += 1
+        }
+      }
     }
   }
-  let first = -1
-  let last = -1
-  let weighted = 0
-  let total = 0
+  let inkColumns = 0
+  let inkFirst = -1
+  let inkLast = -1
+  let edgeColumns = 0
+  let edgeFirst = -1
+  let edgeLast = -1
   for (let x = 0; x < width; x += 1) {
-    if (columnInk[x] < 2) continue
-    if (first < 0) first = x
-    last = x
-    weighted += x * columnInk[x]
-    total += columnInk[x]
+    if (columnInk[x] >= 2) {
+      inkColumns += 1
+      if (inkFirst < 0) inkFirst = x
+      inkLast = x
+    }
+    if (edgeRows[x] >= 6) {
+      edgeColumns += 1
+      if (edgeFirst < 0) edgeFirst = x
+      edgeLast = x
+    }
   }
-  return { columns: total === 0 ? 0 : last - first + 1, first, last, centroid: total === 0 ? -1 : weighted / total }
+  return {
+    width,
+    height,
+    inkPixels,
+    inkColumns,
+    inkFirst,
+    inkLast,
+    edgeColumns,
+    edgeFirst,
+    edgeLast,
+    leftGap: edgeFirst < 0 ? width : edgeFirst,
+    rightGap: edgeLast < 0 ? width : width - 1 - edgeLast,
+  }
 }
 
 test.describe('3D Liquidations widget', () => {
@@ -751,57 +820,118 @@ test.describe('3D Liquidations widget', () => {
     expect((await readBudget(panel))?.retainedBalls).toBe(initial?.retainedBalls)
   })
 
-  test('right-drag pans through time and keeps the painted strip on the canvas', async ({
+  test('right-drag pans time and keeps the painted strip on the canvas (HUD-free pixels)', async ({
     page,
   }) => {
-    const { panel, log } = await openLiquidationWorkspace(page, { relay: 'closed' })
+    // Exact review geometry: 1440x900 viewport, seeded panel w20/h18 => 763x213 canvas.
+    const { panel, log } = await openLiquidationWorkspace(page, {
+      relay: 'closed',
+      candleCount: 48,
+    })
     await waitForScene(panel)
     await expect
       .poll(async () => (await readBudget(panel))?.renderedBalls ?? 0)
       .toBe(6)
 
-    const shot = async () => {
-      const buffer = await panel.locator('canvas').screenshot()
-      const image = decodePng(buffer)
-      return { image, ink: inkExtent(image) }
-    }
-    const baseline = await shot()
-    const width = baseline.image.width
-    expect(baseline.ink.columns).toBeGreaterThan(width * 0.3)
-    const plainBefore = log.klines.filter((request) => !request.includes('/history')).length
+    // The readout is an HTML overlay: hide it so every measured pixel is WebGL paint.
+    await panel.locator('[data-liq3d-hud]').evaluate((element) => {
+      ;(element as HTMLElement).style.display = 'none'
+    })
+    const shot = async () =>
+      canvasInk(decodePng(await panel.locator('canvas').screenshot()))
 
+    const home = await shot()
+    const homeBudget = await readBudget(panel)
+    expect(home.width, 'seeded panel canvas width').toBeGreaterThan(700)
+    expect(home.height, 'seeded panel canvas height').toBeGreaterThan(180)
+    // Home paints a real strip: many candle-edge columns, not a HUD-supplied span.
+    expect(home.edgeColumns, 'home candle edges').toBeGreaterThan(8)
+    expect(home.edgeFirst).toBeGreaterThanOrEqual(0)
+    expect(home.edgeLast).toBeLessThan(home.width)
+    expect(home.inkColumns, 'home painted columns').toBeGreaterThan(home.width * 0.6)
+    expect(home.inkPixels, 'home painted pixels').toBeGreaterThan(1_000)
+
+    // Negative case: the same metric on an empty (solid) canvas reports no ink at all,
+    // so "painted" can never be satisfied by the background alone.
+    await page.evaluate(
+      ({ width, height }) => {
+        const blank = document.createElement('div')
+        blank.id = 'liq3d-empty-canvas-control'
+        Object.assign(blank.style, {
+          position: 'fixed',
+          left: '0',
+          top: '0',
+          width: `${width}px`,
+          height: `${height}px`,
+          background: '#101014',
+          zIndex: '2147483647',
+        })
+        document.body.appendChild(blank)
+      },
+      { width: home.width, height: home.height },
+    )
+    const blank = canvasInk(
+      decodePng(await page.locator('#liq3d-empty-canvas-control').screenshot()),
+    )
+    await page.locator('#liq3d-empty-canvas-control').evaluate((element) => element.remove())
+    expect(blank.inkPixels, 'an empty canvas has no ink').toBe(0)
+    expect(blank.inkColumns).toBe(0)
+    expect(blank.edgeColumns).toBe(0)
+
+    const plainBefore = log.klines.filter((request) => !request.includes('/history')).length
     const box = await panel.locator('canvas').boundingBox()
     if (!box) throw new Error('canvas box missing')
-    const cx = box.x + box.width * 0.5
-    const cy = box.y + box.height * 0.5
+    // 140 px right-drag in ten 14 px moves, then a 1.8 s settle: the review gesture.
     const dragRight = async () => {
+      const cx = box.x + box.width * 0.5
+      const cy = box.y + box.height * 0.5
       await page.mouse.move(cx, cy)
       await page.mouse.down({ button: 'right' })
-      for (let step = 1; step <= 10; step += 1) await page.mouse.move(cx + step * 14, cy)
+      for (let step = 1; step <= 10; step += 1) {
+        await page.mouse.move(cx + step * 14, cy)
+        await page.waitForTimeout(12)
+      }
       await page.mouse.up({ button: 'right' })
       await page.waitForTimeout(1800)
     }
 
-    // Six right-drags (~140 px each): the painted strip must stay on the canvas and
-    // keep sliding right while real older candles enter from the left.
+    // The strip is anchored in screen space: dragging time moves which candles are in
+    // the slots, never where the slots are painted.
+    const expectStripStays = (ink: CanvasInk, label: string) => {
+      expect(ink.edgeFirst, `${label}: left edge`).toBeGreaterThanOrEqual(0)
+      expect(Math.abs(ink.edgeFirst - home.edgeFirst), `${label}: left gap`).toBeLessThanOrEqual(10)
+      expect(Math.abs(ink.edgeLast - home.edgeLast), `${label}: right edge`).toBeLessThanOrEqual(10)
+      expect(ink.edgeColumns, `${label}: candle edges`).toBeGreaterThan(home.edgeColumns * 0.6)
+      expect(ink.inkColumns, `${label}: painted columns`).toBeGreaterThan(home.inkColumns * 0.8)
+      expect(ink.inkPixels, `${label}: painted pixels`).toBeGreaterThan(home.inkPixels * 0.6)
+      expect(ink.edgeColumns, `${label}: not an empty canvas`).toBeGreaterThan(0)
+    }
+
     for (let drag = 0; drag < 6; drag += 1) await dragRight()
     const afterSix = await shot()
-    expect(afterSix.ink.columns, 'ink after six drags').toBeGreaterThan(width * 0.25)
-    expect(afterSix.ink.first).toBeGreaterThanOrEqual(0)
-    expect(afterSix.ink.last).toBeLessThan(width)
-    // Not migrated out: the ink centroid stays within a strip-width of its home.
-    expect(Math.abs(afterSix.ink.centroid - baseline.ink.centroid)).toBeLessThan(width * 0.25)
+    expectStripStays(afterSix, 'after six drags')
     const sixBudget = await readBudget(panel)
-    expect(sixBudget?.renderedCandles).toBe(sixBudget?.frameLoadedCandles)
+    expect(sixBudget?.renderedCandles ?? 0).toBeGreaterThan(0)
+    expect(sixBudget?.renderedCandles ?? 0).toBe(sixBudget?.frameLoadedCandles ?? -1)
+    expect(sixBudget?.viewFirstOpen ?? 0).toBeLessThan(homeBudget?.viewFirstOpen ?? 0)
 
-    // Twelve drags: still painted (counters alone were not proof before this fix).
     for (let drag = 6; drag < 12; drag += 1) await dragRight()
     const afterTwelve = await shot()
-    expect(afterTwelve.ink.columns, 'ink after twelve drags').toBeGreaterThan(width * 0.2)
-    expect(afterTwelve.ink.last).toBeLessThan(width)
+    expectStripStays(afterTwelve, 'after twelve drags')
+    const twelveBudget = await readBudget(panel)
+    expect(twelveBudget?.renderedCandles ?? 0).toBeGreaterThan(0)
+    expect(twelveBudget?.renderedCandles ?? 0).toBe(twelveBudget?.frameLoadedCandles ?? -1)
+    // Twelve drags really walked the window backwards through the loaded history.
+    expect(
+      (homeBudget?.viewFirstOpen ?? 0) - (twelveBudget?.viewFirstOpen ?? 0),
+      'window moved older',
+    ).toBeGreaterThanOrEqual(8 * 5 * MINUTE)
 
-    // Panning is time navigation, not a refetch: no plain klines request.
-    expect(log.klines.filter((request) => !request.includes('/history')).length).toBe(plainBefore)
+    // Panning is time navigation, not a refetch: no plain klines request, no duplicate page.
+    expect(log.klines.filter((request) => !request.includes('/history')).length).toBe(
+      plainBefore,
+    )
+    expect(new Set(log.history).size, 'no duplicate history page').toBe(log.history.length)
   })
 
   test('stops rendering while the panel is off screen and resumes when it returns', async ({

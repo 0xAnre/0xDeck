@@ -155,6 +155,30 @@ export function liq3dPoolEvents(
   return selected.length > cap ? selected.slice(0, cap) : selected
 }
 
+/**
+ * Feed one candle's pool from the retained events.
+ *
+ * The display filter and the replay time bound select **first**, then the pool's own
+ * capacity applies the per-candle draw cap: `BallPool` keeps the oldest 96 and counts
+ * every other distinct event in `cappedCount`, so the panel can report `held` instead
+ * of dropping overflow silently. Passing a pre-capped list here would make the pool's
+ * counter structurally unreachable (the 97th event would never reach it).
+ *
+ * Feeding the same id again is a duplicate upsert, so a repeated feed (a re-render, a
+ * stop-replay refeed or a filter rebuild into a fresh pool) never double-counts held
+ * events.
+ */
+export function liq3dFeedPool(
+  pool: { upsert(ball: Liq3dBall): unknown },
+  balls: Iterable<Liq3dBall>,
+  filter: Liq3dDisplayFilter,
+  untilMs: number,
+): void {
+  for (const ball of liq3dPoolEvents(balls, filter, untilMs, Number.POSITIVE_INFINITY)) {
+    pool.upsert(ball)
+  }
+}
+
 /** Notice for a filter that hides every retained event; null when something shows. */
 export function liq3dNoMatchingEventsNotice(
   counts: Pick<Liq3dSideCounts, 'retainedEvents' | 'eligibleEvents'>,

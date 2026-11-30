@@ -155,6 +155,8 @@ export class BallPool {
    */
   remove(id: string): boolean {
     const ball = this.byId.get(id)
+    // An evicted event is no longer retained, so it must not stay counted as held.
+    this.cappedIds.delete(id)
     if (!ball) return false
     this.byId.delete(id)
     const position = this.balls.indexOf(ball)

@@ -15,7 +15,7 @@ import {
 import {
   LIQ3D_DISPLAY_FILTER_DEFAULT,
   isLiq3dEventEligible,
-  liq3dPoolEvents,
+  liq3dFeedPool,
   normalizeLiq3dDisplayFilter,
   type Liq3dDisplayFilter,
 } from '@/market/liquidations3dFilter'
@@ -36,6 +36,7 @@ import {
 } from '@/market/liquidations3dViewport'
 import { BallPool, SPAWN_INTERVAL_S, type PoolBounds } from './ballPool'
 import { CandleView, type CandleStyle } from './candleView'
+import { absorbPanDelta } from './panAbsorb'
 import { createSoftBallMaterial, setSoftBallLook } from './softBallMaterial'
 import type { Liq3dViewState } from './sceneHandle'
 
@@ -341,12 +342,11 @@ export class Liquidations3DScene {
   /** Loaded candles the current padded frame intersects (selection size). */
   private frameLoadedCandles = 0
   /**
-   * Last orbit-controls target. Horizontal/vertical pan translation is absorbed:
+   * Last orbit-controls target (full x/y/z). Every pan translation is absorbed:
    * the gesture becomes a **time scroll** (and a no-op vertically) instead of
    * dragging the whole candle strip out of the canvas.
    */
-  private lastTargetX: number | null = null
-  private lastTargetY: number | null = null
+  private lastTarget: THREE.Vector3 | null = null
   /** Real visible price range (USD) the last vertical fit covered. */
   private fitRangeUsd = 0
   /** The first candles shown pour their balls in; later ones (scrolled in) appear settled. */
@@ -1037,8 +1037,7 @@ export class Liquidations3DScene {
   /** Back to the default camera framing and the live candle (button equivalent of double-click). */
   resetCamera(): void {
     this.controls.reset()
-    this.lastTargetX = null
-    this.lastTargetY = null
+    this.lastTarget = null
     this.goLive()
     this.updateFrame()
     this.notifyView()
@@ -1047,41 +1046,48 @@ export class Liquidations3DScene {
   /**
    * Turn camera **pan translation** into a time scroll and keep the strip anchored.
    *
-   * A native OrbitControls pan moves the camera *and* the target, so the candle strip
-   * slid up/right out of the canvas while the render counters still reported drawn
-   * candles. Here the translation is undone (position and target move together, so the
-   * view direction is unchanged) and the horizontal part is converted into a
-   * `viewHead` shift: the strip stays in the canvas while older candles enter from the
-   * left. Vertical pan is anchored (no drift). Orbit rotates the camera without moving
-   * the target, and zoom changes camera.zoom, so neither is affected.
+   * OrbitControls moves the camera *and* the target along the camera's world
+   * right/up vectors, and those carry a depth (z) component at this oblique orbit.
+   * Undoing only x/y therefore left a residual z translation that walked the candle
+   * strip up/right out of the canvas. Here the **full** 3D translation is undone from
+   * both (their offset, i.e. the view direction, is unchanged), and the horizontal
+   * part - its projection on the camera's world right vector - becomes a `viewHead`
+   * shift: the strip stays in the canvas while older candles enter from the left.
+   * Vertical pan projects to zero on that vector, so it is anchored (no drift), and
+   * orbit / zoom never move the target, so neither is absorbed as a pan.
    */
   private absorbPan(): void {
     const target = this.controls.target
-    if (this.lastTargetX === null || this.lastTargetY === null) {
-      this.lastTargetX = target.x
-      this.lastTargetY = target.y
+    if (this.lastTarget === null) {
+      this.lastTarget = target.clone()
       return
     }
-    const dx = target.x - this.lastTargetX
-    const dy = target.y - this.lastTargetY
-    if (dx !== 0 || dy !== 0) {
-      this.camera.position.x -= dx
-      this.camera.position.y -= dy
-      target.x -= dx
-      target.y -= dy
-      this.lastTargetX = target.x
-      this.lastTargetY = target.y
-      if (this.stage === 'chart' && this.intervalMs > 0 && this.slotSpacing > 0 && !this.replay) {
-        const latest = this.latestOpen == null ? null : this.latestOpen / this.intervalMs
-        if (latest !== null) {
-          // Dragging the strip right (target moves left, dx < 0) walks backwards in time.
-          const slots = dx / this.slotSpacing
-          const next = THREE.MathUtils.clamp((this.viewHead ?? latest) + slots, this.minHead(), latest)
-          this.viewHead = next >= latest - 1e-6 ? null : next
-          this.notifyView()
-        }
-      }
-    }
+    // Read the camera's world right column after the controls update: it is the
+    // direction the pan translation actually followed.
+    this.camera.updateMatrixWorld()
+    const e = this.camera.matrixWorld.elements
+    const absorbed = absorbPanDelta(
+      this.camera.position,
+      target,
+      this.lastTarget,
+      { x: e[0], y: e[1], z: e[2] },
+      this.slotSpacing,
+    )
+    if (!absorbed) return
+    this.camera.position.set(absorbed.position.x, absorbed.position.y, absorbed.position.z)
+    target.set(absorbed.target.x, absorbed.target.y, absorbed.target.z)
+    this.lastTarget.copy(target)
+    if (this.stage !== 'chart' || this.intervalMs <= 0 || this.replay) return
+    const latest = this.latestOpen == null ? null : this.latestOpen / this.intervalMs
+    if (latest === null) return
+    // Dragging the strip right (target moves left, slots < 0) walks backwards in time.
+    const next = THREE.MathUtils.clamp(
+      (this.viewHead ?? latest) + absorbed.slots,
+      this.minHead(),
+      latest,
+    )
+    this.viewHead = next >= latest - 1e-6 ? null : next
+    this.notifyView()
   }
 
   /** Pause/resume the render loop (widget off screen, workspace inactive, document hidden). */
@@ -1234,17 +1240,14 @@ export class Liquidations3DScene {
 
   /**
    * Give a pool the candle's eligible balls whose execution time is at/before `until`.
-   * The 96-event cap is applied after the display filter (`liq3dPoolEvents`), so
-   * filtered-out events can never occupy pool slots and hide an eligible large event.
+   *
+   * The display filter and the replay bound select first; the pool's own capacity
+   * applies the 96-draw cap and **counts** every refused event (`cappedCount`), so a
+   * dense candle reports `held` instead of silently dropping the overflow. Pre-capping
+   * the list here made that counter structurally unreachable.
    */
   private feedPool(pool: BallPool, open: number, until: number): void {
-    const events = liq3dPoolEvents(
-      this.ballData.get(open)?.values() ?? [],
-      this.filter,
-      until,
-      LIQ3D_BALLS_PER_CANDLE,
-    )
-    for (const ball of events) pool.upsert(ball)
+    liq3dFeedPool(pool, this.ballData.get(open)?.values() ?? [], this.filter, until)
   }
 
   private snapScroll = (): void => {
@@ -1958,6 +1961,7 @@ export class Liquidations3DScene {
   /** Back to the default camera and the live candle (double-click on the canvas). */
   private resetView = (): void => {
     this.controls.reset()
+    this.lastTarget = null
     this.goLive()
   }
 
