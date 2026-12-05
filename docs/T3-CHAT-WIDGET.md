@@ -132,6 +132,7 @@ cd backend && OXDECK_DISABLE_LIQUIDATION_COLLECTOR=1 \
   .venv/bin/python -m pytest tests/test_t3_chat.py -q
 
 # frontend state derivation (pending, failed, empty, populated, not configured)
+# and the build-base route resolution (`t3ChatApiBase.test.ts`)
 npm run test:t3chat
 ```
 
@@ -147,6 +148,34 @@ record.
 - The panel shows the newest page of messages (about 100 items), not an
   unbounded transcript.
 - One conversation per backend; the conversation id is not selectable in the UI.
-- A static per-PR preview inherits the production backend, which does not carry
-  this route until it is merged and deployed, so a preview can only demonstrate
-  the shell and the failed state.
+
+## Preview routing
+
+The widget resolves its route against the Vite build base
+(`src/t3Chat/t3ChatApiBase.ts`). This is the only API path in the app that does
+so; `API_BASE` stays `/api` and every other caller is unchanged.
+
+| build base | widget request |
+|------------|----------------|
+| `/` (canonical) | `/api/t3/chat`, `/api/t3/chat/messages` |
+| `/previews/pr-<n>/` | `/previews/pr-<n>/api/t3/chat`, `/previews/pr-<n>/api/t3/chat/messages` |
+
+A canonical build keeps using the production backend through the existing
+`/api/*` route. A per-PR preview build calls `<preview-base>/api/t3/chat`
+through its own gate-protected preview route (`/previews/pr-<n>/api/*` →
+`forward_auth 127.0.0.1:8791 { uri /auth }` → `uri strip_prefix
+/previews/pr-<n>` → `reverse_proxy` to a preview-only loopback port).
+
+That backend is a preview-only, loopback, exact-head instance of this same app:
+its artifact and systemd unit live beside the preview build, it is disabled from
+the liquidation collector so production stays the only collector, and it never
+carries a T3 credential unless one is configured for it. The production backend
+(`0xdeck-backend.service`), `/srv/0xdeck/dist` and the canonical `/api/*` route
+are untouched. The preview-only route and unit are preview infrastructure: they
+are retired together with the preview after the merge and are not part of
+production.
+
+Without a T3 environment and OAuth credential the preview backend answers
+`200 {"configured": false, "missing": [...]}`, so the preview panel renders its
+honest not-configured state (naming the missing variables) instead of the
+earlier `404` "bridge is not part of the backend serving this page" failure.

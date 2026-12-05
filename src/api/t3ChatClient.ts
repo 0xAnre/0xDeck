@@ -2,10 +2,18 @@ import type {
   T3ChatPayload,
   T3ChatSentReceipt,
 } from '@/t3Chat/t3ChatState'
-import { API_BASE } from './apiBase.ts'
+import { t3ChatApiPath } from '@/t3Chat/t3ChatApiBase'
 
-/** Same-origin route; the backend holds the MCP endpoint and the credential. */
-export const T3_CHAT_PATH = `${API_BASE}/t3/chat`
+/**
+ * Same-origin route; the backend holds the MCP endpoint and the credential.
+ *
+ * This is the only API path in the app that follows the build base: a canonical
+ * build resolves to `/api/t3/chat`, while a per-PR preview build (served under
+ * `/previews/pr-<n>/`) resolves to `/previews/pr-<n>/api/t3/chat`, where the
+ * preview-scoped route reaches an isolated preview backend. `API_BASE` and every
+ * other caller keep the production `/api` contract.
+ */
+export const T3_CHAT_PATH = t3ChatApiPath(import.meta.env.BASE_URL)
 
 export class T3ChatRequestError extends Error {
   readonly status: number
