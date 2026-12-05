@@ -36,6 +36,8 @@ jobs:
         run: npm run test:market
       - name: UI tests
         run: npm run test:ui
+      - name: T3 chat tests
+        run: npm run test:t3chat
       - name: Navigation tests
         run: npm run test:navigation
 
