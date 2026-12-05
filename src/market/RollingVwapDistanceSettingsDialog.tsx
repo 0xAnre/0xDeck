@@ -120,7 +120,7 @@ function RollingVwapDistanceSettingsDialogBody({
                 <SelectContent>
                   <SelectGroup>
                     <SelectItem value={AUTOMATIC_SOURCE_VALUE}>
-                      Automatic (first instance)
+                      Automatic (first instance, else standard window)
                     </SelectItem>
                     {instances.map((instance) => (
                       <SelectItem key={instance.id} value={instance.id}>
@@ -137,8 +137,10 @@ function RollingVwapDistanceSettingsDialogBody({
               </Select>
               <FieldDescription>
                 Automatic uses the first enabled Rolling VWAP instance, else the
-                first instance. A missing selected source is never replaced
-                silently; the pane shows an unavailable state until you pick one.
+                first instance, and with no instance falls back to the standard
+                Rolling VWAP window — no overlay is added. A missing selected
+                source is never replaced silently; the pane shows an unavailable
+                state until you pick one.
               </FieldDescription>
             </Field>
           </section>

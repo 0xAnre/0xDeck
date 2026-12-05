@@ -101,6 +101,7 @@ import {
   resolveRollingVwapDistanceSource,
   sanitizeRollingVwapDistanceSettings,
   type RollingVwapDistanceSettings,
+  type RollingVwapDistanceSourceResolution,
 } from '@/market/rollingVwapDistance'
 import {
   applyRollingVwapDistanceHistory,
@@ -653,6 +654,15 @@ function publishCandleSeriesColorOptions(
  * stored source/threshold and the live line/histogram data, never a preference.
  * No visual or pointer behaviour.
  */
+function rollingVwapDistanceSourceKindLabel(
+  resolution: RollingVwapDistanceSourceResolution | null,
+): string {
+  if (resolution === null) return 'pending'
+  if (!resolution.available) return 'unavailable'
+  if (resolution.sourceKind === 'standard-window') return 'automatic-standard'
+  return resolution.automatic ? 'automatic-instance' : 'explicit-instance'
+}
+
 function publishRollingVwapDistancePaneAttributes(
   container: HTMLElement,
   bundle: ChartSeriesBundle | null,
@@ -661,6 +671,7 @@ function publishRollingVwapDistancePaneAttributes(
   container.dataset.rollingVwapDistanceEnabled = String(pane !== null)
   if (!pane) {
     delete container.dataset.rollingVwapDistanceSource
+    delete container.dataset.rollingVwapDistanceSourceKind
     delete container.dataset.rollingVwapDistanceThreshold
     delete container.dataset.rollingVwapDistancePoints
     delete container.dataset.rollingVwapDistanceLastPercent
@@ -684,6 +695,10 @@ function publishRollingVwapDistancePaneAttributes(
   const last = lineData[lineData.length - 1]
   container.dataset.rollingVwapDistanceSource =
     pane.settings.sourceInstanceId ?? 'automatic'
+  // Distinguishes the Automatic instance source from the on-demand standard
+  // window; verification-only, no visual behaviour.
+  container.dataset.rollingVwapDistanceSourceKind =
+    rollingVwapDistanceSourceKindLabel(pane.lastResolution)
   container.dataset.rollingVwapDistanceThreshold = String(threshold)
   container.dataset.rollingVwapDistancePoints = String(lineData.length)
   container.dataset.rollingVwapDistanceLastPercent =

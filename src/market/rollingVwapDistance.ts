@@ -5,11 +5,13 @@
  * distance, threshold classification, source resolution and menu wording. The
  * pane/series wire-up lives in `rollingVwapDistanceChartPane.ts`.
  *
- * The centre is the *existing* Rolling VWAP instance calculation: callers pass
- * the points the Rolling VWAP series already produced (its native centre
- * `LineSeries` data) or `computeRollingVwapPointsForSettings` output. This
- * module never re-derives VWAP, reuses the instance window/minBars settings and
- * never substitutes a session/anchored VWAP.
+ * The centre is always the Rolling VWAP calculation: the source instance's
+ * already-computed native centre `LineSeries` data when it is rendered, or —
+ * only while the pane is enabled — `computeRollingVwapPointsForSettings` output
+ * for the resolved settings (an unrendered instance's own settings, or the
+ * repository standard window when Automatic has no instance). This module never
+ * re-implements the rolling-window math, never creates an overlay or a persisted
+ * instance for that fallback and never substitutes a session/anchored VWAP.
  */
 
 import {
@@ -41,6 +43,10 @@ import {
   rollingVwapInstanceDisplayLabel,
   type RollingVwapInstance,
 } from './rollingVwapInstances.ts'
+import {
+  createDefaultRollingVwapSettings,
+  type RollingVwapSettings,
+} from './rollingVwapSettings.ts'
 import type { CandleInterval, MarketCandle } from './types.ts'
 
 /** Indicator registry id (`MARKET_INDICATOR_IDS`). */
@@ -212,28 +218,62 @@ export function rollingVwapDistanceReferenceLineColor(): string {
   return marketStyleColorWithOpacity(line.color, line.opacityPercent)
 }
 
-export type RollingVwapDistanceSourceResolution =
+/** Which Rolling VWAP centre a resolved source uses. */
+export type RollingVwapDistanceSourceKind = 'instance' | 'standard-window'
+
+/**
+ * Repository standard Rolling VWAP window, used only as the Automatic fallback
+ * when the panel has no instance to read. A fresh settings object per call, so
+ * the on-demand derivation can never mutate shared state.
+ */
+export function createRollingVwapDistanceStandardWindowSettings(): RollingVwapSettings {
+  return createDefaultRollingVwapSettings()
+}
+
+/** A resolved, usable source: a Rolling VWAP instance or the standard window. */
+export type RollingVwapDistanceAvailableSource =
   | {
       available: true
       /** True while the persisted source is Automatic (`sourceInstanceId: null`). */
       automatic: boolean
+      sourceKind: 'instance'
       instance: RollingVwapInstance
+      /** The instance's own settings; consulted only when deriving on demand. */
+      settings: RollingVwapSettings
       compatibility: RollingVwapTimeframeCompatibility & { supported: true }
     }
   | {
+      available: true
+      automatic: true
+      /**
+       * Automatic with no Rolling VWAP instance: the repository standard window
+       * is derived on demand while the pane is enabled. No overlay series, no
+       * `bundle.rollingVwaps` entry and no persisted instance are created.
+       */
+      sourceKind: 'standard-window'
+      instance: null
+      settings: RollingVwapSettings
+      compatibility: RollingVwapTimeframeCompatibility & { supported: true }
+    }
+
+export type RollingVwapDistanceSourceResolution =
+  | RollingVwapDistanceAvailableSource
+  | {
       available: false
       automatic: boolean
-      reason: 'no-instances' | 'source-missing' | 'interval-unsupported'
+      sourceKind: null
+      reason: 'source-missing' | 'interval-unsupported' | 'standard-window-unsupported'
       /** The resolved (or last selected) instance, when one exists. */
       instance: RollingVwapInstance | null
       compatibility: RollingVwapTimeframeCompatibility | null
     }
 
 /**
- * Resolve the source instance without ever silently switching a user choice.
+ * Resolve the source without ever silently switching a user choice.
  *
  * - Automatic (`null`): first enabled instance in panel order, else the first
- *   instance; no instances ⇒ unavailable.
+ *   instance; with no instance at all the repository standard Rolling VWAP
+ *   window, derived on demand (never persisted, never an overlay series).
  * - Explicit id: that instance only. If it was deleted the result is
  *   `source-missing` (never a fallback to another instance). A source whose
  *   Rolling VWAP window is unsupported on the interval is unavailable.
@@ -246,15 +286,31 @@ export function resolveRollingVwapDistanceSource(
   const selectedId = sanitizeRollingVwapDistanceSourceInstanceId(settings.sourceInstanceId)
   const automatic = selectedId === null
 
-  if (automatic) {
-    if (instances.length === 0) {
+  if (automatic && instances.length === 0) {
+    const standard = createRollingVwapDistanceStandardWindowSettings()
+    const compatibility = rollingVwapSettingsTimeframeCompatibility(
+      standard.fixedTimePeriod,
+      interval,
+    )
+    if (!compatibility.supported) {
+      // Only a genuinely unsupported standard window is unavailable; the pane
+      // then draws nothing and shows this reason (never "add an instance").
       return {
         available: false,
         automatic,
-        reason: 'no-instances',
+        sourceKind: null,
+        reason: 'standard-window-unsupported',
         instance: null,
-        compatibility: null,
+        compatibility,
       }
+    }
+    return {
+      available: true,
+      automatic,
+      sourceKind: 'standard-window',
+      instance: null,
+      settings: standard,
+      compatibility,
     }
   }
 
@@ -266,6 +322,7 @@ export function resolveRollingVwapDistanceSource(
     return {
       available: false,
       automatic,
+      sourceKind: null,
       reason: 'source-missing',
       instance: null,
       compatibility: null,
@@ -280,13 +337,21 @@ export function resolveRollingVwapDistanceSource(
     return {
       available: false,
       automatic,
+      sourceKind: null,
       reason: 'interval-unsupported',
       instance,
       compatibility,
     }
   }
 
-  return { available: true, automatic, instance, compatibility }
+  return {
+    available: true,
+    automatic,
+    sourceKind: 'instance',
+    instance,
+    settings: instance.settings,
+    compatibility,
+  }
 }
 
 /**
@@ -298,8 +363,6 @@ export function rollingVwapDistanceUnavailableNotice(
 ): string | null {
   if (resolution.available) return null
   switch (resolution.reason) {
-    case 'no-instances':
-      return 'Rolling VWAP distance: add a Rolling VWAP instance to use as its source'
     case 'source-missing':
       return 'Rolling VWAP distance: its selected Rolling VWAP source is unavailable — choose a source in its settings'
     case 'interval-unsupported': {
@@ -312,6 +375,14 @@ export function rollingVwapDistanceUnavailableNotice(
           : (rollingVwapTimeframeCompatibilityReason(resolution.compatibility) ??
             'is unavailable on this chart interval')
       return `Rolling VWAP distance: source ${label} ${reason}`
+    }
+    case 'standard-window-unsupported': {
+      const reason =
+        resolution.compatibility === null
+          ? 'is unavailable on this chart interval'
+          : (rollingVwapTimeframeCompatibilityReason(resolution.compatibility) ??
+            'is unavailable on this chart interval')
+      return `Rolling VWAP distance: the standard Rolling VWAP window ${reason}`
     }
     default: {
       const unreachable: never = resolution.reason

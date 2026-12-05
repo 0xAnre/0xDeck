@@ -339,13 +339,17 @@ percentage distance between each candle close and the existing Rolling VWAP
 centre in its own native pane.
 
 - **Formula.** `100 * abs(close - centre) / centre` per candle. `centre` is the
-  source instance's existing Rolling VWAP centre — the same
-  `computeRollingVwap`/`computeRollingVwapPointsForSettings` result that renders
-  its native centre `LineSeries`, including the instance's own window, fixed
-  period, `minBars` and volume weighting. The pane reads the already-computed
-  centre series data; it never re-derives VWAP and never substitutes a
-  session-based or anchored VWAP. A missing/zero/non-finite centre drops that
-  point instead of drawing a synthetic zero.
+  Rolling VWAP centre of the same
+  `computeRollingVwap`/`computeRollingVwapPointsForSettings` calculation that
+  renders a native centre `LineSeries`, including the resolved window, fixed
+  period, `minBars` and volume weighting. When the source instance renders its
+  centre series the pane reads that already-computed data (no second
+  derivation); otherwise — the Automatic standard window, or an instance with no
+  rendered centre — it derives the same values on demand with that shared
+  calculation and the resolved settings. It never re-implements the
+  rolling-window math and never substitutes a session-based or anchored VWAP. A
+  missing/zero/non-finite centre drops that point instead of drawing a synthetic
+  zero.
 - **Pane and series order.** `chart.addPane()` → `HistogramSeries` first (base
   zero) → `LineSeries` second, so the distance line paints above the histogram.
   A dashed `IPriceLine` on the line marks the threshold and carries an axis
@@ -355,12 +359,20 @@ centre in its own native pane.
   click selection, outside click and `Esc` use the shared paths.
 - **Source selection.** Persisted `sourceInstanceId`; `null` is the documented
   Automatic default = first `enabled` Rolling VWAP instance in panel order, else
-  the first instance. An explicit selection is never silently switched: if it
-  is deleted, the pane is cleared and the panel shows the unavailable notice.
-  The same explicit state applies when the panel has no instance or the source
+  the first instance. With no instance at all, Automatic falls back to the
+  repository standard Rolling VWAP window (`createDefaultRollingVwapSettings()`:
+  the Auto window from `rollingVwapAutoWindowMs`, `DEFAULT_ROLLING_VWAP_MIN_BARS`
+  and volume-weighted HLC3), derived on demand **only while the pane is
+  enabled** — no overlay series, no `bundle.rollingVwaps` entry, no persisted
+  instance and no instance-storage write. An explicit selection is never
+  silently switched: if it is deleted, the pane is cleared and the panel shows
+  the unavailable notice. The same explicit state applies when the source
   instance's Rolling VWAP window is not supported on the active interval (its
-  own `rollingVwapSettingsTimeframeCompatibility` reason is shown). Source
-  visibility (`enabled: false`) does not change the maths.
+  own `rollingVwapSettingsTimeframeCompatibility` reason is shown), and the
+  standard window is reported the same way only when it is genuinely
+  unsupported on the active interval. Source visibility (`enabled: false`) does
+  not change the maths: an instance with no rendered centre is derived from its
+  own `settings`.
 - **Threshold + histogram.** A persisted nonnegative percentage threshold
   (default `0`) is edited in the dialog. The histogram shows the same distance
   from zero: strictly above the threshold is green, strictly below is red, and
@@ -371,8 +383,10 @@ centre in its own native pane.
 - **Opt-in hydration and live updates.** The pane exists only while the
   indicator is selected. History apply hydrates it from the full loaded candle
   window after the Rolling VWAP centre series was rebuilt; a live candle patches
-  only the last point. With no pane on the bundle nothing is derived — a
-  disabled indicator does no source read and writes no series data.
+  only the last point, using the last centre for that candle time and skipping
+  the tick when no finite positive centre exists. With no pane on the bundle
+  nothing is resolved or derived — a disabled indicator does no source read, no
+  centre derivation and writes no series data.
 - **Persistence.** `0xdeck-widget-rolling-vwap-distance-settings` stores
   `{ sourceInstanceId, thresholdPercent, lineColor, lineOpacity, lineWidth,
   lineStyle }` per panel instance; reads sanitize per field (non-finite,
@@ -382,8 +396,11 @@ centre in its own native pane.
   with draft → `Save`.
 - **Cost.** Only while enabled: one extra native histogram + line, no primitive,
   no per-paint history walk in this repository, and no new chart history/context
-  request. The source centre is read from the existing series rather than
-  computed a second time.
+  request. With a rendered source instance the centre is read from its existing
+  series rather than computed a second time. Standalone Automatic adds one
+  Rolling-VWAP-equivalent derivation per history apply and per live tick — the
+  same O(N log N) candle normalize plus O(N) window walk one instance costs — so
+  its cost matches one instance; with the pane disabled it does nothing.
 
 ## Live price-level profiles (#280, MUST)
 
@@ -570,7 +587,7 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 |----|-----|------------------|--------------------------|
 | P1 | History application derives and writes indicator/instance series even when the object is not rendered (inactive indicator, disabled/hidden instance) | `src/market/applyChartHistorySeries.ts:39-60` writes the candle, 5 EMA and 5 session VWAP levels (21 native `setData` calls) plus every Rolling and Anchored instance, and RSI when its pane exists | Panning back and restoring a deep viewport pay full-series derivation and native updates for objects the user cannot see; measured page and restore cost grows with loaded N — owned by the open history-application task (#264) |
 
-#288 adds no gap: the distance pane uses native series only, exposes the line style plus non-style source/threshold settings, and reads the existing source centre instead of re-deriving VWAP. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object.
+#288 adds no gap: the distance pane uses native series only, exposes the line style plus non-style source/threshold settings, and reuses the shared Rolling VWAP centre calculation — the source instance's rendered series when present, otherwise an on-demand derivation of the same calculation for the resolved settings — instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object.
 
 ---
 

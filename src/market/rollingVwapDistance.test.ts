@@ -8,6 +8,7 @@ import {
   ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT,
   computeRollingVwapDistancePoints,
   createDefaultRollingVwapDistanceSettings,
+  createRollingVwapDistanceStandardWindowSettings,
   rollingVwapDistanceHistogramColor,
   rollingVwapDistanceReferenceLineColor,
   rollingVwapDistanceThresholdState,
@@ -246,15 +247,45 @@ describe('rollingVwapDistance settings sanitizer', () => {
 describe('rollingVwapDistance source resolution', () => {
   const interval = '1m' as const
 
-  it('is unavailable when the panel has no Rolling VWAP instance', () => {
+  it('is available with the standard window when Automatic has no instance', () => {
     const resolution = resolveRollingVwapDistanceSource(
       [],
       createDefaultRollingVwapDistanceSettings(),
       interval,
     )
-    assert.equal(resolution.available, false)
-    assert.equal(resolution.reason, 'no-instances')
-    assert.match(rollingVwapDistanceUnavailableNotice(resolution) ?? '', /add a Rolling VWAP instance/)
+    assert.equal(resolution.available, true)
+    assert.equal(resolution.automatic, true)
+    assert.equal(resolution.sourceKind, 'standard-window')
+    assert.equal(resolution.instance, null)
+    assert.deepEqual(
+      resolution.available ? resolution.settings : null,
+      createRollingVwapDistanceStandardWindowSettings(),
+    )
+    assert.deepEqual(
+      createRollingVwapDistanceStandardWindowSettings(),
+      createDefaultRollingVwapSettings(),
+    )
+    // No add-an-instance notice any more: Automatic always has a source.
+    assert.equal(rollingVwapDistanceUnavailableNotice(resolution), null)
+  })
+
+  it('uses the standard window only when Automatic has no instance', () => {
+    const explicitGone = resolveRollingVwapDistanceSource(
+      [],
+      { sourceInstanceId: 'rvwap-gone' },
+      interval,
+    )
+    assert.equal(explicitGone.available, false)
+    assert.equal(explicitGone.reason, 'source-missing')
+    assert.equal(explicitGone.sourceKind, null)
+
+    const withInstance = resolveRollingVwapDistanceSource(
+      [instance('a')],
+      createDefaultRollingVwapDistanceSettings(),
+      interval,
+    )
+    assert.equal(withInstance.available, true)
+    assert.equal(withInstance.sourceKind, 'instance')
   })
 
   it('uses the first enabled instance for Automatic, else the first instance', () => {
@@ -267,7 +298,8 @@ describe('rollingVwapDistance source resolution', () => {
       interval,
     )
     assert.equal(automatic.available, true)
-    assert.equal(automatic.available ? automatic.instance.id : null, 'b')
+    assert.equal(automatic.sourceKind, 'instance')
+    assert.equal(automatic.available ? (automatic.instance?.id ?? null) : null, 'b')
     assert.equal(automatic.automatic, true)
 
     const noneEnabled = resolveRollingVwapDistanceSource(
@@ -276,7 +308,7 @@ describe('rollingVwapDistance source resolution', () => {
       interval,
     )
     assert.equal(noneEnabled.available, true)
-    assert.equal(noneEnabled.available ? noneEnabled.instance.id : null, 'a')
+    assert.equal(noneEnabled.available ? (noneEnabled.instance?.id ?? null) : null, 'a')
   })
 
   it('never silently switches a selected source that was removed', () => {
@@ -301,7 +333,7 @@ describe('rollingVwapDistance source resolution', () => {
       interval,
     )
     assert.equal(present.available, true)
-    assert.equal(present.available ? present.instance.id : null, 'b')
+    assert.equal(present.available ? (present.instance?.id ?? null) : null, 'b')
   })
 
   it('reports an unsupported source window as unavailable, with the reason', () => {

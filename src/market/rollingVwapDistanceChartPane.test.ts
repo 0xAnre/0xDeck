@@ -14,9 +14,11 @@ import {
   applyRollingVwapDistanceLive,
   applyRollingVwapDistanceSettings,
   createRollingVwapDistanceChartPane,
+  deriveRollingVwapDistanceCenters,
   removeRollingVwapDistancePane,
   setRollingVwapDistanceData,
   ROLLING_VWAP_DISTANCE_PANE_HEIGHT_SHARE,
+  type RollingVwapDistanceCenterDerivation,
 } from './rollingVwapDistanceChartPane.ts'
 import {
   DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_PERCENT,
@@ -24,8 +26,11 @@ import {
   rollingVwapDistanceHistogramColor,
   type RollingVwapDistanceSettings,
 } from './rollingVwapDistance.ts'
-import { createDefaultRollingVwapSettings } from './rollingVwapSettings.ts'
-import { createRollingVwapInstance } from './rollingVwapInstances.ts'
+import {
+  computeRollingVwapPointsForSettings,
+  createDefaultRollingVwapSettings,
+} from './rollingVwapSettings.ts'
+import { createRollingVwapInstance, type RollingVwapInstance } from './rollingVwapInstances.ts'
 import type { MarketCandle } from './types.ts'
 
 type FakePoint = { time: number; value?: number; color?: string }
@@ -229,6 +234,53 @@ function bundleWithSource(params: {
 
 function distanceSettings(): RollingVwapDistanceSettings {
   return createDefaultRollingVwapDistanceSettings()
+}
+
+/** Pane only: no Rolling VWAP instance and no rendered centre series. */
+function standaloneBundle(
+  chart: IChartApi,
+  settings: Partial<RollingVwapDistanceSettings> = {},
+): ChartSeriesBundle {
+  return {
+    rollingVwapDistance: createRollingVwapDistanceChartPane(chart, {
+      ...createDefaultRollingVwapDistanceSettings(),
+      ...settings,
+    }),
+    rollingVwaps: new Map(),
+    rsi: null,
+  } as unknown as ChartSeriesBundle
+}
+
+function varyingCandles(count: number): MarketCandle[] {
+  return makeCandles(
+    Array.from(
+      { length: count },
+      (_, index) => 30_000 + Math.sin(index / 3) * 250 + index * 2,
+    ),
+  )
+}
+
+function countingDerivation(): {
+  deriveCenters: RollingVwapDistanceCenterDerivation
+  derivations: () => number
+  settings: () => readonly unknown[]
+} {
+  let count = 0
+  const seen: unknown[] = []
+  return {
+    deriveCenters: (candles, interval, settings) => {
+      count += 1
+      seen.push(settings)
+      return deriveRollingVwapDistanceCenters(candles, interval, settings)
+    },
+    derivations: () => count,
+    settings: () => seen,
+  }
+}
+
+function distanceAt(candles: readonly MarketCandle[], index: number, vwap: number | null): number {
+  assert.ok(vwap !== null && Number.isFinite(vwap) && vwap > 0)
+  return (100 * Math.abs(candles[index].close - vwap)) / vwap
 }
 
 describe('rollingVwapDistanceChartPane creation', () => {
@@ -472,14 +524,32 @@ describe('rollingVwapDistanceChartPane data', () => {
       rsi: null,
     } as unknown as ChartSeriesBundle
 
-    const result = applyRollingVwapDistanceHistory(
-      disabledBundle,
-      candles,
-      [instance('rvwap-a')],
-    )
+    // Counted source reads on the instance list and counted derivations: a
+    // disabled pane must do neither, and must write no series.
+    let sourceReads = 0
+    const instances = new Proxy([instance('rvwap-a')], {
+      get(target, property, receiver) {
+        sourceReads += 1
+        return Reflect.get(target, property, receiver)
+      },
+    })
+    const derivation = countingDerivation()
+
+    const result = applyRollingVwapDistanceHistory(disabledBundle, candles, instances, {
+      deriveCenters: derivation.deriveCenters,
+    })
     assert.deepEqual(result, { resolution: null, points: 0 })
     assert.equal(dataReads, 0)
     assert.equal(harness.created.length, 0)
+
+    applyRollingVwapDistanceLive(candles, disabledBundle, instances, {
+      deriveCenters: derivation.deriveCenters,
+    })
+
+    assert.equal(sourceReads, 0)
+    assert.equal(derivation.derivations(), 0)
+    assert.equal(harness.created.length, 0)
+    assert.equal(dataReads, 0)
   })
 
   it('removes both native series and unregisters the pane role', () => {
@@ -513,6 +583,216 @@ describe('rollingVwapDistanceChartPane data', () => {
         bundle.rollingVwapDistance!.settings.thresholdPercent
       ),
       DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_PERCENT,
+    )
+  })
+
+  it('derives the standard window on demand for Automatic with no instance', () => {
+    const harness = makeChart()
+    const candles = varyingCandles(40)
+    const bundle = standaloneBundle(harness.chart)
+    const derivation = countingDerivation()
+
+    const result = applyRollingVwapDistanceHistory(bundle, candles, [], {
+      deriveCenters: derivation.deriveCenters,
+    })
+
+    assert.equal(derivation.derivations(), 1)
+    assert.equal(result.points, candles.length)
+    assert.equal(result.resolution?.available, true)
+    assert.equal(result.resolution?.sourceKind, 'standard-window')
+    assert.equal(result.resolution?.instance, null)
+
+    // Reference: the shared Rolling VWAP calculation plus the formula, so this
+    // proves the pane reuses `computeRollingVwapPointsForSettings`.
+    const standard = computeRollingVwapPointsForSettings(
+      candles,
+      '1m',
+      createDefaultRollingVwapSettings(),
+    )
+    const line = bundle.rollingVwapDistance!.line.data()
+    const histogram = bundle.rollingVwapDistance!.histogram.data()
+    assert.equal(line.length, candles.length)
+    assert.equal(histogram.length, candles.length)
+    for (let index = 0; index < candles.length; index += 1) {
+      const expected = distanceAt(candles, index, standard[index].vwap)
+      assert.equal(line[index].time, candles[index].time)
+      assert.ok(Math.abs((line[index].value as number) - expected) < 1e-9)
+      assert.ok(Math.abs((histogram[index].value as number) - expected) < 1e-9)
+      // No zero or warm-up filling: only a real distance is drawn (a 0 is
+      // legitimate only where the close sits exactly on the centre).
+      assert.equal(line[index].value, expected)
+      assert.equal(
+        histogram[index].color,
+        rollingVwapDistanceHistogramColor(expected, 0),
+      )
+    }
+  })
+
+  it('patches only the last point on a live candle in standalone Automatic mode', () => {
+    const harness = makeChart()
+    const closes = Array.from(
+      { length: 30 },
+      (_, index) => 30_000 + Math.sin(index / 3) * 250 + index * 2,
+    )
+    const candles = makeCandles(closes)
+    const bundle = standaloneBundle(harness.chart, { thresholdPercent: 1 })
+    applyRollingVwapDistanceHistory(bundle, candles, [])
+    const pane = bundle.rollingVwapDistance!
+    const historySetDataCalls = pane.histogram.setDataCalls.length
+    const pointsBefore = pane.line.data().length
+
+    const liveCandles = makeCandles([...closes.slice(0, -1), closes[closes.length - 1] + 400])
+    const derivation = countingDerivation()
+    applyRollingVwapDistanceLive(liveCandles, bundle, [], {
+      deriveCenters: derivation.deriveCenters,
+    })
+
+    assert.equal(derivation.derivations(), 1)
+    assert.equal(pane.line.setDataCalls.length, historySetDataCalls)
+    assert.equal(pane.histogram.setDataCalls.length, historySetDataCalls)
+    assert.equal(pane.line.updateCalls.length, 1)
+    assert.equal(pane.histogram.updateCalls.length, 1)
+    // The live tick replaces the last point instead of appending a new one.
+    assert.equal(pane.line.data().length, pointsBefore)
+
+    const lastIndex = liveCandles.length - 1
+    const standard = computeRollingVwapPointsForSettings(
+      liveCandles,
+      '1m',
+      createDefaultRollingVwapSettings(),
+    )
+    const expected = distanceAt(liveCandles, lastIndex, standard[lastIndex].vwap)
+    assert.equal(pane.line.updateCalls[0].time, liveCandles[lastIndex].time)
+    assert.ok(Math.abs((pane.line.updateCalls[0].value as number) - expected) < 1e-9)
+    assert.equal(
+      pane.histogram.updateCalls[0].color,
+      rollingVwapDistanceHistogramColor(expected, 1),
+    )
+  })
+
+  it('skips the live point when the derived centre is missing, zero or stale', () => {
+    const harness = makeChart()
+    const candles = varyingCandles(20)
+    const bundle = standaloneBundle(harness.chart)
+    applyRollingVwapDistanceHistory(bundle, candles, [])
+    const pane = bundle.rollingVwapDistance!
+    const lastCandle = candles[candles.length - 1]
+
+    applyRollingVwapDistanceLive(candles, bundle, [], { deriveCenters: () => [] })
+    applyRollingVwapDistanceLive(candles, bundle, [], {
+      deriveCenters: () => [{ time: lastCandle.time, value: 0 }],
+    })
+    applyRollingVwapDistanceLive(candles, bundle, [], {
+      deriveCenters: () => [{ time: candles[0].time, value: 30_000 }],
+    })
+
+    assert.deepEqual(pane.line.updateCalls, [])
+    assert.deepEqual(pane.histogram.updateCalls, [])
+    // The loaded history stays untouched.
+    assert.equal(pane.line.data().length, candles.length)
+  })
+
+  it('adds no overlay series and no Rolling VWAP instance for the standard window', () => {
+    const harness = makeChart()
+    const candles = varyingCandles(25)
+    const instances: readonly RollingVwapInstance[] = Object.freeze([])
+    const bundle = standaloneBundle(harness.chart)
+
+    const result = applyRollingVwapDistanceHistory(bundle, candles, instances)
+
+    assert.equal(result.points, candles.length)
+    assert.equal(bundle.rollingVwaps.size, 0)
+    assert.equal(instances.length, 0)
+    // The only new series are the pane's own histogram + line, in that order.
+    assert.deepEqual(
+      harness.created.map((series) => series.kind),
+      ['histogram', 'line'],
+    )
+    assert.equal(harness.created[0], bundle.rollingVwapDistance!.histogram)
+    assert.equal(harness.created[1], bundle.rollingVwapDistance!.line)
+  })
+
+  it('reads a rendered instance centre without deriving a second time', () => {
+    const harness = makeChart()
+    const candles = makeCandles([110, 120, 130])
+    const bundle = bundleWithSource({
+      chart: harness.chart,
+      sourceId: 'rvwap-a',
+      centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
+    })
+    const derivation = countingDerivation()
+    const result = applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')], {
+      deriveCenters: derivation.deriveCenters,
+    })
+
+    assert.equal(derivation.derivations(), 0)
+    assert.equal(result.points, 3)
+    assert.equal(result.resolution?.sourceKind, 'instance')
+    assert.deepEqual(
+      bundle.rollingVwapDistance!.line.data().map((point) => point.value),
+      [10, 20, 30],
+    )
+
+    // Live reads the source's O(1) last centre, never a derivation either.
+    bundle.rollingVwaps.get('rvwap-a')!.lastCenterPoint = {
+      time: candles[candles.length - 1].time,
+      value: 100,
+    }
+    applyRollingVwapDistanceLive(candles, bundle, [instance('rvwap-a')], {
+      deriveCenters: derivation.deriveCenters,
+    })
+    assert.equal(derivation.derivations(), 0)
+    assert.equal(bundle.rollingVwapDistance!.line.updateCalls.length, 1)
+    assert.equal(bundle.rollingVwapDistance!.line.updateCalls[0].value, 30)
+  })
+
+  it("derives from an unrendered automatic instance's own settings", () => {
+    const harness = makeChart()
+    const candles = varyingCandles(30)
+    const source = createRollingVwapInstance({ id: 'rvwap-a', randomId: () => 'rvwap-a' })
+    source.settings.fixedTimePeriod = {
+      useFixedTimePeriod: true,
+      days: 0,
+      hours: 0,
+      minutes: 5,
+    }
+    const bundle = standaloneBundle(harness.chart)
+    const derivation = countingDerivation()
+
+    const result = applyRollingVwapDistanceHistory(bundle, candles, [source], {
+      deriveCenters: derivation.deriveCenters,
+    })
+
+    assert.equal(result.resolution?.sourceKind, 'instance')
+    assert.equal(result.resolution?.instance?.id, 'rvwap-a')
+    assert.equal(derivation.derivations(), 1)
+    assert.deepEqual(
+      (derivation.settings()[0] as { fixedTimePeriod?: unknown }).fixedTimePeriod,
+      { useFixedTimePeriod: true, days: 0, hours: 0, minutes: 5 },
+    )
+    assert.equal(result.points, candles.length)
+    // Nothing was rendered for that instance, so no overlay exists for it.
+    assert.equal(bundle.rollingVwaps.size, 0)
+
+    const lastIndex = candles.length - 1
+    const own = computeRollingVwapPointsForSettings(
+      candles,
+      '1m',
+      source.settings,
+    )
+    const standard = computeRollingVwapPointsForSettings(
+      candles,
+      '1m',
+      createDefaultRollingVwapSettings(),
+    )
+    const ownDistance = distanceAt(candles, lastIndex, own[lastIndex].vwap)
+    const standardDistance = distanceAt(candles, lastIndex, standard[lastIndex].vwap)
+    // The instance's own window changes the maths; it is not the standard one.
+    assert.ok(Math.abs(ownDistance - standardDistance) > 1e-6)
+    assert.ok(
+      Math.abs(
+        (bundle.rollingVwapDistance!.line.data()[lastIndex].value as number) - ownDistance,
+      ) < 1e-9,
     )
   })
 })

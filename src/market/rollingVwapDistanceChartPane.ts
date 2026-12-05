@@ -27,12 +27,18 @@ import {
   rollingVwapDistanceValue,
   resolveRollingVwapDistanceSource,
   sanitizeRollingVwapDistanceSettings,
+  type RollingVwapCenterPoint,
+  type RollingVwapDistanceAvailableSource,
   type RollingVwapDistancePoint,
   type RollingVwapDistanceSettings,
   type RollingVwapDistanceSourceResolution,
 } from './rollingVwapDistance.ts'
 import type { RollingVwapInstance } from './rollingVwapInstances.ts'
-import type { MarketCandle } from './types.ts'
+import {
+  computeRollingVwapPointsForSettings,
+  type RollingVwapSettings,
+} from './rollingVwapSettings.ts'
+import type { CandleInterval, MarketCandle } from './types.ts'
 
 /**
  * Rolling VWAP distance lives in its own native pane below the candles: one
@@ -64,6 +70,12 @@ export type RollingVwapDistanceChartPaneBundle = {
   line: ISeriesApi<'Line'>
   referenceLine: IPriceLine
   settings: RollingVwapDistanceSettings
+  /**
+   * Last source resolution this pane applied (`null` before the first hydrate).
+   * Published on the chart container for browser verification only; it never
+   * changes rendering.
+   */
+  lastResolution: RollingVwapDistanceSourceResolution | null
 }
 
 function distanceLineColor(settings: RollingVwapDistanceSettings): string {
@@ -140,6 +152,7 @@ export function createRollingVwapDistanceChartPane(
     line,
     referenceLine: createReferenceLine(line, sanitized.thresholdPercent),
     settings: sanitized,
+    lastResolution: null,
   }
 }
 
@@ -229,21 +242,85 @@ export type RollingVwapDistanceHistoryResult = {
 }
 
 /**
- * Hydrate the pane from the loaded candles and the source instance's existing
- * Rolling VWAP centre series. The centre is read from the series the Rolling
- * VWAP instance already rendered; VWAP is never re-derived here and no value is
- * fabricated when the source is unavailable.
+ * Centre derivation for the on-demand fallback. The standard implementation is
+ * the shared Rolling VWAP calculation (`computeRollingVwapPointsForSettings`),
+ * filtered to the finite positive centres a rendered centre series exposes.
+ * Injectable so tests can count derivations and assert the pane derives only
+ * when it must.
+ */
+export type RollingVwapDistanceCenterDerivation = (
+  candles: readonly MarketCandle[],
+  interval: CandleInterval,
+  settings: RollingVwapSettings,
+) => readonly RollingVwapCenterPoint[]
+
+/** Shared, never re-implemented: the exact Rolling VWAP centre calculation. */
+export const deriveRollingVwapDistanceCenters: RollingVwapDistanceCenterDerivation = (
+  candles,
+  interval,
+  settings,
+) => {
+  const points = computeRollingVwapPointsForSettings(candles, interval, settings)
+  const centers: RollingVwapCenterPoint[] = []
+  for (const point of points) {
+    const value = point.vwap
+    if (value === null || !Number.isFinite(value) || value <= 0) continue
+    centers.push({ time: point.time, value })
+  }
+  return centers
+}
+
+export type RollingVwapDistanceHistoryOptions = {
+  /** Injectable derivation; defaults to the shared Rolling VWAP calculation. */
+  deriveCenters?: RollingVwapDistanceCenterDerivation
+}
+
+/**
+ * Centre values for the history apply: the source instance's rendered centre
+ * series when it holds data (no second derivation), otherwise the shared
+ * calculation for the resolved settings. That covers the Automatic standard
+ * window and a resolved instance that has no rendered series yet.
+ */
+function rollingVwapDistanceHistoryCenters(
+  bundle: ChartSeriesBundle,
+  candles: readonly MarketCandle[],
+  interval: CandleInterval,
+  resolution: RollingVwapDistanceAvailableSource,
+  derive: RollingVwapDistanceCenterDerivation,
+): RollingVwapCenterPoint[] {
+  if (resolution.sourceKind === 'instance') {
+    const chartBundle = bundle.rollingVwaps.get(resolution.instance.id)
+    const rendered = chartBundle ? chartBundle.center.data() : []
+    if (rendered.length > 0) {
+      // The instance already computed this centre for its own native series.
+      return rollingVwapCenterPoints(rendered)
+    }
+  }
+  return [...derive(candles, interval, resolution.settings)]
+}
+
+/**
+ * Hydrate the pane from the loaded candles and the resolved Rolling VWAP centre.
+ *
+ * The centre is the source instance's already-rendered series when available and
+ * otherwise the shared `computeRollingVwapPointsForSettings` result for the
+ * resolved settings — the Automatic standard window when the panel has no
+ * instance. VWAP is never re-implemented here and no value is fabricated when
+ * the source is unavailable.
  */
 export function applyRollingVwapDistanceHistory(
   bundle: ChartSeriesBundle,
   candles: readonly MarketCandle[],
   instances: readonly RollingVwapInstance[],
+  options: RollingVwapDistanceHistoryOptions = {},
 ): RollingVwapDistanceHistoryResult {
   const pane = bundle.rollingVwapDistance
+  // Opt-in: without a pane there is no source read, no derivation, no write.
   if (!pane) return { resolution: null, points: 0 }
 
   const interval = candles.length > 0 ? candles[candles.length - 1].interval : null
   if (interval === null) {
+    pane.lastResolution = null
     clearRollingVwapDistanceData(pane)
     return { resolution: null, points: 0 }
   }
@@ -253,13 +330,19 @@ export function applyRollingVwapDistanceHistory(
     pane.settings,
     interval,
   )
+  pane.lastResolution = resolution
   if (!resolution.available) {
     clearRollingVwapDistanceData(pane)
     return { resolution, points: 0 }
   }
 
-  const chartBundle = bundle.rollingVwaps.get(resolution.instance.id)
-  const centers = chartBundle ? rollingVwapCenterPoints(chartBundle.center.data()) : []
+  const centers = rollingVwapDistanceHistoryCenters(
+    bundle,
+    candles,
+    interval,
+    resolution,
+    options.deriveCenters ?? deriveRollingVwapDistanceCenters,
+  )
   if (centers.length === 0) {
     // No source data: draw nothing. A zero/flat line would be a fabricated value.
     clearRollingVwapDistanceData(pane)
@@ -277,13 +360,54 @@ export function applyRollingVwapDistanceHistory(
 }
 
 /**
- * Live update: the source centre is patched by its own Rolling VWAP live path
- * before this runs, so the last centre value already belongs to the live candle.
+ * Centre for the live candle, or `null` when the source has none.
+ *
+ * A rendered source instance patches its own `lastCenterPoint` in O(1) before
+ * this runs, so the live path never copies the centre series. The on-demand
+ * paths derive exactly what one Rolling VWAP instance derives per tick.
+ */
+function rollingVwapDistanceLiveCenter(
+  bundle: ChartSeriesBundle,
+  candles: readonly MarketCandle[],
+  lastCandle: MarketCandle,
+  resolution: RollingVwapDistanceAvailableSource,
+  derive: RollingVwapDistanceCenterDerivation,
+): number | null {
+  if (resolution.sourceKind === 'instance') {
+    const chartBundle = bundle.rollingVwaps.get(resolution.instance.id)
+    if (chartBundle) {
+      const center = chartBundle.lastCenterPoint
+      if (
+        !center ||
+        center.time !== lastCandle.time ||
+        !Number.isFinite(center.value) ||
+        center.value <= 0
+      ) {
+        return null
+      }
+      return center.value
+    }
+  }
+  const centers = derive(candles, lastCandle.interval, resolution.settings)
+  for (let index = centers.length - 1; index >= 0; index -= 1) {
+    const center = centers[index]
+    if (center.time !== lastCandle.time) continue
+    return Number.isFinite(center.value) && center.value > 0 ? center.value : null
+  }
+  return null
+}
+
+/**
+ * Live update: the last distance point only. A rendered source centre was
+ * patched by its own Rolling VWAP live path; the on-demand paths derive the
+ * same single last centre. A missing/zero/non-finite centre skips the tick
+ * instead of drawing a synthetic point.
  */
 export function applyRollingVwapDistanceLive(
   candles: readonly MarketCandle[],
   bundle: ChartSeriesBundle,
   instances: readonly RollingVwapInstance[],
+  options: RollingVwapDistanceHistoryOptions = {},
 ): void {
   const pane = bundle.rollingVwapDistance
   if (!pane || candles.length === 0) return
@@ -294,36 +418,25 @@ export function applyRollingVwapDistanceLive(
     pane.settings,
     lastCandle.interval,
   )
+  pane.lastResolution = resolution
   if (!resolution.available) {
     clearRollingVwapDistanceData(pane)
     return
   }
 
-  const chartBundle = bundle.rollingVwaps.get(resolution.instance.id)
-  if (!chartBundle) {
-    clearRollingVwapDistanceData(pane)
-    return
-  }
-  // O(1) last centre: the source's live path already patched it this tick.
-  const center = chartBundle.lastCenterPoint
-  if (
-    !center ||
-    center.time !== lastCandle.time ||
-    !Number.isFinite(center.value) ||
-    center.value <= 0
-  ) {
-    return
-  }
-  const value = rollingVwapDistanceValue(lastCandle.close, center.value)
+  const center = rollingVwapDistanceLiveCenter(
+    bundle,
+    candles,
+    lastCandle,
+    resolution,
+    options.deriveCenters ?? deriveRollingVwapDistanceCenters,
+  )
+  if (center === null) return
+  const value = rollingVwapDistanceValue(lastCandle.close, center)
   if (value === null) return
   updateRollingVwapDistanceLiveData(pane, { time: lastCandle.time, value })
 }
 
-/**
- * Move a newly created distance pane above a pane that must stay last (the
- * Aggregated Liquidations pane with `Position: Bottom`). Same safe direction as
- * the RSI pane: only ever move to a lower index.
- */
 export function moveRollingVwapDistancePaneAbove(
   bundle: RollingVwapDistanceChartPaneBundle,
   paneIndex: number,
