@@ -286,7 +286,8 @@ function countingDerivation(): {
 
 function distanceAt(candles: readonly MarketCandle[], index: number, vwap: number | null): number {
   assert.ok(vwap !== null && Number.isFinite(vwap) && vwap > 0)
-  return (100 * Math.abs(candles[index].close - vwap)) / vwap
+  // The pane's formula is signed: positive above the centre, negative below it.
+  return (100 * (candles[index].close - vwap)) / vwap
 }
 
 function fillColor(color: string): string {
@@ -313,8 +314,8 @@ describe('rollingVwapDistanceChartPane creation', () => {
     const harness = makeChart()
     const settings = {
       ...distanceSettings(),
-      upperThresholdPercent: 2.5,
-      lowerThresholdPercent: 0.5,
+      upperLevelPercent: 2.5,
+      lowerLevelPercent: -0.5,
     }
     const bundle = createRollingVwapDistanceChartPane(harness.chart, settings)
 
@@ -324,7 +325,7 @@ describe('rollingVwapDistanceChartPane creation', () => {
       ['baseline', 'baseline', 'line'],
     )
     assert.deepEqual(bundle.fills.above.options.baseValue, { type: 'price', price: 2.5 })
-    assert.deepEqual(bundle.fills.below.options.baseValue, { type: 'price', price: 0.5 })
+    assert.deepEqual(bundle.fills.below.options.baseValue, { type: 'price', price: -0.5 })
     // Above the upper level: green, fading out towards the pane top.
     assert.equal(
       bundle.fills.above.options.topFillColor1,
@@ -402,12 +403,12 @@ describe('rollingVwapDistanceChartPane creation', () => {
     const harness = makeChart()
     const bundle = createRollingVwapDistanceChartPane(harness.chart, {
       ...distanceSettings(),
-      upperThresholdPercent: 1.5,
-      lowerThresholdPercent: 0.25,
+      upperLevelPercent: 1.5,
+      lowerLevelPercent: -0.25,
     })
     assert.equal(bundle.referenceLines.upper.options().price, 1.5)
     assert.equal(bundle.referenceLines.upper.options().title, 'Upper')
-    assert.equal(bundle.referenceLines.lower.options().price, 0.25)
+    assert.equal(bundle.referenceLines.lower.options().price, -0.25)
     assert.equal(bundle.referenceLines.lower.options().title, 'Lower')
     for (const line of [bundle.referenceLines.upper, bundle.referenceLines.lower]) {
       assert.equal(line.options().lineStyle, LineStyle.Dashed)
@@ -428,11 +429,11 @@ describe('rollingVwapDistanceChartPane creation', () => {
 describe('rollingVwapDistanceChartPane line colors', () => {
   it('colors the trace green above the upper level, red below the lower and neutral between', () => {
     const harness = makeChart()
-    // Absolute distances against a 100 centre: 10 %, 5 %, 0 %, 5 %, 10 %.
+    // Signed distances against a 100 centre: -10 %, -5 %, 0 %, +5 %, +10 %.
     const candles = makeCandles([90, 95, 100, 105, 110])
     const bundle = bundleWithSource({
       chart: harness.chart,
-      settings: { upperThresholdPercent: 6, lowerThresholdPercent: 2 },
+      settings: { upperLevelPercent: 6, lowerLevelPercent: -2 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
     })
@@ -444,11 +445,11 @@ describe('rollingVwapDistanceChartPane line colors', () => {
     assert.deepEqual(
       line.map((point) => point.color ?? null),
       [
-        ROLLING_VWAP_DISTANCE_ABOVE_COLOR, // 10 % — above the 6 % upper level
-        null, // 5 % — inside the neutral band
-        ROLLING_VWAP_DISTANCE_BELOW_COLOR, // 0 % — below the 2 % lower level
-        null, // 5 % — inside the neutral band
-        ROLLING_VWAP_DISTANCE_ABOVE_COLOR, // 10 %
+        ROLLING_VWAP_DISTANCE_BELOW_COLOR, // -10 % — below the -2 % lower level
+        ROLLING_VWAP_DISTANCE_BELOW_COLOR, // -5 % — below the lower level
+        null, // 0 % — the zero anchor inside the band
+        null, // +5 % — inside the neutral band
+        ROLLING_VWAP_DISTANCE_ABOVE_COLOR, // +10 % — above the 6 % upper level
       ],
     )
     // Fills never carry a per-point color: their color comes from the gradient.
@@ -465,7 +466,7 @@ describe('rollingVwapDistanceChartPane line colors', () => {
     const candles = makeCandles([105, 98])
     const bundle = bundleWithSource({
       chart: harness.chart,
-      settings: { upperThresholdPercent: 5, lowerThresholdPercent: 2 },
+      settings: { upperLevelPercent: 5, lowerLevelPercent: -2 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
     })
@@ -477,12 +478,44 @@ describe('rollingVwapDistanceChartPane line colors', () => {
     )
   })
 
-  it('colors the live point from the current thresholds', () => {
+  it('flips green to red across the zero crossing of the signed distance', () => {
+    const harness = makeChart()
+    // Price walks from above the centre to below it: +5 %, 0 %, -5 %.
+    const candles = makeCandles([105, 100, 95])
+    const bundle = bundleWithSource({
+      chart: harness.chart,
+      settings: { upperLevelPercent: 5, lowerLevelPercent: -5 },
+      sourceId: 'rvwap-a',
+      centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
+    })
+
+    applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
+
+    const pane = bundle.rollingVwapDistance!
+    assert.deepEqual(
+      pane.line.data().map((point) => point.value),
+      [5, 0, -5],
+    )
+    // Both levels are inclusive, so the two sides switch at the crossings.
+    assert.deepEqual(
+      pane.line.data().map((point) => point.color ?? null),
+      [
+        ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
+        null,
+        ROLLING_VWAP_DISTANCE_BELOW_COLOR,
+      ],
+    )
+    // The zero anchor sits inside the band between the signed levels.
+    assert.deepEqual(pane.fills.above.options.baseValue, { type: 'price', price: 5 })
+    assert.deepEqual(pane.fills.below.options.baseValue, { type: 'price', price: -5 })
+  })
+
+  it('colors the live point from the current signed levels', () => {
     const harness = makeChart()
     const candles = makeCandles([110, 120])
     const bundle = bundleWithSource({
       chart: harness.chart,
-      settings: { upperThresholdPercent: 6, lowerThresholdPercent: 2 },
+      settings: { upperLevelPercent: 6, lowerLevelPercent: -2 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
     })
@@ -512,7 +545,7 @@ describe('rollingVwapDistanceChartPane data', () => {
     const centers = [100, 100, 100, 100]
     const bundle = bundleWithSource({
       chart: harness.chart,
-      settings: { upperThresholdPercent: 35, lowerThresholdPercent: 15 },
+      settings: { upperLevelPercent: 35, lowerLevelPercent: -15 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle, index) => ({
         time: candle.time,
@@ -543,9 +576,9 @@ describe('rollingVwapDistanceChartPane data', () => {
       pane.line.data().map((point) => [point.time, point.value]),
       expected,
     )
-    // Each fill is bounded by its own level.
+    // Each fill is bounded by its own signed level.
     assert.deepEqual(pane.fills.above.options.baseValue, { type: 'price', price: 35 })
-    assert.deepEqual(pane.fills.below.options.baseValue, { type: 'price', price: 15 })
+    assert.deepEqual(pane.fills.below.options.baseValue, { type: 'price', price: -15 })
     assert.equal(pane.hasData, true)
   })
 
@@ -554,7 +587,7 @@ describe('rollingVwapDistanceChartPane data', () => {
     const candles = makeCandles([110, 120, 130, 140])
     const bundle = bundleWithSource({
       chart: harness.chart,
-      settings: { upperThresholdPercent: 35, lowerThresholdPercent: 15 },
+      settings: { upperLevelPercent: 35, lowerLevelPercent: -15 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
     })
@@ -564,26 +597,22 @@ describe('rollingVwapDistanceChartPane data', () => {
     const aboveSetDataCalls = pane.fills.above.setDataCalls.length
     const belowSetDataCalls = pane.fills.below.setDataCalls.length
     const pointsBefore = pane.fills.above.data()
+    // +10, +20, +30 are inside the +35/-15 band; only +40 is above it.
     assert.deepEqual(
       pane.line.data().map((point) => point.color ?? null),
-      [
-        ROLLING_VWAP_DISTANCE_BELOW_COLOR,
-        null,
-        null,
-        ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
-      ],
+      [null, null, null, ROLLING_VWAP_DISTANCE_ABOVE_COLOR],
     )
 
     applyRollingVwapDistanceSettings(pane, {
       ...pane.settings,
-      upperThresholdPercent: 25,
-      lowerThresholdPercent: 25,
+      upperLevelPercent: 25,
+      lowerLevelPercent: -25,
     })
 
     assert.deepEqual(pane.fills.above.options.baseValue, { type: 'price', price: 25 })
-    assert.deepEqual(pane.fills.below.options.baseValue, { type: 'price', price: 25 })
+    assert.deepEqual(pane.fills.below.options.baseValue, { type: 'price', price: -25 })
     assert.equal(pane.referenceLines.upper.options().price, 25)
-    assert.equal(pane.referenceLines.lower.options().price, 25)
+    assert.equal(pane.referenceLines.lower.options().price, -25)
     assert.equal(pane.line.options.color, distanceSettings().lineColor)
     // The fills keep their loaded data: only the baseValue moved.
     assert.deepEqual(pane.fills.above.data(), pointsBefore)
@@ -592,12 +621,7 @@ describe('rollingVwapDistanceChartPane data', () => {
     // The line is recolored from its own data, without a new derivation.
     assert.deepEqual(
       pane.line.data().map((point) => point.color ?? null),
-      [
-        ROLLING_VWAP_DISTANCE_BELOW_COLOR,
-        ROLLING_VWAP_DISTANCE_BELOW_COLOR,
-        ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
-        ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
-      ],
+      [null, null, ROLLING_VWAP_DISTANCE_ABOVE_COLOR, ROLLING_VWAP_DISTANCE_ABOVE_COLOR],
     )
     assert.equal(pane.line.data().length, 4)
   })
@@ -832,7 +856,7 @@ describe('rollingVwapDistanceChartPane data', () => {
     const bundle = bundleWithSource({
       chart: harness.chart,
       // A band starting at 0 makes an exact 0 % distance sit on the lower level.
-      settings: { upperThresholdPercent: 1, lowerThresholdPercent: 0 },
+      settings: { upperLevelPercent: 1, lowerLevelPercent: 0 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
     })
@@ -854,8 +878,8 @@ describe('rollingVwapDistanceChartPane data', () => {
     const harness = makeChart()
     const candles = varyingCandles(40)
     const bundle = standaloneBundle(harness.chart, {
-      upperThresholdPercent: 100,
-      lowerThresholdPercent: 0,
+      upperLevelPercent: 100,
+      lowerLevelPercent: 0,
     })
     const derivation = countingDerivation()
 
@@ -901,8 +925,8 @@ describe('rollingVwapDistanceChartPane data', () => {
     )
     const candles = makeCandles(closes)
     const bundle = standaloneBundle(harness.chart, {
-      upperThresholdPercent: 1,
-      lowerThresholdPercent: 0.25,
+      upperLevelPercent: 1,
+      lowerLevelPercent: -0.25,
     })
     applyRollingVwapDistanceHistory(bundle, candles, [])
     const pane = bundle.rollingVwapDistance!

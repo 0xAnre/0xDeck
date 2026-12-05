@@ -3,8 +3,8 @@ import {
   ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
   ROLLING_VWAP_DISTANCE_BELOW_COLOR,
   rollingVwapDistanceThresholdState,
+  type RollingVwapDistanceLevels,
   type RollingVwapDistancePoint,
-  type RollingVwapDistanceThresholds,
 } from './rollingVwapDistance.ts'
 
 /**
@@ -13,11 +13,12 @@ import {
  * the series applies them for history, live updates and recoloring, so a point
  * is colored identically however it reached the chart.
  *
- * Direction is the agreed VWAP one: at or above the upper threshold is the
- * semantic positive (green) side and at or below the lower threshold the
- * semantic negative (red) side, exactly like RSI's inclusive level points.
- * Strictly between the levels the point keeps the series' own neutral line
- * color, which is the user's distance-line color/opacity.
+ * Direction is the agreed VWAP one on the signed distance: at or above the
+ * (nonnegative) upper level — the price trading that far above the Rolling VWAP
+ * centre — is the semantic positive (green) side, and at or below the
+ * (nonpositive) lower level is the semantic negative (red) side, exactly like
+ * RSI's inclusive level points. Strictly between the levels, including across
+ * the zero anchor, the point keeps the series' own neutral line color.
  */
 
 /**
@@ -30,9 +31,9 @@ import {
  */
 export function rollingVwapDistanceLineColorForValue(
   value: number,
-  thresholds: RollingVwapDistanceThresholds,
+  levels: RollingVwapDistanceLevels,
 ): string | undefined {
-  const state = rollingVwapDistanceThresholdState(value, thresholds)
+  const state = rollingVwapDistanceThresholdState(value, levels)
   if (state === 'above') return ROLLING_VWAP_DISTANCE_ABOVE_COLOR
   if (state === 'below') return ROLLING_VWAP_DISTANCE_BELOW_COLOR
   return undefined
@@ -41,9 +42,9 @@ export function rollingVwapDistanceLineColorForValue(
 /** Color a single distance point for `series.setData` / `series.update`. */
 export function toRollingVwapDistanceLineDataPoint(
   point: RollingVwapDistancePoint,
-  thresholds: RollingVwapDistanceThresholds,
+  levels: RollingVwapDistanceLevels,
 ): LineData<UTCTimestamp> {
-  const color = rollingVwapDistanceLineColorForValue(point.value, thresholds)
+  const color = rollingVwapDistanceLineColorForValue(point.value, levels)
   const dataPoint: LineData<UTCTimestamp> = {
     time: point.time as UTCTimestamp,
     value: point.value,
@@ -55,7 +56,7 @@ export function toRollingVwapDistanceLineDataPoint(
 /** Color every distance point (never just the last one). */
 export function toRollingVwapDistanceLineData(
   points: readonly RollingVwapDistancePoint[],
-  thresholds: RollingVwapDistanceThresholds,
+  levels: RollingVwapDistanceLevels,
 ): LineData<UTCTimestamp>[] {
-  return points.map((point) => toRollingVwapDistanceLineDataPoint(point, thresholds))
+  return points.map((point) => toRollingVwapDistanceLineDataPoint(point, levels))
 }

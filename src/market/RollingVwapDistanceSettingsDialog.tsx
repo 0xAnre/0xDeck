@@ -103,13 +103,13 @@ function RollingVwapDistanceSettingsDialogBody({
   // RSI parity: sanitizing on blur/Enter rewrites the draft only, never
   // storage, so a partially typed or inverted pair is corrected visibly before
   // `Save` commits it.
-  const sanitizeDraftThresholds = () => {
+  const sanitizeDraftLevels = () => {
     setDraft((current) => {
       const sanitized = sanitizeRollingVwapDistanceSettings(current)
       return {
         ...current,
-        upperThresholdPercent: sanitized.upperThresholdPercent,
-        lowerThresholdPercent: sanitized.lowerThresholdPercent,
+        upperLevelPercent: sanitized.upperLevelPercent,
+        lowerLevelPercent: sanitized.lowerLevelPercent,
       }
     })
   }
@@ -203,49 +203,49 @@ function RollingVwapDistanceSettingsDialogBody({
           </section>
 
           <section className="space-y-2">
-            <p className="font-medium text-foreground">Thresholds</p>
+            <p className="font-medium text-foreground">Levels</p>
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="rolling-vwap-distance-upper-threshold">
+                <FieldLabel htmlFor="rolling-vwap-distance-upper-level">
                   Upper level (%)
                 </FieldLabel>
                 <Input
-                  id="rolling-vwap-distance-upper-threshold"
+                  id="rolling-vwap-distance-upper-level"
                   type="number"
                   min={0}
                   step={0.1}
-                  value={draft.upperThresholdPercent}
+                  value={draft.upperLevelPercent}
                   onChange={(event) =>
                     setDraft((current) => ({
                       ...current,
-                      upperThresholdPercent: Number(event.target.value),
+                      upperLevelPercent: Number(event.target.value),
                     }))
                   }
-                  onBlur={sanitizeDraftThresholds}
+                  onBlur={sanitizeDraftLevels}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter') sanitizeDraftThresholds()
+                    if (event.key === 'Enter') sanitizeDraftLevels()
                   }}
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="rolling-vwap-distance-lower-threshold">
+                <FieldLabel htmlFor="rolling-vwap-distance-lower-level">
                   Lower level (%)
                 </FieldLabel>
                 <Input
-                  id="rolling-vwap-distance-lower-threshold"
+                  id="rolling-vwap-distance-lower-level"
                   type="number"
-                  min={0}
+                  max={0}
                   step={0.1}
-                  value={draft.lowerThresholdPercent}
+                  value={draft.lowerLevelPercent}
                   onChange={(event) =>
                     setDraft((current) => ({
                       ...current,
-                      lowerThresholdPercent: Number(event.target.value),
+                      lowerLevelPercent: Number(event.target.value),
                     }))
                   }
-                  onBlur={sanitizeDraftThresholds}
+                  onBlur={sanitizeDraftLevels}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter') sanitizeDraftThresholds()
+                    if (event.key === 'Enter') sanitizeDraftLevels()
                   }}
                 />
               </Field>
@@ -267,11 +267,12 @@ function RollingVwapDistanceSettingsDialogBody({
               </Field>
             </FieldGroup>
             <FieldDescription>
-              Two independent percentage levels, like the RSI range. At or above
-              the upper level the line and its wash are green, at or below the
-              lower level they are red, and the band between stays neutral. Each
-              dashed line marks its level. An invalid or inverted pair resets to
-              the default 1% / 0.25%.
+              The distance is signed: positive above the Rolling VWAP centre,
+              negative below it. At or above the upper level the line and its
+              wash are green, at or below the lower level they are red, and the
+              band between them — anchored at 0% — stays neutral. Each dashed
+              line marks its level. An invalid pair resets to the default +1% /
+              -1%.
             </FieldDescription>
           </section>
 
@@ -343,7 +344,7 @@ export function RollingVwapDistanceSettingsDialog({
         <DialogHeader className="shrink-0">
           <DialogTitle>Rolling VWAP distance settings</DialogTitle>
           <DialogDescription>
-            Absolute distance between each close and the selected Rolling VWAP
+            Signed distance between each close and the selected Rolling VWAP
             centre, in its own pane, with an upper and a lower percentage level.
           </DialogDescription>
         </DialogHeader>

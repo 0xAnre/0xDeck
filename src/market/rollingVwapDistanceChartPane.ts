@@ -46,7 +46,7 @@ import type { CandleInterval, MarketCandle } from './types.ts'
 
 /**
  * Rolling VWAP distance lives in its own native pane below the candles and
- * mirrors the RSI pane: two independently persisted percentage thresholds, one
+ * mirrors the RSI pane: two independently persisted signed percentage levels, one
  * neutral distance line, one threshold-bounded fill per side and two dashed
  * level lines without axis badges.
  *
@@ -55,11 +55,13 @@ import type { CandleInterval, MarketCandle } from './types.ts'
  * on pane indices.
  *
  * Each fill is a native `BaselineSeries` whose `baseValue` is its own persisted
- * threshold. Values strictly above the upper threshold paint the semantic
- * positive (green) top side of the upper baseline, values strictly below the
- * lower threshold the semantic negative (red) bottom side of the lower
- * baseline. The band between the two thresholds is never painted, and the line
- * keeps its neutral color there — exact equality with either level is neutral.
+ * level. The distance is signed, so the upper (nonnegative) level bounds the
+ * green side above the Rolling VWAP centre and the lower (nonpositive) level
+ * bounds the red side below it: values at or above the upper level paint the
+ * semantic positive top side of the upper baseline, values at or below the
+ * lower level the semantic negative bottom side of the lower baseline. The band
+ * between the two levels is never painted, and the line keeps its neutral color
+ * there, including across the zero anchor.
  */
 
 /** Default share of the plot height, matching the RSI pane's relative sizing. */
@@ -124,8 +126,8 @@ function thresholdFillColor(
  * `baseValue` and `bottomFillColor2` at the pane bottom. The 25 % opacity
  * therefore sits on the threshold-adjacent stop and fades to 0 % towards the
  * pane edge. The opposite side's stops are always transparent, so a value on
- * the other side of its own threshold cannot paint: the band between the two
- * thresholds stays empty.
+ * the other side of its own level cannot paint: the band between the two
+ * levels stays empty.
  */
 function createThresholdFillSeries(
   pane: IPaneApi<Time>,
@@ -157,7 +159,7 @@ function createThresholdFillSeries(
 }
 
 /**
- * Dashed secondary-palette level line at one threshold. `axisLabelVisible` is
+ * Dashed secondary-palette level line at one signed level. `axisLabelVisible` is
  * false exactly like RSI's level lines, so the distance line's last-value badge
  * is the pane's only right-axis badge.
  */
@@ -197,14 +199,14 @@ export function createRollingVwapDistanceChartPane(
   const fills: RollingVwapDistanceFillSeries = {
     above: createThresholdFillSeries(
       pane,
-      sanitized.upperThresholdPercent,
+      sanitized.upperLevelPercent,
       ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
       'above',
       sanitized.thresholdGlow,
     ),
     below: createThresholdFillSeries(
       pane,
-      sanitized.lowerThresholdPercent,
+      sanitized.lowerLevelPercent,
       ROLLING_VWAP_DISTANCE_BELOW_COLOR,
       'below',
       sanitized.thresholdGlow,
@@ -232,8 +234,8 @@ export function createRollingVwapDistanceChartPane(
     fills,
     line,
     referenceLines: {
-      upper: createLevelPriceLine(line, sanitized.upperThresholdPercent, 'Upper'),
-      lower: createLevelPriceLine(line, sanitized.lowerThresholdPercent, 'Lower'),
+      upper: createLevelPriceLine(line, sanitized.upperLevelPercent, 'Upper'),
+      lower: createLevelPriceLine(line, sanitized.lowerLevelPercent, 'Lower'),
     },
     settings: sanitized,
     hasData: false,
@@ -242,7 +244,7 @@ export function createRollingVwapDistanceChartPane(
 }
 
 /**
- * Recolor the already-loaded line points from the current thresholds.
+ * Recolor the already-loaded line points from the current signed levels.
  *
  * RSI re-sends its whole history on a settings change because it also has to
  * recompute the indicator; the distance trace only needs new per-point colors,
@@ -275,11 +277,11 @@ export function applyRollingVwapDistanceSettings(
   const sanitized = sanitizeRollingVwapDistanceSettings(settings)
   bundle.settings = sanitized
   bundle.fills.above.applyOptions({
-    baseValue: { type: 'price', price: sanitized.upperThresholdPercent },
+    baseValue: { type: 'price', price: sanitized.upperLevelPercent },
     visible: sanitized.thresholdGlow,
   })
   bundle.fills.below.applyOptions({
-    baseValue: { type: 'price', price: sanitized.lowerThresholdPercent },
+    baseValue: { type: 'price', price: sanitized.lowerLevelPercent },
     visible: sanitized.thresholdGlow,
   })
   bundle.line.applyOptions({
@@ -288,11 +290,11 @@ export function applyRollingVwapDistanceSettings(
     lineStyle: lineChartStrokeStyleToChartLineStyle(sanitized.lineStyle),
   })
   bundle.referenceLines.upper.applyOptions({
-    price: sanitized.upperThresholdPercent,
+    price: sanitized.upperLevelPercent,
     title: 'Upper',
   })
   bundle.referenceLines.lower.applyOptions({
-    price: sanitized.lowerThresholdPercent,
+    price: sanitized.lowerLevelPercent,
     title: 'Lower',
   })
   if (bundle.hasData) recolorRollingVwapDistanceLine(bundle)

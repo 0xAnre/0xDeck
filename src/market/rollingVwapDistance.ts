@@ -54,30 +54,30 @@ import type { CandleInterval, MarketCandle } from './types.ts'
 export const ROLLING_VWAP_DISTANCE_INDICATOR_ID = 'rolling-vwap-distance'
 
 /**
- * Default threshold pair, in percent, matching the RSI pane's two independent
- * levels rather than a single boundary. The benchmark is the absolute distance
- * itself, not RSI's 0–100 scale: `0.25 %` is the "hugging the centre" lower
- * bound and `1 %` the "stretched away from the centre" upper bound, so a fresh
- * pane already shows both semantic sides on a typical BTC interval.
+ * Default level pair, in signed percent, matching the RSI pane's two independent
+ * levels rather than a single boundary. The value is signed — positive above the
+ * Rolling VWAP centre, negative below it — so the pair is symmetric around the
+ * zero anchor: `-1 %` is the lower (red) level and `+1 %` the upper (green) one.
+ * A fresh pane therefore shows green above the centre beyond +1 %, red below it
+ * beyond -1 %, and the neutral band across the anchor in between.
  */
-export const DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_THRESHOLD_PERCENT = 1
+export const DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_LEVEL_PERCENT = 1
 
-export const DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_THRESHOLD_PERCENT = 0.25
+export const DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_LEVEL_PERCENT = -1
 
-/** The threshold-bounded wash is on unless the user turns it off (RSI parity). */
+/** The level-bounded wash is on unless the user turns it off (RSI parity). */
 export const DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_GLOW = true
 
-/** Threshold fill colours are fixed/semantic, like the RSI threshold pair. */
+/** Level fill colours are fixed/semantic, like the RSI threshold pair. */
 export const ROLLING_VWAP_DISTANCE_ABOVE_COLOR = MARKET_SEMANTIC_POSITIVE_COLOR
 
 export const ROLLING_VWAP_DISTANCE_BELOW_COLOR = MARKET_SEMANTIC_NEGATIVE_COLOR
 
 /**
- * Fixed opacity for the threshold-bounded fill, matching RSI's threshold wash
+ * Fixed opacity for the level-bounded fill, matching RSI's threshold wash
  * (`RSI_THRESHOLD_FILL_OPACITY_PERCENT`). The pane's gradient puts this opacity
- * on the threshold-adjacent stop and fades to 0 % towards the pane edge. The
- * band between the two thresholds is never painted, so there is no neutral
- * fill colour.
+ * on the level-adjacent stop and fades to 0 % towards the pane edge. The band
+ * between the two levels is never painted, so there is no neutral fill colour.
  */
 export const ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT =
   MARKET_STYLE_OPACITY_PERCENT.fill
@@ -85,10 +85,10 @@ export const ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT =
 /** At/above the upper level, at/below the lower level, or strictly between. */
 export type RollingVwapDistanceThresholdState = 'above' | 'below' | 'neutral'
 
-/** The two persisted percentage thresholds, in the form the helpers need. */
-export type RollingVwapDistanceThresholds = {
-  upperThresholdPercent: number
-  lowerThresholdPercent: number
+/** The two persisted signed percentage levels, in the form helpers need. */
+export type RollingVwapDistanceLevels = {
+  upperLevelPercent: number
+  lowerLevelPercent: number
 }
 
 export type RollingVwapDistanceSettings = {
@@ -113,17 +113,17 @@ export type RollingVwapDistanceSettings = {
    */
   standardWindowSettings: RollingVwapSettings
   /**
-   * Nonnegative percentage distance strictly above which the trace, fill and
-   * level line take the semantic positive (green) side. Never below
-   * `lowerThresholdPercent`; equal is a valid legacy-derived empty band.
+   * Signed percentage distance at or above which the trace, fill and level line
+   * take the semantic positive (green) side. Must be >= 0; it is the upper end of
+   * the neutral band anchored at the zero crossing.
    */
-  upperThresholdPercent: number
+  upperLevelPercent: number
   /**
-   * Nonnegative percentage distance strictly below which the trace, fill and
-   * level line take the semantic negative (red) side.
+   * Signed percentage distance at or below which the trace, fill and level line
+   * take the semantic negative (red) side. Must be <= 0.
    */
-  lowerThresholdPercent: number
-  /** Soft fill between the trace and each threshold; default on, opt-out only. */
+  lowerLevelPercent: number
+  /** Soft fill between the trace and each level; default on, opt-out only. */
   thresholdGlow: boolean
   lineColor: string
   lineOpacity: number
@@ -146,8 +146,8 @@ export function createDefaultRollingVwapDistanceSettings(): RollingVwapDistanceS
     sourceInstanceId: null,
     standardWindowSource: false,
     standardWindowSettings: createDefaultRollingVwapSettings(),
-    upperThresholdPercent: DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_THRESHOLD_PERCENT,
-    lowerThresholdPercent: DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_THRESHOLD_PERCENT,
+    upperLevelPercent: DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_LEVEL_PERCENT,
+    lowerLevelPercent: DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_LEVEL_PERCENT,
     thresholdGlow: DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_GLOW,
     lineColor: MARKET_STYLE_DEFAULTS.primaryLine.color,
     lineOpacity: MARKET_STYLE_DEFAULTS.primaryLine.opacityPercent,
@@ -156,9 +156,39 @@ export function createDefaultRollingVwapDistanceSettings(): RollingVwapDistanceS
   }
 }
 
-/** Nonnegative finite threshold only; NaN/Infinity/strings and negatives are invalid. */
-export function isRollingVwapDistanceThresholdPercent(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+/**
+ * Finite signed percentage level; NaN, Infinity and strings are invalid.
+ * A level may be zero or either sign; the pair's order is validated separately.
+ */
+export function isRollingVwapDistanceLevelPercent(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/**
+ * Signed levels migrated from a previous record, preserving the stored
+ * magnitudes. The earlier shapes were unsigned (absolute distance), so an
+ * unsigned upper magnitude becomes the positive level and an unsigned lower
+ * magnitude the negative one. Returns `null` when no earlier level shape exists.
+ */
+function migratedSignedLevels(
+  record: Record<string, unknown>,
+): { upper: number; lower: number } | null {
+  const unsignedUpper = isRollingVwapDistanceLevelPercent(record.upperThresholdPercent)
+    ? Math.abs(record.upperThresholdPercent)
+    : null
+  const unsignedLower = isRollingVwapDistanceLevelPercent(record.lowerThresholdPercent)
+    ? Math.abs(record.lowerThresholdPercent)
+    : null
+  if (unsignedUpper !== null || unsignedLower !== null) {
+    const upper = unsignedUpper ?? unsignedLower ?? 0
+    const lower = unsignedLower ?? unsignedUpper ?? 0
+    return { upper, lower: -lower }
+  }
+  const single = isRollingVwapDistanceLevelPercent(record.thresholdPercent)
+    ? Math.abs(record.thresholdPercent)
+    : null
+  if (single !== null) return { upper: single, lower: -single }
+  return null
 }
 
 /** A source id is a non-empty trimmed string; anything else means Automatic. */
@@ -181,24 +211,23 @@ export function sanitizeRollingVwapDistanceSettings(
   const defaults = createDefaultRollingVwapDistanceSettings()
   if (value === null || typeof value !== 'object') return defaults
   const record = value as Record<string, unknown>
-  // Legacy records (before the two-threshold correction) stored one
-  // `thresholdPercent`. It migrates to a coincident pair — `upper === lower` —
-  // which reproduces the previous classification exactly: strictly above the
-  // single threshold was above, strictly below was below. A user can separate
-  // the pair in the dialog afterwards.
-  const legacyPercent = isRollingVwapDistanceThresholdPercent(record.thresholdPercent)
-    ? record.thresholdPercent
-    : null
-  const upper = isRollingVwapDistanceThresholdPercent(record.upperThresholdPercent)
-    ? record.upperThresholdPercent
-    : (legacyPercent ?? defaults.upperThresholdPercent)
-  const lower = isRollingVwapDistanceThresholdPercent(record.lowerThresholdPercent)
-    ? record.lowerThresholdPercent
-    : (legacyPercent ?? defaults.lowerThresholdPercent)
-  // An inverted pair would paint the semantic sides against each other, so it
-  // falls back to the default pair (the same rule RSI applies to its
-  // overbought/oversold levels). Equality stays valid: it is the legacy shape.
-  const ordered = upper >= lower
+  // Levels are signed: positive above the Rolling VWAP centre, negative below.
+  // Records from the earlier unsigned shapes keep their magnitudes — an
+  // unsigned upper magnitude migrates to `+upper` and an unsigned lower one to
+  // `-lower` (the single `thresholdPercent` shape to `+t` / `-t`) — so a saved
+  // preference still bounds the same deviating side.
+  const migrated = migratedSignedLevels(record)
+  const upper = isRollingVwapDistanceLevelPercent(record.upperLevelPercent)
+    ? record.upperLevelPercent
+    : (migrated?.upper ?? defaults.upperLevelPercent)
+  const lower = isRollingVwapDistanceLevelPercent(record.lowerLevelPercent)
+    ? record.lowerLevelPercent
+    : (migrated?.lower ?? defaults.lowerLevelPercent)
+  // The band must be anchored at zero, exactly like the signed distance: green
+  // only above a nonnegative upper level, red only below a nonpositive lower
+  // level. Anything else falls back to the default signed pair instead of
+  // rendering the semantic sides on the wrong side of the centre.
+  const anchoredBand = upper >= 0 && lower <= 0
   // An explicit standard window and an instance id cannot both be the source:
   // the explicit standard window wins and the id is cleared, never kept as a
   // hidden fallback.
@@ -209,8 +238,8 @@ export function sanitizeRollingVwapDistanceSettings(
       : sanitizeRollingVwapDistanceSourceInstanceId(record.sourceInstanceId),
     standardWindowSource,
     standardWindowSettings: sanitizeRollingVwapSettings(record.standardWindowSettings),
-    upperThresholdPercent: ordered ? upper : defaults.upperThresholdPercent,
-    lowerThresholdPercent: ordered ? lower : defaults.lowerThresholdPercent,
+    upperLevelPercent: anchoredBand ? upper : defaults.upperLevelPercent,
+    lowerLevelPercent: anchoredBand ? lower : defaults.lowerLevelPercent,
     thresholdGlow: record.thresholdGlow !== false,
     lineColor: isMarketStyleHexColor(record.lineColor)
       ? record.lineColor
@@ -226,10 +255,12 @@ export function sanitizeRollingVwapDistanceSettings(
 }
 
 /**
- * `100 × |close − centre| / centre`.
+ * Signed `100 × (close − centre) / centre`: positive while the price trades
+ * above the Rolling VWAP centre, negative while it trades below it, and exactly
+ * zero only when the close sits on the centre.
  *
  * Returns `null` instead of a synthetic value when the close or centre is not
- * finite or the centre is zero: a zero/flat distance would claim the price sits
+ * finite or the centre is zero: a zero distance would claim the price sits
  * exactly on an unavailable VWAP.
  */
 export function rollingVwapDistanceValue(
@@ -237,7 +268,7 @@ export function rollingVwapDistanceValue(
   center: number,
 ): number | null {
   if (!Number.isFinite(close) || !Number.isFinite(center) || center === 0) return null
-  const value = (100 * Math.abs(close - center)) / center
+  const value = (100 * (close - center)) / center
   return Number.isFinite(value) ? value : null
 }
 
@@ -266,18 +297,18 @@ export function computeRollingVwapDistancePoints(
 }
 
 /**
- * At or above the upper threshold ⇒ above; at or below the lower ⇒ below;
- * strictly between them ⇒ neutral. The levels themselves take their own side's
- * state, exactly like RSI's inclusive overbought/oversold points, so only the
- * open band between the levels stays neutral (an empty band when the pair
- * coincides).
+ * At or above the (nonnegative) upper level ⇒ above; at or below the
+ * (nonpositive) lower level ⇒ below; strictly between them ⇒ neutral. The
+ * levels themselves take their own side's state, exactly like RSI's inclusive
+ * overbought/oversold points, and the zero crossing always sits inside the
+ * neutral band because the pair is anchored at zero.
  */
 export function rollingVwapDistanceThresholdState(
   value: number,
-  thresholds: RollingVwapDistanceThresholds,
+  levels: RollingVwapDistanceLevels,
 ): RollingVwapDistanceThresholdState {
-  if (value >= thresholds.upperThresholdPercent) return 'above'
-  if (value <= thresholds.lowerThresholdPercent) return 'below'
+  if (value >= levels.upperLevelPercent) return 'above'
+  if (value <= levels.lowerLevelPercent) return 'below'
   return 'neutral'
 }
 

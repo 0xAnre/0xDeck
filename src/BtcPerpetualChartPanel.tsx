@@ -677,8 +677,8 @@ function publishRollingVwapDistancePaneAttributes(
   if (!pane) {
     delete container.dataset.rollingVwapDistanceSource
     delete container.dataset.rollingVwapDistanceSourceKind
-    delete container.dataset.rollingVwapDistanceUpperThreshold
-    delete container.dataset.rollingVwapDistanceLowerThreshold
+    delete container.dataset.rollingVwapDistanceUpperLevel
+    delete container.dataset.rollingVwapDistanceLowerLevel
     delete container.dataset.rollingVwapDistanceThresholdGlow
     delete container.dataset.rollingVwapDistanceStandardWindowSource
     delete container.dataset.rollingVwapDistanceWindowFixed
@@ -693,8 +693,8 @@ function publishRollingVwapDistancePaneAttributes(
     delete container.dataset.rollingVwapDistanceNeutral
     return
   }
-  // Classify the distance line's own points against the two persisted levels;
-  // points strictly between them are neutral.
+  // Classify the signed distance line's own points against the two persisted
+  // levels; points strictly between them are neutral, the zero anchor included.
 
   const lineData = pane.line.data()
   let above = 0
@@ -715,11 +715,11 @@ function publishRollingVwapDistancePaneAttributes(
   // window; verification-only, no visual behaviour.
   container.dataset.rollingVwapDistanceSourceKind =
     rollingVwapDistanceSourceKindLabel(pane.lastResolution)
-  container.dataset.rollingVwapDistanceUpperThreshold = String(
-    pane.settings.upperThresholdPercent,
+  container.dataset.rollingVwapDistanceUpperLevel = String(
+    pane.settings.upperLevelPercent,
   )
-  container.dataset.rollingVwapDistanceLowerThreshold = String(
-    pane.settings.lowerThresholdPercent,
+  container.dataset.rollingVwapDistanceLowerLevel = String(
+    pane.settings.lowerLevelPercent,
   )
   container.dataset.rollingVwapDistanceThresholdGlow = String(
     pane.settings.thresholdGlow,

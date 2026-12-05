@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_THRESHOLD_PERCENT,
+  DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_LEVEL_PERCENT,
   DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_GLOW,
-  DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_THRESHOLD_PERCENT,
+  DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_LEVEL_PERCENT,
   ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
   ROLLING_VWAP_DISTANCE_BELOW_COLOR,
   ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT,
@@ -74,11 +74,13 @@ function instance(id: string, overrides?: (settings: ReturnType<typeof createDef
 }
 
 describe('rollingVwapDistance math', () => {
-  it('computes 100 * abs(close - centre) / centre in both directions', () => {
+  it('computes signed 100 * (close - centre) / centre with the price side', () => {
+    // Above the centre is positive, below it negative, exactly on it zero.
     assert.equal(rollingVwapDistanceValue(110, 100), 10)
-    assert.equal(rollingVwapDistanceValue(90, 100), 10)
+    assert.equal(rollingVwapDistanceValue(90, 100), -10)
     assert.equal(rollingVwapDistanceValue(100, 100), 0)
     assert.equal(rollingVwapDistanceValue(100, 80), 25)
+    assert.equal(rollingVwapDistanceValue(80, 100), -20)
   })
 
   it('never invents a value for a zero/non-finite centre or close', () => {
@@ -115,7 +117,7 @@ describe('rollingVwapDistance math', () => {
     assert.equal(distances.length, candles.length)
     for (let index = 0; index < distances.length; index += 1) {
       const expected =
-        (100 * Math.abs(candles[index].close - centres[index].value)) / centres[index].value
+        (100 * (candles[index].close - centres[index].value)) / centres[index].value
       assert.ok(Math.abs(distances[index].value - expected) < 1e-9)
     }
   })
@@ -155,34 +157,53 @@ describe('rollingVwapDistance math', () => {
     assert.equal(distances.length, candles.length)
     const index = 3
     const windowVwap = expectedCentreAt(index)
-    const expectedDistance = (100 * Math.abs(candles[index].close - windowVwap)) / windowVwap
+    const expectedDistance = (100 * (candles[index].close - windowVwap)) / windowVwap
     assert.ok(Math.abs(distances[index].value - expectedDistance) < 1e-9)
   })
 })
 
-describe('rollingVwapDistance threshold classification', () => {
-  const pair = { upperThresholdPercent: 1, lowerThresholdPercent: 0.25 }
+describe('rollingVwapDistance level classification', () => {
+  const pair = { upperLevelPercent: 1, lowerLevelPercent: -1 }
 
-  it('is above the upper level, below the lower level and neutral strictly between', () => {
+  it('is above the upper level, below the lower level and neutral across zero', () => {
     assert.equal(rollingVwapDistanceThresholdState(1.000001, pair), 'above')
     assert.equal(rollingVwapDistanceThresholdState(0.999, pair), 'neutral')
-    assert.equal(rollingVwapDistanceThresholdState(0.5001, pair), 'neutral')
-    assert.equal(rollingVwapDistanceThresholdState(0.249999, pair), 'below')
-    assert.equal(rollingVwapDistanceThresholdState(0, pair), 'below')
+    assert.equal(rollingVwapDistanceThresholdState(0, pair), 'neutral')
+    assert.equal(rollingVwapDistanceThresholdState(-0.999, pair), 'neutral')
+    assert.equal(rollingVwapDistanceThresholdState(-1.000001, pair), 'below')
+  })
+
+  it('handles zero, positive and negative signed distances', () => {
+    // A price exactly on the centre is the zero anchor: neutral.
+    assert.equal(rollingVwapDistanceThresholdState(0, pair), 'neutral')
+    // Positive distances can only be green beyond the upper level.
+    assert.equal(rollingVwapDistanceThresholdState(0.4, pair), 'neutral')
+    assert.equal(rollingVwapDistanceThresholdState(40, pair), 'above')
+    // Negative distances can only be red beyond the lower level.
+    assert.equal(rollingVwapDistanceThresholdState(-0.4, pair), 'neutral')
+    assert.equal(rollingVwapDistanceThresholdState(-40, pair), 'below')
+  })
+
+  it('classifies both crossings of the centre as they happen', () => {
+    const sequence = [2, 0.5, 0, -0.5, -2, -0.2, 0.2]
+    assert.deepEqual(
+      sequence.map((value) => rollingVwapDistanceThresholdState(value, pair)),
+      ['above', 'neutral', 'neutral', 'neutral', 'below', 'neutral', 'neutral'],
+    )
   })
 
   it('colors the levels themselves inclusively, like RSI', () => {
     assert.equal(rollingVwapDistanceThresholdState(1, pair), 'above')
-    assert.equal(rollingVwapDistanceThresholdState(0.25, pair), 'below')
-    // A coincident pair (the legacy single-threshold shape) is an empty band:
-    // equality takes the upper side first, values below it the lower side.
-    const coincident = { upperThresholdPercent: 5, lowerThresholdPercent: 5 }
-    assert.equal(rollingVwapDistanceThresholdState(5, coincident), 'above')
-    assert.equal(rollingVwapDistanceThresholdState(5.000001, coincident), 'above')
-    assert.equal(rollingVwapDistanceThresholdState(4.999999, coincident), 'below')
+    assert.equal(rollingVwapDistanceThresholdState(-1, pair), 'below')
+    // A zero-width band (both levels zero) has no neutral value: the upper side
+    // is checked first, so the anchor itself reads as above.
+    const zeroBand = { upperLevelPercent: 0, lowerLevelPercent: 0 }
+    assert.equal(rollingVwapDistanceThresholdState(0, zeroBand), 'above')
+    assert.equal(rollingVwapDistanceThresholdState(0.000001, zeroBand), 'above')
+    assert.equal(rollingVwapDistanceThresholdState(-0.000001, zeroBand), 'below')
   })
 
-  it('uses the fixed semantic pair at the RSI-style threshold fill opacity', () => {
+  it('uses the fixed semantic pair at the RSI-style level fill opacity', () => {
     assert.equal(ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT, 25)
     assert.equal(ROLLING_VWAP_DISTANCE_ABOVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR)
     assert.equal(ROLLING_VWAP_DISTANCE_BELOW_COLOR, MARKET_SEMANTIC_NEGATIVE_COLOR)
@@ -202,8 +223,7 @@ describe('rollingVwapDistance threshold classification', () => {
     )
   })
 
-  it('lines the ColourDirection up with the agreed VWAP direction', () => {
-    // Green above the upper level, red below the lower level.
+  it('keeps the agreed VWAP direction: green high, red low', () => {
     assert.equal(ROLLING_VWAP_DISTANCE_ABOVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR)
     assert.equal(ROLLING_VWAP_DISTANCE_BELOW_COLOR, MARKET_SEMANTIC_NEGATIVE_COLOR)
   })
@@ -219,41 +239,46 @@ describe('rollingVwapDistance threshold classification', () => {
 })
 
 describe('rollingVwapDistance settings sanitizer', () => {
-  it('defaults to Automatic, the default level pair, glow on and the primary line role', () => {
+  it('defaults to Automatic, the signed level pair, glow on and the primary line role', () => {
     const defaults = createDefaultRollingVwapDistanceSettings()
     assert.equal(defaults.sourceInstanceId, null)
     assert.equal(defaults.standardWindowSource, false)
     assert.deepEqual(defaults.standardWindowSettings, createDefaultRollingVwapSettings())
-    assert.equal(defaults.upperThresholdPercent, DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_THRESHOLD_PERCENT)
-    assert.equal(defaults.lowerThresholdPercent, DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_THRESHOLD_PERCENT)
-    assert.ok(defaults.upperThresholdPercent > defaults.lowerThresholdPercent)
+    assert.equal(defaults.upperLevelPercent, DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_LEVEL_PERCENT)
+    assert.equal(defaults.lowerLevelPercent, DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_LEVEL_PERCENT)
+    // Signed, symmetric, anchored at zero.
+    assert.equal(defaults.upperLevelPercent, 1)
+    assert.equal(defaults.lowerLevelPercent, -1)
     assert.equal(defaults.thresholdGlow, DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_GLOW)
     assert.equal(defaults.thresholdGlow, true)
     assert.equal(defaults.lineColor, MARKET_STYLE_DEFAULTS.primaryLine.color)
     assert.deepEqual(sanitizeRollingVwapDistanceSettings(null), defaults)
   })
 
-  it('keeps explicit valid settings including the two levels, glow off and 0% opacity', () => {
+  it('keeps explicit valid signed settings including glow off and 0% opacity', () => {
     const saved: RollingVwapDistanceSettings = {
       sourceInstanceId: 'rvwap-a',
       standardWindowSource: false,
       standardWindowSettings: createDefaultRollingVwapSettings(),
-      upperThresholdPercent: 2.5,
-      lowerThresholdPercent: 0.75,
+      upperLevelPercent: 2.5,
+      lowerLevelPercent: -0.75,
       thresholdGlow: false,
       lineColor: '#123456',
       lineOpacity: 0,
       lineWidth: 3,
       lineStyle: 'dotted',
     }
-    assert.deepEqual(sanitizeRollingVwapDistanceSettings(saved), saved)
+    const sanitized = sanitizeRollingVwapDistanceSettings(saved)
+    assert.deepEqual(sanitized, saved)
+    assert.equal(sanitized.upperLevelPercent, 2.5)
+    assert.equal(sanitized.lowerLevelPercent, -0.75)
   })
 
   it('falls back per field for invalid stored values', () => {
     const sanitized = sanitizeRollingVwapDistanceSettings({
       sourceInstanceId: '   ',
-      upperThresholdPercent: -1,
-      lowerThresholdPercent: 'x',
+      upperLevelPercent: 'x',
+      lowerLevelPercent: Number.NaN,
       thresholdGlow: 'yes',
       lineColor: 'red',
       lineOpacity: 101,
@@ -262,8 +287,8 @@ describe('rollingVwapDistance settings sanitizer', () => {
     })
     const defaults = createDefaultRollingVwapDistanceSettings()
     assert.equal(sanitized.sourceInstanceId, null)
-    assert.equal(sanitized.upperThresholdPercent, defaults.upperThresholdPercent)
-    assert.equal(sanitized.lowerThresholdPercent, defaults.lowerThresholdPercent)
+    assert.equal(sanitized.upperLevelPercent, defaults.upperLevelPercent)
+    assert.equal(sanitized.lowerLevelPercent, defaults.lowerLevelPercent)
     // Only an explicit `false` turns the glow off (RSI parity).
     assert.equal(sanitized.thresholdGlow, true)
     assert.equal(sanitized.lineColor, defaults.lineColor)
@@ -274,78 +299,82 @@ describe('rollingVwapDistance settings sanitizer', () => {
     assert.deepEqual(sanitized.standardWindowSettings, createDefaultRollingVwapSettings())
   })
 
-  it('rejects NaN, Infinity and numeric strings as level percentages', () => {
-    for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
-      const sanitized = sanitizeRollingVwapDistanceSettings({
-        upperThresholdPercent: invalid,
-        lowerThresholdPercent: invalid,
-      })
-      const defaults = createDefaultRollingVwapDistanceSettings()
-      assert.equal(sanitized.upperThresholdPercent, defaults.upperThresholdPercent)
-      assert.equal(sanitized.lowerThresholdPercent, defaults.lowerThresholdPercent)
+  it('rejects a pair that is not anchored at zero', () => {
+    const defaults = createDefaultRollingVwapDistanceSettings()
+    for (const pair of [
+      { upperLevelPercent: 0.1, lowerLevelPercent: 2 },
+      { upperLevelPercent: -1, lowerLevelPercent: -2 },
+      { upperLevelPercent: -1, lowerLevelPercent: 1 },
+      { upperLevelPercent: -0.5, lowerLevelPercent: -0.1 },
+    ]) {
+      const sanitized = sanitizeRollingVwapDistanceSettings(pair)
+      assert.equal(sanitized.upperLevelPercent, defaults.upperLevelPercent)
+      assert.equal(sanitized.lowerLevelPercent, defaults.lowerLevelPercent)
     }
   })
 
-  it('rejects an inverted pair and keeps a coincident pair', () => {
-    const defaults = createDefaultRollingVwapDistanceSettings()
-    const inverted = sanitizeRollingVwapDistanceSettings({
-      upperThresholdPercent: 0.1,
-      lowerThresholdPercent: 2,
+  it('keeps edges of the band valid: a zero level, a zero-width band, one-sided bands', () => {
+    const zeroUpper = sanitizeRollingVwapDistanceSettings({
+      upperLevelPercent: 0,
+      lowerLevelPercent: -2,
     })
-    assert.equal(inverted.upperThresholdPercent, defaults.upperThresholdPercent)
-    assert.equal(inverted.lowerThresholdPercent, defaults.lowerThresholdPercent)
+    assert.equal(zeroUpper.upperLevelPercent, 0)
+    assert.equal(zeroUpper.lowerLevelPercent, -2)
 
-    const coincident = sanitizeRollingVwapDistanceSettings({
-      upperThresholdPercent: 7.5,
-      lowerThresholdPercent: 7.5,
+    const zeroBand = sanitizeRollingVwapDistanceSettings({
+      upperLevelPercent: 0,
+      lowerLevelPercent: 0,
     })
-    assert.equal(coincident.upperThresholdPercent, 7.5)
-    assert.equal(coincident.lowerThresholdPercent, 7.5)
+    assert.equal(zeroBand.upperLevelPercent, 0)
+    assert.equal(zeroBand.lowerLevelPercent, 0)
+
+    const upperOnly = sanitizeRollingVwapDistanceSettings({
+      upperLevelPercent: 3,
+      lowerLevelPercent: 0,
+    })
+    assert.equal(upperOnly.upperLevelPercent, 3)
+    assert.equal(upperOnly.lowerLevelPercent, 0)
   })
 
-  it('migrates a legacy single threshold to a coincident pair safely', () => {
-    // The pre-two-level record stored `thresholdPercent` only. A coincident
-    // pair reproduces its classification exactly: above stays above, below
-    // stays below, equality stays neutral.
-    const migrated = sanitizeRollingVwapDistanceSettings({
-      sourceInstanceId: 'rvwap-a',
-      thresholdPercent: 4,
+  it('migrates the earlier unsigned records into signed levels, keeping magnitudes', () => {
+    // Two unsigned magnitudes (previous preview shape): the upper magnitude
+    // becomes the green level above the centre, the lower magnitude the red one
+    // below it.
+    const pair = sanitizeRollingVwapDistanceSettings({
+      upperThresholdPercent: 1.5,
+      lowerThresholdPercent: 0.5,
       lineColor: '#123456',
       lineOpacity: 50,
       lineWidth: 2,
       lineStyle: 'dotted',
     })
-    assert.equal(migrated.upperThresholdPercent, 4)
-    assert.equal(migrated.lowerThresholdPercent, 4)
-    assert.equal(migrated.sourceInstanceId, 'rvwap-a')
-    assert.equal(migrated.lineColor, '#123456')
-    assert.equal(migrated.lineOpacity, 50)
-    assert.equal(migrated.lineWidth, 2)
-    assert.equal(migrated.lineStyle, 'dotted')
-    // Legacy glow state was a rendered fill, so the migrated glow stays on.
-    assert.equal(migrated.thresholdGlow, true)
+    assert.equal(pair.upperLevelPercent, 1.5)
+    assert.equal(pair.lowerLevelPercent, -0.5)
+    assert.equal(pair.lineColor, '#123456')
+    assert.equal(pair.lineOpacity, 50)
+    assert.equal(pair.lineWidth, 2)
+    assert.equal(pair.lineStyle, 'dotted')
+    assert.equal(pair.thresholdGlow, true)
 
-    // An explicit new pair always wins over the legacy field.
+    // A single legacy unsigned threshold migrates symmetrically.
+    const single = sanitizeRollingVwapDistanceSettings({ thresholdPercent: 4 })
+    assert.equal(single.upperLevelPercent, 4)
+    assert.equal(single.lowerLevelPercent, -4)
+
+    // Negative or hand-edited unsigned magnitudes keep their absolute size.
+    const edited = sanitizeRollingVwapDistanceSettings({ thresholdPercent: -3 })
+    assert.equal(edited.upperLevelPercent, 3)
+    assert.equal(edited.lowerLevelPercent, -3)
+
+    // An explicit signed pair always wins over an earlier unsigned field.
     const explicit = sanitizeRollingVwapDistanceSettings({
-      thresholdPercent: 4,
-      upperThresholdPercent: 3,
-      lowerThresholdPercent: 1,
+      upperThresholdPercent: 4,
+      lowerThresholdPercent: 2,
+      upperLevelPercent: 3,
+      lowerLevelPercent: -1,
     })
-    assert.equal(explicit.upperThresholdPercent, 3)
-    assert.equal(explicit.lowerThresholdPercent, 1)
-
-    // A legacy default of 0% keeps its exact old behaviour.
-    const legacyZero = sanitizeRollingVwapDistanceSettings({ thresholdPercent: 0 })
-    assert.equal(legacyZero.upperThresholdPercent, 0)
-    assert.equal(legacyZero.lowerThresholdPercent, 0)
-    assert.equal(
-      rollingVwapDistanceThresholdState(0.0001, legacyZero),
-      'above',
-    )
-    assert.equal(
-      rollingVwapDistanceThresholdState(0, legacyZero),
-      'above',
-    )
+    assert.equal(explicit.upperLevelPercent, 3)
+    assert.equal(explicit.lowerLevelPercent, -1)
   })
 
   it('sanitizes the standalone window with the shared Rolling VWAP rules', () => {
@@ -369,9 +398,7 @@ describe('rollingVwapDistance settings sanitizer', () => {
     })
     assert.equal(sanitized.standardWindowSettings.minBars, 42)
 
-    // Invalid window fields fall back per field through the shared sanitizer:
-    // an out-of-range hour/minute is replaced by that field's default, and an
-    // invalid minBars by the shared `DEFAULT_ROLLING_VWAP_MIN_BARS`.
+    // Invalid window fields fall back per field through the shared sanitizer.
     const fallback = sanitizeRollingVwapDistanceSettings({
       standardWindowSettings: {
         fixedTimePeriod: { useFixedTimePeriod: true, days: 0, hours: 99, minutes: 99 },
@@ -592,7 +619,7 @@ describe('rollingVwapDistance standalone window', () => {
     assert.equal(
       rollingVwapDistanceTimeWindowChanged(base, {
         ...base,
-        upperThresholdPercent: 9,
+        upperLevelPercent: 9,
       }),
       false,
     )

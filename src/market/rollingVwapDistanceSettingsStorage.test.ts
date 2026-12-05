@@ -56,8 +56,8 @@ describe('rollingVwapDistanceSettingsStorage', () => {
       sourceInstanceId: 'rvwap-a',
       standardWindowSource: false,
       standardWindowSettings: createDefaultRollingVwapSettings(),
-      upperThresholdPercent: 1.5,
-      lowerThresholdPercent: 0.5,
+      upperLevelPercent: 1.5,
+      lowerLevelPercent: -0.5,
       thresholdGlow: false,
       lineColor: '#123456',
       lineOpacity: 0,
@@ -72,8 +72,8 @@ describe('rollingVwapDistanceSettingsStorage', () => {
         fixedTimePeriod: { useFixedTimePeriod: true, days: 0, hours: 1, minutes: 30 },
         minBars: 25,
       },
-      upperThresholdPercent: 2,
-      lowerThresholdPercent: 2,
+      upperLevelPercent: 2,
+      lowerLevelPercent: 0,
       thresholdGlow: true,
       lineColor: '#ABCDEF',
       lineOpacity: 40,
@@ -84,8 +84,8 @@ describe('rollingVwapDistanceSettingsStorage', () => {
     const panelA = loadWidgetRollingVwapDistanceSettings('panel-a')
     assert.equal(panelA.sourceInstanceId, 'rvwap-a')
     assert.equal(panelA.standardWindowSource, false)
-    assert.equal(panelA.upperThresholdPercent, 1.5)
-    assert.equal(panelA.lowerThresholdPercent, 0.5)
+    assert.equal(panelA.upperLevelPercent, 1.5)
+    assert.equal(panelA.lowerLevelPercent, -0.5)
     assert.equal(panelA.thresholdGlow, false)
     assert.equal(panelA.lineColor, '#123456')
     assert.equal(panelA.lineOpacity, 0)
@@ -102,9 +102,31 @@ describe('rollingVwapDistanceSettingsStorage', () => {
       minutes: 30,
     })
     assert.equal(panelB.standardWindowSettings.minBars, 25)
-    assert.equal(panelB.upperThresholdPercent, 2)
-    assert.equal(panelB.lowerThresholdPercent, 2)
+    assert.equal(panelB.upperLevelPercent, 2)
+    assert.equal(panelB.lowerLevelPercent, 0)
     assert.equal(panelB.thresholdGlow, true)
+  })
+
+  it('migrates an earlier unsigned preview record into signed levels', () => {
+    memory.set(
+      WIDGET_ROLLING_VWAP_DISTANCE_SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        'panel-a': {
+          sourceInstanceId: 'rvwap-a',
+          upperThresholdPercent: 1.5,
+          lowerThresholdPercent: 0.5,
+          lineColor: '#123456',
+          lineOpacity: 60,
+          lineWidth: 1,
+          lineStyle: 'solid',
+        },
+      }),
+    )
+    const migrated = loadWidgetRollingVwapDistanceSettings('panel-a')
+    assert.equal(migrated.upperLevelPercent, 1.5)
+    assert.equal(migrated.lowerLevelPercent, -0.5)
+    assert.equal(migrated.sourceInstanceId, 'rvwap-a')
+    assert.equal(migrated.lineOpacity, 60)
   })
 
   it('migrates a legacy single-threshold record on read', () => {
@@ -122,8 +144,8 @@ describe('rollingVwapDistanceSettingsStorage', () => {
       }),
     )
     const migrated = loadWidgetRollingVwapDistanceSettings('panel-a')
-    assert.equal(migrated.upperThresholdPercent, 3.5)
-    assert.equal(migrated.lowerThresholdPercent, 3.5)
+    assert.equal(migrated.upperLevelPercent, 3.5)
+    assert.equal(migrated.lowerLevelPercent, -3.5)
     assert.equal(migrated.thresholdGlow, true)
     assert.equal(migrated.standardWindowSource, false)
     assert.deepEqual(migrated.standardWindowSettings, createDefaultRollingVwapSettings())
@@ -137,8 +159,8 @@ describe('rollingVwapDistanceSettingsStorage', () => {
       JSON.stringify({
         'panel-a': {
           sourceInstanceId: '  ',
-          upperThresholdPercent: -10,
-          lowerThresholdPercent: 'x',
+          upperLevelPercent: -10,
+          lowerLevelPercent: 'x',
           thresholdGlow: 'yes',
           lineColor: 'nope',
           lineOpacity: 200,
@@ -153,16 +175,17 @@ describe('rollingVwapDistanceSettingsStorage', () => {
     )
   })
 
-  it('sanitises on save so storage never holds an inverted pair', () => {
+  it('sanitises on save so storage never holds a pair that is not anchored at zero', () => {
     saveWidgetRollingVwapDistanceSettings('panel-a', {
       ...createDefaultRollingVwapDistanceSettings(),
-      upperThresholdPercent: 0.1,
-      lowerThresholdPercent: 4,
+      upperLevelPercent: 0.1,
+      lowerLevelPercent: 4,
     })
     const raw = JSON.parse(
       memory.get(WIDGET_ROLLING_VWAP_DISTANCE_SETTINGS_STORAGE_KEY) ?? '{}',
     ) as Record<string, RollingVwapDistanceSettings>
-    assert.ok(raw['panel-a'].upperThresholdPercent > raw['panel-a'].lowerThresholdPercent)
+    assert.ok(raw['panel-a'].upperLevelPercent >= 0)
+    assert.ok(raw['panel-a'].lowerLevelPercent <= 0)
   })
 
   it('returns defaults for corrupt storage', () => {
