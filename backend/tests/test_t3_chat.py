@@ -815,6 +815,29 @@ class SendRouteTests(T3ChatTestCase):
         self.assertEqual(response.status_code, 502)
         self.assertIn("cannot accept a new turn", response.json()["detail"])
 
+    def test_explains_a_runtime_mode_escalation_refusal(self) -> None:
+        """The code this bridge's own preview hit once a real T3 access level existed."""
+
+        transport = FakeTransport(
+            {
+                "t3_thread_send": [
+                    McpToolError(
+                        "runtime_mode_escalation_denied",
+                        "Thread 123 now runs in full-access/auto mode, above this thread's access.",
+                    )
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        response = self.client.post("/api/t3/chat/messages", json={"text": "hello"})
+
+        self.assertEqual(response.status_code, 502)
+        detail = response.json()["detail"]
+        self.assertIn("broader runtime mode", detail)
+        self.assertIn("Sharing & access", detail)
+        self.assertNotIn("Thread 123", detail)
+
 
 # -- JSON-RPC transport ---------------------------------------------------
 

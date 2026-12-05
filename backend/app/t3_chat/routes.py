@@ -67,6 +67,18 @@ TOOL_FAILURE_DETAILS = {
         "The T3 OAuth client is not allowed to do this. Approve a wider access level in "
         "T3 Code Settings -> Sharing & access."
     ),
+    # Observed live from this bridge's own preview: the conversation runs in a
+    # broader mode than the bridge session was granted, so T3 refuses the turn.
+    "runtime_mode_escalation_denied": (
+        "T3 refused the message: this conversation runs in a broader runtime mode than the "
+        "bridge's OAuth access allows. Approve a wider access level in T3 Code "
+        "Settings -> Sharing & access, or narrow the conversation's runtime mode."
+    ),
+    "interaction_mode_escalation_denied": (
+        "T3 refused the message: this conversation runs in a broader interaction mode than "
+        "the bridge's OAuth access allows. Approve a wider access level in T3 Code "
+        "Settings -> Sharing & access, or narrow the conversation's interaction mode."
+    ),
     "invalid_request": "T3 rejected the request as invalid.",
 }
 
