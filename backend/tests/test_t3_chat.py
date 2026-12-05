@@ -1,28 +1,29 @@
 """Tests for the single-conversation T3 Code chat bridge.
 
-Every test injects a fake MCP transport or a fake HTTP opener, so nothing here
-opens a socket, needs a T3 environment, or depends on a live conversation. The
-fixtures use obviously fake ids; no real conversation id or credential appears
-in this file.
+Plain ``unittest`` on purpose: CI runs ``python -m unittest discover -s tests``
+with only ``backend/requirements.txt`` installed, so no pytest-only construct
+may appear in this file. Every test injects a fake MCP transport or a fake HTTP
+opener, so nothing here opens a socket, needs a T3 environment or depends on a
+live conversation. The fixtures use obviously fake ids; no real conversation id
+or credential appears in this file.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Callable, Mapping
+from unittest.mock import patch
 
-import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app as fastapi_app
 from app.t3_chat import config as t3_config
 from app.t3_chat import routes as t3_routes
 from app.t3_chat.bridge import MESSAGE_LIMIT, T3ChatBridge
-from app.t3_chat.mcp import (
-    HttpMcpTransport,
-    McpToolError,
-    McpTransportError,
-)
+from app.t3_chat.mcp import HttpMcpTransport, McpToolError, McpTransportError
 
 FAKE_TOKEN = "fake-bearer-token-for-tests"
 FAKE_CONVERSATION_ID = "test-conversation-0000"
@@ -47,6 +48,28 @@ class FakeTransport:
 
     def calls_for(self, name: str) -> list[dict[str, Any]]:
         return [arguments for called, arguments in self.calls if called == name]
+
+
+class FakeHttpResponse:
+    """Minimal ``urlopen`` result: JSON body or a server-sent-event stream."""
+
+    def __init__(self, payload: Any, *, headers: Mapping[str, str] | None = None, sse: bool = False) -> None:
+        self._body = json.dumps(payload).encode("utf-8") if not sse else payload
+        self.headers = dict(headers or {"Content-Type": "application/json"})
+        if sse:
+            self.headers["Content-Type"] = "text/event-stream"
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __iter__(self):
+        return iter(self._body.splitlines(keepends=True))
+
+    def __enter__(self) -> "FakeHttpResponse":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
 
 
 def thread(**overrides: Any) -> dict[str, Any]:
@@ -94,666 +117,671 @@ def read_page(
     }
 
 
-@pytest.fixture()
-def client() -> TestClient:
-    return TestClient(fastapi_app)
+class T3ChatTestCase(unittest.TestCase):
+    """Shared fixtures: an HTTP client, a temp dir and a replaceable resolver."""
 
+    def setUp(self) -> None:
+        self.client = TestClient(fastapi_app)
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.temp_path = Path(self.temp_dir.name)
 
-def use_transport(monkeypatch: pytest.MonkeyPatch, transport: FakeTransport) -> T3ChatBridge:
-    """Point the routes at a bridge backed by the fake transport."""
+    def patch_resolver(self, resolver: Callable[[], T3ChatBridge]) -> None:
+        """Point the routes at ``resolver`` for the duration of the test."""
 
-    bridge = T3ChatBridge(transport, FAKE_CONVERSATION_ID)
-    monkeypatch.setattr(t3_routes, "resolve_bridge", lambda: bridge)
-    return bridge
+        patcher = patch.object(t3_routes, "resolve_bridge", resolver)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def use_transport(self, transport: FakeTransport) -> T3ChatBridge:
+        """Back the routes with a bridge that talks to the fake transport."""
+
+        bridge = T3ChatBridge(transport, FAKE_CONVERSATION_ID)
+        self.patch_resolver(lambda: bridge)
+        return bridge
+
+    def use_missing_config(self, *missing: str) -> None:
+        def resolver() -> T3ChatBridge:
+            raise t3_config.T3ChatConfigMissing(tuple(missing))
+
+        self.patch_resolver(resolver)
 
 
 # -- configuration --------------------------------------------------------
 
 
-def test_config_reports_every_missing_setting() -> None:
-    with pytest.raises(t3_config.T3ChatConfigMissing) as excinfo:
-        t3_config.resolve_config({})
+class ConfigTests(T3ChatTestCase):
+    def test_reports_every_missing_setting(self) -> None:
+        with self.assertRaises(t3_config.T3ChatConfigMissing) as ctx:
+            t3_config.resolve_config({})
 
-    assert excinfo.value.missing == (
-        t3_config.MCP_URL_ENV,
-        t3_config.CONVERSATION_ENV,
-        t3_config.TOKEN_FILE_ENV,
-        t3_config.TOKEN_ENV,
-    )
-    assert t3_config.MCP_URL_ENV in str(excinfo.value)
-
-
-def test_config_reads_token_from_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    token_file = tmp_path / "token"
-    token_file.write_text(f"{FAKE_TOKEN}\n", encoding="utf-8")
-
-    config = t3_config.resolve_config(
-        {
-            t3_config.MCP_URL_ENV: "https://t3.example.test/mcp",
-            t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
-            t3_config.TOKEN_FILE_ENV: str(token_file),
-        }
-    )
-
-    assert config.token == FAKE_TOKEN
-    assert config.conversation_id == FAKE_CONVERSATION_ID
-    assert config.timeout_seconds == t3_config.DEFAULT_TIMEOUT_SECONDS
-    assert FAKE_TOKEN not in repr(config)
-
-
-def test_config_prefers_token_file_over_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    token_file = tmp_path / "token"
-    token_file.write_text("file-token\n", encoding="utf-8")
-
-    config = t3_config.resolve_config(
-        {
-            t3_config.MCP_URL_ENV: "https://t3.example.test/mcp",
-            t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
-            t3_config.TOKEN_FILE_ENV: str(token_file),
-            t3_config.TOKEN_ENV: "env-token",
-        }
-    )
-
-    assert config.token == "file-token"
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "t3.example.test/mcp",
-        "http://t3.example.test/mcp",
-        "https://t3.example.test",
-        "ftp://t3.example.test/mcp",
-    ],
-)
-def test_config_rejects_unusable_mcp_url(url: str) -> None:
-    with pytest.raises(t3_config.T3ChatConfigError):
-        t3_config.resolve_config(
-            {
-                t3_config.MCP_URL_ENV: url,
-                t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
-                t3_config.TOKEN_ENV: FAKE_TOKEN,
-            }
+        self.assertEqual(
+            ctx.exception.missing,
+            (
+                t3_config.MCP_URL_ENV,
+                t3_config.CONVERSATION_ENV,
+                t3_config.TOKEN_FILE_ENV,
+                t3_config.TOKEN_ENV,
+            ),
         )
+        self.assertIn(t3_config.MCP_URL_ENV, str(ctx.exception))
 
+    def test_reads_the_token_from_a_file(self) -> None:
+        token_file = self.temp_path / "token"
+        token_file.write_text(f"{FAKE_TOKEN}\n", encoding="utf-8")
 
-def test_config_accepts_loopback_http_and_clamps_timeout() -> None:
-    config = t3_config.resolve_config(
-        {
-            t3_config.MCP_URL_ENV: "http://127.0.0.1:3773/mcp",
-            t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
-            t3_config.TOKEN_ENV: FAKE_TOKEN,
-            t3_config.TIMEOUT_ENV: "900",
-        }
-    )
-
-    assert config.timeout_seconds == t3_config.MAX_TIMEOUT_SECONDS
-
-
-def test_config_error_never_echoes_the_credential() -> None:
-    with pytest.raises(t3_config.T3ChatConfigError) as excinfo:
-        t3_config.resolve_config(
+        config = t3_config.resolve_config(
             {
                 t3_config.MCP_URL_ENV: "https://t3.example.test/mcp",
                 t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
-                t3_config.TOKEN_FILE_ENV: "/nonexistent/secret-token-file",
+                t3_config.TOKEN_FILE_ENV: str(token_file),
             }
         )
 
-    assert "/nonexistent" not in str(excinfo.value)
+        self.assertEqual(config.token, FAKE_TOKEN)
+        self.assertEqual(config.conversation_id, FAKE_CONVERSATION_ID)
+        self.assertEqual(config.timeout_seconds, t3_config.DEFAULT_TIMEOUT_SECONDS)
+        self.assertNotIn(FAKE_TOKEN, repr(config))
+
+    def test_prefers_the_token_file_over_the_environment(self) -> None:
+        token_file = self.temp_path / "token"
+        token_file.write_text("file-token\n", encoding="utf-8")
+
+        config = t3_config.resolve_config(
+            {
+                t3_config.MCP_URL_ENV: "https://t3.example.test/mcp",
+                t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
+                t3_config.TOKEN_FILE_ENV: str(token_file),
+                t3_config.TOKEN_ENV: "env-token",
+            }
+        )
+
+        self.assertEqual(config.token, "file-token")
+
+    def test_rejects_an_unusable_mcp_url(self) -> None:
+        for url in (
+            "t3.example.test/mcp",
+            "http://t3.example.test/mcp",
+            "https://t3.example.test",
+            "ftp://t3.example.test/mcp",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaises(t3_config.T3ChatConfigError):
+                    t3_config.resolve_config(
+                        {
+                            t3_config.MCP_URL_ENV: url,
+                            t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
+                            t3_config.TOKEN_ENV: FAKE_TOKEN,
+                        }
+                    )
+
+    def test_accepts_loopback_http_and_clamps_the_timeout(self) -> None:
+        config = t3_config.resolve_config(
+            {
+                t3_config.MCP_URL_ENV: "http://127.0.0.1:3773/mcp",
+                t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
+                t3_config.TOKEN_ENV: FAKE_TOKEN,
+                t3_config.TIMEOUT_ENV: "900",
+            }
+        )
+
+        self.assertEqual(config.timeout_seconds, t3_config.MAX_TIMEOUT_SECONDS)
+
+    def test_never_echoes_the_credential_in_a_config_error(self) -> None:
+        with self.assertRaises(t3_config.T3ChatConfigError) as ctx:
+            t3_config.resolve_config(
+                {
+                    t3_config.MCP_URL_ENV: "https://t3.example.test/mcp",
+                    t3_config.CONVERSATION_ENV: FAKE_CONVERSATION_ID,
+                    t3_config.TOKEN_FILE_ENV: "/nonexistent/secret-token-file",
+                }
+            )
+
+        self.assertNotIn("/nonexistent", str(ctx.exception))
 
 
 # -- read endpoint --------------------------------------------------------
 
 
-def test_read_reports_not_configured(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    def missing() -> T3ChatBridge:
-        raise t3_config.T3ChatConfigMissing((t3_config.MCP_URL_ENV,))
+class ReadRouteTests(T3ChatTestCase):
+    def test_reports_not_configured(self) -> None:
+        self.use_missing_config(t3_config.MCP_URL_ENV)
 
-    monkeypatch.setattr(t3_routes, "resolve_bridge", missing)
+        response = self.client.get("/api/t3/chat")
 
-    response = client.get("/api/t3/chat")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertIs(payload["configured"], False)
+        self.assertEqual(payload["missing"], [t3_config.MCP_URL_ENV])
+        self.assertEqual(payload["messages"], [])
+        self.assertIsNone(payload["conversation"])
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["configured"] is False
-    assert payload["missing"] == [t3_config.MCP_URL_ENV]
-    assert payload["messages"] == []
-    assert payload["conversation"] is None
-
-
-def test_read_maps_history_roles_order_and_text(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(itemCount=4), items=[item(1, "user_message", "ignored head")]),
-                read_page(
-                    thread_detail=thread(itemCount=4),
-                    items=[
-                        item(3, "assistant_message", "Second reply"),
-                        item(2, "user_message", "First question"),
-                        item(4, "error", "Provider failed"),
-                        item(5, "tool_call", "[filtered]"),
-                        item(6, "assistant_message", "   "),
-                    ],
-                ),
-            ]
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    response = client.get("/api/t3/chat")
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["configured"] is True
-    assert [message["role"] for message in payload["messages"]] == ["user", "assistant", "system"]
-    assert [message["text"] for message in payload["messages"]] == [
-        "First question",
-        "Second reply",
-        "Provider failed",
-    ]
-    assert payload["messages"][0]["createdAt"] == "2026-12-05T09:00:00.000Z"
-    assert payload["conversation"]["title"] == "Bridge smoke conversation"
-    assert payload["conversation"]["pending"] is False
-    assert payload["limits"]["maxMessageChars"] == t3_routes.MAX_MESSAGE_CHARS
-
-
-def test_read_never_exposes_the_conversation_id(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(itemCount=1), items=[]),
-                read_page(thread_detail=thread(itemCount=1), items=[item(1, "user_message", "hi")]),
-            ]
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    response = client.get("/api/t3/chat")
-
-    assert FAKE_CONVERSATION_ID not in response.text
-    assert FAKE_TOKEN not in response.text
-
-
-def test_read_reports_pending_run(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(status="running", activeRunId="run-1", itemCount=1), items=[]),
-                read_page(
-                    thread_detail=thread(status="running", activeRunId="run-1", itemCount=1),
-                    items=[item(1, "user_message", "Do the thing")],
-                ),
-            ]
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    payload = client.get("/api/t3/chat").json()
-
-    assert payload["conversation"]["pending"] is True
-    assert payload["conversation"]["status"] == "running"
-    assert payload["conversation"]["failed"] is False
-
-
-def test_read_reports_failed_run_reason(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(status="failed", itemCount=2), items=[]),
-                read_page(
-                    thread_detail=thread(status="failed", itemCount=2),
-                    items=[
-                        item(1, "user_message", "Do the thing"),
-                        item(2, "error", "Provider rejected the model request"),
-                    ],
-                ),
-            ]
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    payload = client.get("/api/t3/chat").json()
-
-    assert payload["conversation"]["failed"] is True
-    assert payload["conversation"]["failureReason"] == "Provider rejected the model request"
-
-
-def test_read_waits_for_the_active_run_and_returns_the_completed_reply(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient
-) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(status="running", activeRunId="run-7", itemCount=1), items=[]),
-                read_page(
-                    thread_detail=thread(status="running", activeRunId="run-7", itemCount=1),
-                    items=[item(1, "user_message", "Do the thing")],
-                ),
-                read_page(thread_detail=thread(status="completed", itemCount=2), items=[]),
-                read_page(
-                    thread_detail=thread(status="completed", itemCount=2),
-                    items=[
-                        item(1, "user_message", "Do the thing"),
-                        item(2, "assistant_message", "Done."),
-                    ],
-                ),
-            ],
-            "t3_thread_wait": [{"threadId": FAKE_CONVERSATION_ID, "runId": "run-7", "status": "completed", "timedOut": False}],
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    payload = client.get("/api/t3/chat", params={"wait_ms": 5000}).json()
-
-    assert transport.calls_for("t3_thread_wait") == [
-        {"threadId": FAKE_CONVERSATION_ID, "runId": "run-7", "timeoutMs": 5000}
-    ]
-    assert payload["conversation"]["pending"] is False
-    assert payload["messages"][-1]["text"] == "Done."
-
-
-def test_read_keeps_pending_when_the_wait_times_out(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(status="running", activeRunId="run-7", itemCount=1), items=[]),
-                read_page(thread_detail=thread(status="running", activeRunId="run-7", itemCount=1), items=[]),
-            ],
-            "t3_thread_wait": [{"threadId": FAKE_CONVERSATION_ID, "runId": "run-7", "status": "running", "timedOut": True}],
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    payload = client.get("/api/t3/chat", params={"wait_ms": 1500}).json()
-
-    assert payload["conversation"]["pending"] is True
-    assert len(transport.calls_for("t3_thread_read")) == 2
-
-
-def test_read_pages_from_the_tail_of_a_long_conversation(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(itemCount=900), items=[]),
-                read_page(
-                    thread_detail=thread(itemCount=900),
-                    items=[item(890, "assistant_message", "old"), item(899, "assistant_message", "newest")],
-                ),
-            ]
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    client.get("/api/t3/chat")
-
-    pages = transport.calls_for("t3_thread_read")
-    assert pages[0]["limit"] == 1
-    assert pages[1]["afterPosition"] == 900 - MESSAGE_LIMIT - 1
-
-
-def test_read_widens_the_window_when_the_tail_holds_no_messages(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient
-) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(itemCount=900), items=[]),
-                read_page(
-                    thread_detail=thread(itemCount=900),
-                    items=[item(880, "tool_call", "activity only")],
-                ),
-                read_page(
-                    thread_detail=thread(itemCount=900),
-                    items=[item(400, "assistant_message", "older but real")],
-                ),
-            ]
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    payload = client.get("/api/t3/chat").json()
-
-    pages = transport.calls_for("t3_thread_read")
-    assert pages[1]["afterPosition"] == 900 - (MESSAGE_LIMIT + 1)
-    assert pages[2]["afterPosition"] == 900 - (MESSAGE_LIMIT + 1) * 4
-    assert [message["text"] for message in payload["messages"]] == ["older but real"]
-
-
-def test_read_returns_an_empty_history_when_every_window_is_empty(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient
-) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(itemCount=3), items=[]),
-                read_page(thread_detail=thread(itemCount=3), items=[]),
-                read_page(thread_detail=thread(itemCount=3), items=[]),
-            ]
-        }
-    )
-    use_transport(monkeypatch, transport)
-
-    payload = client.get("/api/t3/chat").json()
-
-    assert payload["messages"] == []
-    assert payload["conversation"]["pending"] is False
-
-
-def test_read_rejects_out_of_range_wait(client: TestClient) -> None:
-    response = client.get("/api/t3/chat", params={"wait_ms": 600000})
-
-    assert response.status_code == 422
-
-
-def test_read_maps_transport_failure_to_502(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport({"t3_thread_read": [McpTransportError("T3 MCP endpoint is unreachable (refused).")]})
-    use_transport(monkeypatch, transport)
-
-    response = client.get("/api/t3/chat")
-
-    assert response.status_code == 502
-    assert "unavailable" in response.json()["detail"].lower()
-
-
-def test_read_maps_tool_failure_and_hides_the_credential(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A tool error that echoes the credential still reaches neither browser nor log."""
-
-    caplog.set_level("INFO")
-    responses = [
-        FakeHttpResponse({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}),
-        FakeHttpResponse({}),
-        FakeHttpResponse(
+    def test_maps_history_roles_order_and_text(self) -> None:
+        transport = FakeTransport(
             {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "result": {
-                    "isError": True,
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": json.dumps(
-                                {"code": "thread_not_found", "message": f"no such thread {FAKE_TOKEN}"}
-                            ),
-                        }
-                    ],
-                },
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(itemCount=4), items=[item(1, "user_message", "ignored head")]),
+                    read_page(
+                        thread_detail=thread(itemCount=4),
+                        items=[
+                            item(3, "assistant_message", "Second reply"),
+                            item(2, "user_message", "First question"),
+                            item(4, "error", "Provider failed"),
+                            item(5, "tool_call", "[filtered]"),
+                            item(6, "assistant_message", "   "),
+                        ],
+                    ),
+                ]
             }
-        ),
-    ]
-    transport = HttpMcpTransport(
-        "https://t3.example.test/mcp",
-        FAKE_TOKEN,
-        opener=lambda *_args, **_kwargs: responses.pop(0),
-    )
-    monkeypatch.setattr(
-        t3_routes,
-        "resolve_bridge",
-        lambda: T3ChatBridge(transport, FAKE_CONVERSATION_ID),
-    )
+        )
+        self.use_transport(transport)
 
-    response = client.get("/api/t3/chat")
+        response = self.client.get("/api/t3/chat")
 
-    assert response.status_code == 502
-    assert FAKE_TOKEN not in response.text
-    assert FAKE_TOKEN not in caplog.text
-    assert "conversation was not found" in response.json()["detail"]
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertIs(payload["configured"], True)
+        self.assertEqual(
+            [message["role"] for message in payload["messages"]],
+            ["user", "assistant", "system"],
+        )
+        self.assertEqual(
+            [message["text"] for message in payload["messages"]],
+            ["First question", "Second reply", "Provider failed"],
+        )
+        self.assertEqual(payload["messages"][0]["createdAt"], "2026-12-05T09:00:00.000Z")
+        self.assertEqual(payload["conversation"]["title"], "Bridge smoke conversation")
+        self.assertIs(payload["conversation"]["pending"], False)
+        self.assertEqual(payload["limits"]["maxMessageChars"], t3_routes.MAX_MESSAGE_CHARS)
 
+    def test_never_exposes_the_conversation_id_or_the_token(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(itemCount=1), items=[]),
+                    read_page(thread_detail=thread(itemCount=1), items=[item(1, "user_message", "hi")]),
+                ]
+            }
+        )
+        self.use_transport(transport)
 
-def test_read_strips_bearer_like_text_from_unmapped_tool_errors(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient
-) -> None:
-    transport = FakeTransport(
-        {"t3_thread_read": [McpToolError("orchestration_error", "upstream said Bearer abc123 is not valid")]}
-    )
-    use_transport(monkeypatch, transport)
+        response = self.client.get("/api/t3/chat")
 
-    response = client.get("/api/t3/chat")
+        self.assertNotIn(FAKE_CONVERSATION_ID, response.text)
+        self.assertNotIn(FAKE_TOKEN, response.text)
 
-    assert response.status_code == 502
-    assert "abc123" not in response.text
-    assert "<redacted>" in response.json()["detail"]
+    def test_reports_a_pending_run(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(status="running", activeRunId="run-1", itemCount=1), items=[]),
+                    read_page(
+                        thread_detail=thread(status="running", activeRunId="run-1", itemCount=1),
+                        items=[item(1, "user_message", "Do the thing")],
+                    ),
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        payload = self.client.get("/api/t3/chat").json()
+
+        self.assertIs(payload["conversation"]["pending"], True)
+        self.assertEqual(payload["conversation"]["status"], "running")
+        self.assertIs(payload["conversation"]["failed"], False)
+
+    def test_reports_the_failed_run_reason(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(status="failed", itemCount=2), items=[]),
+                    read_page(
+                        thread_detail=thread(status="failed", itemCount=2),
+                        items=[
+                            item(1, "user_message", "Do the thing"),
+                            item(2, "error", "Provider rejected the model request"),
+                        ],
+                    ),
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        payload = self.client.get("/api/t3/chat").json()
+
+        self.assertIs(payload["conversation"]["failed"], True)
+        self.assertEqual(
+            payload["conversation"]["failureReason"],
+            "Provider rejected the model request",
+        )
+
+    def test_waits_for_the_active_run_and_returns_the_completed_reply(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(status="running", activeRunId="run-7", itemCount=1), items=[]),
+                    read_page(
+                        thread_detail=thread(status="running", activeRunId="run-7", itemCount=1),
+                        items=[item(1, "user_message", "Do the thing")],
+                    ),
+                    read_page(thread_detail=thread(status="completed", itemCount=2), items=[]),
+                    read_page(
+                        thread_detail=thread(status="completed", itemCount=2),
+                        items=[
+                            item(1, "user_message", "Do the thing"),
+                            item(2, "assistant_message", "Done."),
+                        ],
+                    ),
+                ],
+                "t3_thread_wait": [
+                    {
+                        "threadId": FAKE_CONVERSATION_ID,
+                        "runId": "run-7",
+                        "status": "completed",
+                        "timedOut": False,
+                    }
+                ],
+            }
+        )
+        self.use_transport(transport)
+
+        payload = self.client.get("/api/t3/chat", params={"wait_ms": 5000}).json()
+
+        self.assertEqual(
+            transport.calls_for("t3_thread_wait"),
+            [{"threadId": FAKE_CONVERSATION_ID, "runId": "run-7", "timeoutMs": 5000}],
+        )
+        self.assertIs(payload["conversation"]["pending"], False)
+        self.assertEqual(payload["messages"][-1]["text"], "Done.")
+
+    def test_keeps_pending_when_the_wait_times_out(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(status="running", activeRunId="run-7", itemCount=1), items=[]),
+                    read_page(thread_detail=thread(status="running", activeRunId="run-7", itemCount=1), items=[]),
+                ],
+                "t3_thread_wait": [
+                    {
+                        "threadId": FAKE_CONVERSATION_ID,
+                        "runId": "run-7",
+                        "status": "running",
+                        "timedOut": True,
+                    }
+                ],
+            }
+        )
+        self.use_transport(transport)
+
+        payload = self.client.get("/api/t3/chat", params={"wait_ms": 1500}).json()
+
+        self.assertIs(payload["conversation"]["pending"], True)
+        self.assertEqual(len(transport.calls_for("t3_thread_read")), 2)
+
+    def test_pages_from_the_tail_of_a_long_conversation(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(itemCount=900), items=[]),
+                    read_page(
+                        thread_detail=thread(itemCount=900),
+                        items=[
+                            item(890, "assistant_message", "old"),
+                            item(899, "assistant_message", "newest"),
+                        ],
+                    ),
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        self.client.get("/api/t3/chat")
+
+        pages = transport.calls_for("t3_thread_read")
+        self.assertEqual(pages[0]["limit"], 1)
+        self.assertEqual(pages[1]["afterPosition"], 900 - MESSAGE_LIMIT - 1)
+
+    def test_widens_the_window_when_the_tail_holds_no_messages(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(itemCount=900), items=[]),
+                    read_page(
+                        thread_detail=thread(itemCount=900),
+                        items=[item(880, "tool_call", "activity only")],
+                    ),
+                    read_page(
+                        thread_detail=thread(itemCount=900),
+                        items=[item(400, "assistant_message", "older but real")],
+                    ),
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        payload = self.client.get("/api/t3/chat").json()
+
+        pages = transport.calls_for("t3_thread_read")
+        self.assertEqual(pages[1]["afterPosition"], 900 - (MESSAGE_LIMIT + 1))
+        self.assertEqual(pages[2]["afterPosition"], 900 - (MESSAGE_LIMIT + 1) * 4)
+        self.assertEqual([message["text"] for message in payload["messages"]], ["older but real"])
+
+    def test_returns_an_empty_history_when_every_window_is_empty(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(itemCount=3), items=[]),
+                    read_page(thread_detail=thread(itemCount=3), items=[]),
+                    read_page(thread_detail=thread(itemCount=3), items=[]),
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        payload = self.client.get("/api/t3/chat").json()
+
+        self.assertEqual(payload["messages"], [])
+        self.assertIs(payload["conversation"]["pending"], False)
+
+    def test_rejects_an_out_of_range_wait(self) -> None:
+        response = self.client.get("/api/t3/chat", params={"wait_ms": 600000})
+
+        self.assertEqual(response.status_code, 422)
+
+    def test_maps_a_transport_failure_to_502(self) -> None:
+        transport = FakeTransport(
+            {"t3_thread_read": [McpTransportError("T3 MCP endpoint is unreachable (refused).")]}
+        )
+        self.use_transport(transport)
+
+        response = self.client.get("/api/t3/chat")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("unavailable", response.json()["detail"].lower())
+
+    def test_maps_a_tool_failure_and_hides_the_credential_from_body_and_log(self) -> None:
+        """A tool error that echoes the credential reaches neither browser nor log."""
+
+        responses = [
+            FakeHttpResponse({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}),
+            FakeHttpResponse({}),
+            FakeHttpResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {
+                        "isError": True,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"code": "thread_not_found", "message": f"no such thread {FAKE_TOKEN}"}
+                                ),
+                            }
+                        ],
+                    },
+                }
+            ),
+        ]
+        transport = HttpMcpTransport(
+            "https://t3.example.test/mcp",
+            FAKE_TOKEN,
+            opener=lambda *_args, **_kwargs: responses.pop(0),
+        )
+        self.patch_resolver(lambda: T3ChatBridge(transport, FAKE_CONVERSATION_ID))
+
+        with self.assertLogs(t3_routes.logger, level="INFO") as captured:
+            response = self.client.get("/api/t3/chat")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn(FAKE_TOKEN, response.text)
+        self.assertNotIn(FAKE_TOKEN, "\n".join(captured.output))
+        self.assertIn("conversation was not found", response.json()["detail"])
+
+    def test_strips_bearer_like_text_from_unmapped_tool_errors(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    McpToolError("orchestration_error", "upstream said Bearer abc123 is not valid")
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        response = self.client.get("/api/t3/chat")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("abc123", response.text)
+        self.assertIn("<redacted>", response.json()["detail"])
 
 
 # -- send endpoint --------------------------------------------------------
 
 
-def test_send_posts_to_the_configured_conversation(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_send": [
-                {
-                    "threadId": FAKE_CONVERSATION_ID,
-                    "messageId": "message-1",
-                    "runId": "run-9",
-                    "status": "queued",
-                    "delivery": "queued",
-                }
-            ]
-        }
-    )
-    use_transport(monkeypatch, transport)
+class SendRouteTests(T3ChatTestCase):
+    def test_posts_to_the_configured_conversation(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_send": [
+                    {
+                        "threadId": FAKE_CONVERSATION_ID,
+                        "messageId": "message-1",
+                        "runId": "run-9",
+                        "status": "queued",
+                        "delivery": "queued",
+                    }
+                ]
+            }
+        )
+        self.use_transport(transport)
 
-    response = client.post("/api/t3/chat/messages", json={"text": "  hello bridge  "})
+        response = self.client.post("/api/t3/chat/messages", json={"text": "  hello bridge  "})
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "configured": True,
-        "sent": {"runId": "run-9", "delivery": "queued", "status": "queued"},
-    }
-    assert transport.calls_for("t3_thread_send") == [
-        {"threadId": FAKE_CONVERSATION_ID, "message": "hello bridge", "mode": "queue"}
-    ]
-    assert FAKE_CONVERSATION_ID not in response.text
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "configured": True,
+                "sent": {"runId": "run-9", "delivery": "queued", "status": "queued"},
+            },
+        )
+        self.assertEqual(
+            transport.calls_for("t3_thread_send"),
+            [{"threadId": FAKE_CONVERSATION_ID, "message": "hello bridge", "mode": "queue"}],
+        )
+        self.assertNotIn(FAKE_CONVERSATION_ID, response.text)
 
+    def test_rejects_an_empty_message(self) -> None:
+        for text in ("", "   "):
+            with self.subTest(text=text):
+                transport = FakeTransport({})
+                self.use_transport(transport)
 
-@pytest.mark.parametrize("text", ["", "   "])
-def test_send_rejects_an_empty_message(monkeypatch: pytest.MonkeyPatch, client: TestClient, text: str) -> None:
-    transport = FakeTransport({})
-    use_transport(monkeypatch, transport)
+                response = self.client.post("/api/t3/chat/messages", json={"text": text})
 
-    response = client.post("/api/t3/chat/messages", json={"text": text})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(transport.calls, [])
 
-    assert response.status_code == 400
-    assert transport.calls == []
+    def test_rejects_an_oversized_message(self) -> None:
+        transport = FakeTransport({})
+        self.use_transport(transport)
 
+        response = self.client.post(
+            "/api/t3/chat/messages",
+            json={"text": "x" * (t3_routes.MAX_MESSAGE_CHARS + 1)},
+        )
 
-def test_send_rejects_an_oversized_message(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport({})
-    use_transport(monkeypatch, transport)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(transport.calls, [])
 
-    response = client.post("/api/t3/chat/messages", json={"text": "x" * (t3_routes.MAX_MESSAGE_CHARS + 1)})
+    def test_reports_not_configured(self) -> None:
+        self.use_missing_config(t3_config.CONVERSATION_ENV)
 
-    assert response.status_code == 400
-    assert transport.calls == []
+        response = self.client.post("/api/t3/chat/messages", json={"text": "hello"})
 
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(t3_config.CONVERSATION_ENV, response.json()["detail"])
 
-def test_send_reports_not_configured(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    def missing() -> T3ChatBridge:
-        raise t3_config.T3ChatConfigMissing((t3_config.CONVERSATION_ENV,))
+    def test_maps_a_not_sendable_tool_failure(self) -> None:
+        transport = FakeTransport(
+            {"t3_thread_send": [McpToolError("thread_not_sendable", "thread is archived")]}
+        )
+        self.use_transport(transport)
 
-    monkeypatch.setattr(t3_routes, "resolve_bridge", missing)
+        response = self.client.post("/api/t3/chat/messages", json={"text": "hello"})
 
-    response = client.post("/api/t3/chat/messages", json={"text": "hello"})
-
-    assert response.status_code == 503
-    assert t3_config.CONVERSATION_ENV in response.json()["detail"]
-
-
-def test_send_maps_not_sendable_tool_failure(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    transport = FakeTransport(
-        {"t3_thread_send": [McpToolError("thread_not_sendable", "thread is archived")]}
-    )
-    use_transport(monkeypatch, transport)
-
-    response = client.post("/api/t3/chat/messages", json={"text": "hello"})
-
-    assert response.status_code == 502
-    assert "cannot accept a new turn" in response.json()["detail"]
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("cannot accept a new turn", response.json()["detail"])
 
 
 # -- JSON-RPC transport ---------------------------------------------------
 
 
-class FakeHttpResponse:
-    def __init__(self, payload: Any, *, headers: Mapping[str, str] | None = None, sse: bool = False) -> None:
-        self._body = json.dumps(payload).encode("utf-8") if not sse else payload
-        self.headers = dict(headers or {"Content-Type": "application/json"})
-        if sse:
-            self.headers["Content-Type"] = "text/event-stream"
-
-    def read(self) -> bytes:
-        return self._body
-
-    def __iter__(self):
-        return iter(self._body.splitlines(keepends=True))
-
-    def __enter__(self) -> "FakeHttpResponse":
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        return None
-
-
-def test_transport_initializes_then_calls_the_tool() -> None:
-    requests: list[Any] = []
-    responses = [
-        FakeHttpResponse(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": {"protocolVersion": "2025-06-18", "capabilities": {}},
-            },
-            headers={"Content-Type": "application/json", "Mcp-Session-Id": "session-1"},
-        ),
-        FakeHttpResponse({}, headers={"Content-Type": "application/json"}),
-        FakeHttpResponse(
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "result": {"isError": False, "structuredContent": {"thread": {"title": "T"}, "items": []}},
-            }
-        ),
-    ]
-
-    def opener(request: Any, timeout: float = 0.0) -> FakeHttpResponse:
-        requests.append((request, timeout))
-        return responses.pop(0)
-
-    transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
-    result = transport.call_tool("t3_thread_read", {"threadId": FAKE_CONVERSATION_ID})
-
-    assert result == {"thread": {"title": "T"}, "items": []}
-    assert [request.get_method() for request, _ in requests] == ["POST", "POST", "POST"]
-    bodies = [json.loads(request.data) for request, _ in requests]
-    assert bodies[0]["method"] == "initialize"
-    assert bodies[1]["method"] == "notifications/initialized"
-    assert bodies[1].get("id") is None
-    assert bodies[2]["method"] == "tools/call"
-    assert bodies[2]["params"] == {
-        "name": "t3_thread_read",
-        "arguments": {"threadId": FAKE_CONVERSATION_ID},
-    }
-    assert requests[2][0].headers["Authorization"] == f"Bearer {FAKE_TOKEN}"
-    assert requests[2][0].headers["Mcp-session-id"] == "session-1"
-    assert FAKE_TOKEN not in repr(transport)
-
-
-def test_transport_parses_a_server_sent_event_response() -> None:
-    sse_body = (
-        b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}\n\n'
-        b'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"ok":true}}}\n\n'
-    )
-    responses = [
-        FakeHttpResponse(sse_body, sse=True),
-        FakeHttpResponse(b"", sse=True),
-        FakeHttpResponse(
-            b'event: message\ndata: {"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"ok":true}}}\n\n',
-            sse=True,
-        ),
-    ]
-
-    transport = HttpMcpTransport(
-        "https://t3.example.test/mcp",
-        FAKE_TOKEN,
-        opener=lambda *_args, **_kwargs: responses.pop(0),
-    )
-
-    assert transport.call_tool("t3_thread_read", {}) == {"ok": True}
-
-
-def test_transport_surfaces_a_tool_error_without_the_credential() -> None:
-    responses = [
-        FakeHttpResponse({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}),
-        FakeHttpResponse({}),
-        FakeHttpResponse(
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "result": {
-                    "isError": True,
-                    "content": [{"type": "text", "text": json.dumps({"code": "thread_not_found", "message": f"token {FAKE_TOKEN} rejected"})}],
+class TransportTests(unittest.TestCase):
+    def test_initializes_then_calls_the_tool(self) -> None:
+        requests: list[Any] = []
+        responses = [
+            FakeHttpResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"protocolVersion": "2025-06-18", "capabilities": {}},
                 },
-            }
-        ),
-    ]
-    transport = HttpMcpTransport(
-        "https://t3.example.test/mcp",
-        FAKE_TOKEN,
-        opener=lambda *_args, **_kwargs: responses.pop(0),
-    )
+                headers={"Content-Type": "application/json", "Mcp-Session-Id": "session-1"},
+            ),
+            FakeHttpResponse({}, headers={"Content-Type": "application/json"}),
+            FakeHttpResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {"isError": False, "structuredContent": {"thread": {"title": "T"}, "items": []}},
+                }
+            ),
+        ]
 
-    with pytest.raises(McpToolError) as excinfo:
-        transport.call_tool("t3_thread_read", {})
+        def opener(request: Any, timeout: float = 0.0) -> FakeHttpResponse:
+            requests.append((request, timeout))
+            return responses.pop(0)
 
-    assert excinfo.value.code == "thread_not_found"
-    assert FAKE_TOKEN not in str(excinfo.value)
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+        result = transport.call_tool("t3_thread_read", {"threadId": FAKE_CONVERSATION_ID})
 
+        self.assertEqual(result, {"thread": {"title": "T"}, "items": []})
+        self.assertEqual([request.get_method() for request, _ in requests], ["POST", "POST", "POST"])
+        bodies = [json.loads(request.data) for request, _ in requests]
+        self.assertEqual(bodies[0]["method"], "initialize")
+        self.assertEqual(bodies[1]["method"], "notifications/initialized")
+        self.assertIsNone(bodies[1].get("id"))
+        self.assertEqual(bodies[2]["method"], "tools/call")
+        self.assertEqual(
+            bodies[2]["params"],
+            {"name": "t3_thread_read", "arguments": {"threadId": FAKE_CONVERSATION_ID}},
+        )
+        self.assertEqual(requests[2][0].headers["Authorization"], f"Bearer {FAKE_TOKEN}")
+        self.assertEqual(requests[2][0].headers["Mcp-session-id"], "session-1")
+        self.assertNotIn(FAKE_TOKEN, repr(transport))
 
-def test_transport_rejects_a_result_without_structured_content() -> None:
-    responses = [
-        FakeHttpResponse({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}),
-        FakeHttpResponse({}),
-        FakeHttpResponse({"jsonrpc": "2.0", "id": 2, "result": {"content": []}}),
-    ]
-    transport = HttpMcpTransport(
-        "https://t3.example.test/mcp",
-        FAKE_TOKEN,
-        opener=lambda *_args, **_kwargs: responses.pop(0),
-    )
+    def test_parses_a_server_sent_event_response(self) -> None:
+        sse_body = (
+            b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}\n\n'
+            b'event: message\ndata: {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"ok":true}}}\n\n'
+        )
+        responses = [
+            FakeHttpResponse(sse_body, sse=True),
+            FakeHttpResponse(b"", sse=True),
+            FakeHttpResponse(
+                b'event: message\ndata: {"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"ok":true}}}\n\n',
+                sse=True,
+            ),
+        ]
 
-    with pytest.raises(McpTransportError):
-        transport.call_tool("t3_thread_read", {})
+        transport = HttpMcpTransport(
+            "https://t3.example.test/mcp",
+            FAKE_TOKEN,
+            opener=lambda *_args, **_kwargs: responses.pop(0),
+        )
+
+        self.assertEqual(transport.call_tool("t3_thread_read", {}), {"ok": True})
+
+    def test_surfaces_a_tool_error_without_the_credential(self) -> None:
+        responses = [
+            FakeHttpResponse({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}),
+            FakeHttpResponse({}),
+            FakeHttpResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "result": {
+                        "isError": True,
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"code": "thread_not_found", "message": f"token {FAKE_TOKEN} rejected"}
+                                ),
+                            }
+                        ],
+                    },
+                }
+            ),
+        ]
+        transport = HttpMcpTransport(
+            "https://t3.example.test/mcp",
+            FAKE_TOKEN,
+            opener=lambda *_args, **_kwargs: responses.pop(0),
+        )
+
+        with self.assertRaises(McpToolError) as ctx:
+            transport.call_tool("t3_thread_read", {})
+
+        self.assertEqual(ctx.exception.code, "thread_not_found")
+        self.assertNotIn(FAKE_TOKEN, str(ctx.exception))
+
+    def test_rejects_a_result_without_structured_content(self) -> None:
+        responses = [
+            FakeHttpResponse({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}),
+            FakeHttpResponse({}),
+            FakeHttpResponse({"jsonrpc": "2.0", "id": 2, "result": {"content": []}}),
+        ]
+        transport = HttpMcpTransport(
+            "https://t3.example.test/mcp",
+            FAKE_TOKEN,
+            opener=lambda *_args, **_kwargs: responses.pop(0),
+        )
+
+        with self.assertRaises(McpTransportError):
+            transport.call_tool("t3_thread_read", {})
 
 
 # -- bridge unit coverage -------------------------------------------------
 
 
-def test_bridge_rejects_an_empty_conversation_id() -> None:
-    with pytest.raises(ValueError):
-        T3ChatBridge(FakeTransport({}), "   ")
+class BridgeTests(unittest.TestCase):
+    def test_rejects_an_empty_conversation_id(self) -> None:
+        with self.assertRaises(ValueError):
+            T3ChatBridge(FakeTransport({}), "   ")
+
+    def test_filters_inherited_and_empty_items(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(itemCount=3), items=[]),
+                    read_page(
+                        thread_detail=thread(itemCount=3),
+                        items=[
+                            item(1, "user_message", "kept"),
+                            item(2, "assistant_message", "inherited", visibility="inherited"),
+                            item(3, "assistant_message", "  "),
+                        ],
+                    ),
+                ]
+            }
+        )
+
+        conversation = T3ChatBridge(transport, FAKE_CONVERSATION_ID).read_conversation()
+
+        self.assertEqual([message.text for message in conversation.messages], ["kept"])
 
 
-def test_bridge_filters_inherited_and_empty_items() -> None:
-    transport = FakeTransport(
-        {
-            "t3_thread_read": [
-                read_page(thread_detail=thread(itemCount=3), items=[]),
-                read_page(
-                    thread_detail=thread(itemCount=3),
-                    items=[
-                        item(1, "user_message", "kept"),
-                        item(2, "assistant_message", "inherited", visibility="inherited"),
-                        item(3, "assistant_message", "  "),
-                    ],
-                ),
-            ]
-        }
-    )
-
-    conversation = T3ChatBridge(transport, FAKE_CONVERSATION_ID).read_conversation()
-
-    assert [message.text for message in conversation.messages] == ["kept"]
+if __name__ == "__main__":
+    unittest.main()
