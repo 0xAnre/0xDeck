@@ -267,13 +267,11 @@ function RollingVwapDistanceSettingsDialogBody({
               </Field>
             </FieldGroup>
             <FieldDescription>
-              Two independent percentage levels, like the RSI range. Distances
-              at or above the upper level are green, at or below the lower
-              level are red, and the band strictly between them stays neutral.
-              Each dashed line marks its own level and Threshold Glow shows the
-              area between the trace and the level it exceeds. A negative or
-              invalid level falls back to its default, and an upper level below
-              the lower one resets the pair to the default 1% / 0.25%.
+              Two independent percentage levels, like the RSI range. At or above
+              the upper level the line and its wash are green, at or below the
+              lower level they are red, and the band between stays neutral. Each
+              dashed line marks its level. An invalid or inverted pair resets to
+              the default 1% / 0.25%.
             </FieldDescription>
           </section>
 
