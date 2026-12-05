@@ -87,7 +87,9 @@ function createReferenceLine(
     lineWidth: 1,
     lineStyle: LineStyle.Dashed,
     axisLabelVisible: true,
-    title: rollingVwapDistanceThresholdLabel(thresholdPercent),
+    // The axis label already prints the formatted threshold value; a constant
+    // title names it once instead of duplicating "5% 5.00%".
+    title: 'Threshold',
   })
 }
 
@@ -160,7 +162,7 @@ export function applyRollingVwapDistanceSettings(
   })
   bundle.referenceLine.applyOptions({
     price: sanitized.thresholdPercent,
-    title: rollingVwapDistanceThresholdLabel(sanitized.thresholdPercent),
+    title: 'Threshold',
   })
 }
 

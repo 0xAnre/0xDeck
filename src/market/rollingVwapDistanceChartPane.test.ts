@@ -257,7 +257,7 @@ describe('rollingVwapDistanceChartPane creation', () => {
       thresholdPercent: 0.75,
     })
     assert.equal(bundle.referenceLine.options().price, 0.75)
-    assert.equal(bundle.referenceLine.options().title, '0.75%')
+    assert.equal(bundle.referenceLine.options().title, 'Threshold')
     assert.equal(bundle.referenceLine.options().lineStyle, LineStyle.Dashed)
     assert.equal(bundle.referenceLine.options().axisLabelVisible, true)
   })
@@ -340,7 +340,7 @@ describe('rollingVwapDistanceChartPane data', () => {
     applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
 
     assert.equal(pane.referenceLine.options().price, 25)
-    assert.equal(pane.referenceLine.options().title, '25%')
+    assert.equal(pane.referenceLine.options().title, 'Threshold')
     assert.equal(pane.line.options.color, distanceSettings().lineColor)
     assert.deepEqual(
       pane.histogram.data().map((point) => point.color),
