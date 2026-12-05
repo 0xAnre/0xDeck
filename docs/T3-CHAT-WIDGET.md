@@ -83,16 +83,26 @@ out of the request path of an ordinary page load.
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/api/t3/chat` | Configured state, conversation title/status, text history, `pending` |
-| `POST` | `/api/t3/chat/messages` | Send `{"text": "..."}` to the configured conversation |
+| `POST` | `/api/t3/chat/messages` | Send `{"text": "...", "clientRequestId": "..."}` to the configured conversation |
 
 - `GET` accepts `wait_ms` (0–20000). When the conversation has an active run, the
   backend calls `t3_thread_wait` for that run and re-reads the conversation, so
   the panel usually gets the completed reply in one request instead of polling.
+  The accepted maximum is not the effective maximum: the wait is clamped to the
+  configured MCP transport timeout minus a 2 s headroom, so a socket timeout can
+  never turn a completed reply into a `502`. With the default 20 s timeout the
+  effective maximum is 18 s, and `GET` reports it as `limits.maxWaitMs`.
+- `POST` accepts an optional `clientRequestId` (1–256 characters). T3 reuses the
+  key to retry a call as the same operation, so a retried send with the same
+  text and the same id cannot queue the message twice; the panel keeps that id
+  while it retries an unchanged draft. The effective id is echoed in the
+  response, and a server-generated one is used when the caller omits it.
 - An unconfigured backend answers `GET` with `200 {"configured": false, ...}` and
   `POST` with `503`, so the widget can explain the deployment state.
 - Upstream failures are `502` with a readable, redacted `detail`
   (`thread_not_found`, `thread_not_sendable`, `capability_denied`, transport
-  errors). An empty or oversized message is `400`.
+  errors, and a tool result the bridge cannot read). An empty or oversized
+  message, or an unusable `clientRequestId`, is `400`.
 
 **Protection:** both routes are mounted under `/api/*` on the canonical host, so
 they sit behind the same Caddy `forward_auth 127.0.0.1:8791 { uri /auth }`
@@ -106,41 +116,54 @@ and never leaves it.
 
 ## Behaviour
 
-- **History**: the newest ~100 `user_message` / `assistant_message` / `error`
-  timeline items, ordered by T3 `position`. Inherited (parent-thread) items and
-  empty text items are filtered out; truncated items are marked.
+- **History**: the newest ~100 `user_message` / `assistant_message` /
+  `proposed_plan` timeline items from T3's `messages` view, ordered by T3
+  `position`. A plan item is rendered as its own `plan` bubble. Inherited
+  (parent-thread) items and empty text items are filtered out; truncated items
+  are marked.
 - **Pending**: `thread.status` in `preparing | queued | starting | running |
   waiting`, or a request of the widget's own is in flight. The panel shows a
   spinner row and keeps polling every 3 s, each poll asking the backend to wait
   up to 15 s for the active run.
+- **Polling is serialized**: the next poll is scheduled only after the previous
+  one settled, and aborting is reserved for unmount and for a user-initiated
+  reload. One panel therefore never holds more than one backend / MCP call, and
+  the 15 s wait can actually complete instead of being cancelled every 3 s.
 - **Completed**: `idle | completed` clears the pending row and the reply is
   rendered in the same list.
-- **Failed**: `thread.status === "failed"` renders a destructive alert with the
-  latest T3 `error` item text and keeps the history visible.
+- **Failed**: `thread.status === "failed"` renders a destructive alert. The
+  reason comes from the newest `error` timeline item of the failed run, read
+  from a bounded tail of T3's **`activity`** view — the `messages` view never
+  returns `error` items. When that item is missing, the panel shows its generic
+  failure text rather than another run's error. History stays visible.
 - **Empty**: a configured conversation with no messages shows an empty state.
 - **Not configured**: lists the missing environment variables.
 
 Sending uses `mode: "queue"`, the documented behaviour for a busy thread: the
 message becomes the next turn and nothing is interrupted. The panel shows the
-text optimistically until the backend returns the same message id.
+text optimistically until the backend returns the same message id, and passes an
+idempotency `clientRequestId` so retrying a failed send does not duplicate it.
 
 ## Tests
 
 ```bash
-# backend (fake MCP transport; no socket, no live conversation)
+# backend (fake MCP transport; no socket, no live conversation). CI installs only
+# backend/requirements.txt, which has no pytest, so unittest is the CI command.
 cd backend && OXDECK_DISABLE_LIQUIDATION_COLLECTOR=1 \
-  .venv/bin/python -m pytest tests/test_t3_chat.py -q
+  python -m unittest tests.test_t3_chat
 
-# frontend state derivation (pending, failed, empty, populated, not configured)
-# and the build-base route resolution (`t3ChatApiBase.test.ts`)
+# frontend state derivation (pending, failed, empty, populated, not configured),
+# the idempotency key and the build-base route resolution
 npm run test:t3chat
 ```
 
-`backend/tests/test_t3_chat.py` covers configuration resolution, history
-mapping, send, pending → completed via `t3_thread_wait`, failed-run mapping,
-`502`/`400`/`503` error paths, the JSON-RPC handshake and SSE framing with a fake
-HTTP opener, and that the bearer token never appears in a response body or a log
-record.
+`backend/tests/test_t3_chat.py` covers configuration resolution, message and
+`proposed_plan` mapping, the `activity` failure-reason read, send with and
+without a `clientRequestId`, pending → completed via `t3_thread_wait`, the
+wait-budget clamp, `502`/`400`/`503` error paths (including an unusable tool
+result), the JSON-RPC handshake with one-time initialization under concurrent
+callers, SSE framing, and that the bearer token never appears in a response body
+or a log record.
 
 ## Limitations
 
@@ -148,6 +171,10 @@ record.
 - The panel shows the newest page of messages (about 100 items), not an
   unbounded transcript.
 - One conversation per backend; the conversation id is not selectable in the UI.
+- A `GET` that waits for a reply holds one backend worker thread for up to the
+  clamped wait (18 s by default). Polling is serialized, so a panel never holds
+  more than one; several panels in several tabs do multiply that, which is why
+  the wait is bounded rather than open-ended.
 
 ## Preview routing
 

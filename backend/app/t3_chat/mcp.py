@@ -15,6 +15,7 @@ or an HTTP response.
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Mapping, Protocol
@@ -69,6 +70,11 @@ class HttpMcpTransport:
         self._session_id: str | None = None
         self._protocol_version = MCP_PROTOCOL_VERSION
         self._initialized = False
+        # FastAPI runs the sync endpoints in a thread pool, so two requests can
+        # share this transport. One handshake must happen, and request ids must
+        # not collide.
+        self._init_lock = threading.Lock()
+        self._request_id_lock = threading.Lock()
 
     def __repr__(self) -> str:
         return (
@@ -79,8 +85,7 @@ class HttpMcpTransport:
     __str__ = __repr__
 
     def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-        if not self._initialized:
-            self._initialize()
+        self._ensure_initialized()
 
         response = self._post(
             {
@@ -102,7 +107,18 @@ class HttpMcpTransport:
 
     # -- protocol ---------------------------------------------------------
 
+    def _ensure_initialized(self) -> None:
+        """Run the handshake once, even when several threads race on first use."""
+
+        if self._initialized:
+            return
+        with self._init_lock:
+            if not self._initialized:
+                self._initialize()
+
     def _initialize(self) -> None:
+        """Caller holds ``_init_lock``; sets ``_initialized`` only on success."""
+
         response, headers = self._post(
             {
                 "jsonrpc": JSONRPC_VERSION,
@@ -130,8 +146,9 @@ class HttpMcpTransport:
         self._initialized = True
 
     def _next_request_id(self) -> int:
-        self._request_id += 1
-        return self._request_id
+        with self._request_id_lock:
+            self._request_id += 1
+            return self._request_id
 
     def _headers(self) -> dict[str, str]:
         headers = {

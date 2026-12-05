@@ -27,11 +27,17 @@ import {
   type T3ChatPayload,
   type T3ChatPendingEcho,
 } from '@/t3Chat/t3ChatState'
+import { createT3ChatRequestId } from '@/t3Chat/t3ChatRequestId'
 
 /**
  * Poll cadence while a turn is running. Each poll also asks the backend to wait
  * for the active T3 run, so the reply usually appears on the first one instead
  * of after a fixed delay.
+ *
+ * Polls are serialized: the next one is scheduled only after the previous one
+ * settled, so a 15 s wait can actually complete and one panel never holds more
+ * than one backend/`t3_thread_wait` call at a time. The wait itself is clamped
+ * by the backend below its MCP transport timeout.
  */
 const POLL_INTERVAL_MS = 3000
 const POLL_WAIT_MS = 15000
@@ -44,7 +50,11 @@ function bubbleVariant(role: T3ChatMessage['role']) {
 }
 
 function MessageRow({ message }: { message: T3ChatMessage }) {
-  const meta = [formatT3ChatTimestamp(message.createdAt), message.truncated ? 'truncated' : '']
+  const meta = [
+    message.role === 'plan' ? 'plan' : '',
+    formatT3ChatTimestamp(message.createdAt),
+    message.truncated ? 'truncated' : '',
+  ]
     .filter(Boolean)
     .join(' · ')
 
@@ -77,12 +87,21 @@ export function T3ChatPanel() {
   const requestSeq = useRef(0)
   const historyRef = useRef<HTMLDivElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const inFlight = useRef(false)
   const mounted = useRef(true)
+  // Reused while an unchanged draft is retried: T3 treats the same key as the
+  // same send instead of queuing a duplicate turn.
+  const pendingSend = useRef<{ text: string; clientRequestId: string } | null>(null)
 
-  const load = useCallback(async (waitMs: number) => {
-    abortRef.current?.abort()
+  const load = useCallback(async (waitMs: number, options: { replace?: boolean } = {}) => {
+    // A poll must never overlap the previous one; only a user-initiated reload
+    // replaces an in-flight request, and aborting is for that and unmount only.
+    if (inFlight.current && options.replace !== true) return
+    if (options.replace === true) abortRef.current?.abort()
+
     const controller = new AbortController()
     abortRef.current = controller
+    inFlight.current = true
     requestSeq.current += 1
     const seq = requestSeq.current
 
@@ -101,6 +120,10 @@ export function T3ChatPanel() {
         setErrorMessage(describeT3ChatError(0))
       }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+        inFlight.current = false
+      }
       if (mounted.current && seq === requestSeq.current) setLoading(false)
     }
   }, [])
@@ -119,17 +142,29 @@ export function T3ChatPanel() {
     }
   }, [load])
 
-  const pending = payload?.conversation?.pending === true
+  const view = deriveT3ChatView({ loading, payload, errorMessage, sending, echo })
 
   useEffect(() => {
-    if (!pending && !sending) return
-    const timer = window.setInterval(() => {
-      void load(POLL_WAIT_MS)
-    }, POLL_INTERVAL_MS)
-    return () => window.clearInterval(timer)
-  }, [pending, sending, load])
+    // Keep polling while the conversation is pending, a send is in flight or the
+    // optimistic echo is still unconfirmed.
+    if (!view.pending) return
 
-  const view = deriveT3ChatView({ loading, payload, errorMessage, sending, echo })
+    let cancelled = false
+    let timer = 0
+
+    const tick = async () => {
+      if (cancelled) return
+      await load(POLL_WAIT_MS)
+      if (cancelled) return
+      timer = window.setTimeout(() => void tick(), POLL_INTERVAL_MS)
+    }
+
+    timer = window.setTimeout(() => void tick(), POLL_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [view.pending, load])
 
   useEffect(() => {
     const node = historyRef.current
@@ -141,13 +176,19 @@ export function T3ChatPanel() {
   const submit = async () => {
     const text = draft.trim()
     if (!canSubmit || !text) return
+    const retrying = pendingSend.current
+    const clientRequestId =
+      retrying && retrying.text === text ? retrying.clientRequestId : createT3ChatRequestId()
+    pendingSend.current = { text, clientRequestId }
+
     setSending(true)
     setErrorMessage(null)
     try {
-      await sendT3ChatMessage(text)
+      await sendT3ChatMessage(text, clientRequestId)
+      pendingSend.current = null
       setDraft('')
       setEcho({ text, seenIds: (payload?.messages ?? []).map((message) => message.id) })
-      await load(SEND_WAIT_MS)
+      await load(SEND_WAIT_MS, { replace: true })
     } catch (error) {
       setErrorMessage(
         error instanceof T3ChatRequestError
@@ -181,7 +222,7 @@ export function T3ChatPanel() {
               <span>{view.errorMessage}</span>
               <Button
                 className="mt-2"
-                onClick={() => void load(0)}
+                onClick={() => void load(0, { replace: true })}
                 size="sm"
                 type="button"
                 variant="outline"

@@ -67,20 +67,31 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
  * Read the configured conversation.
  *
  * `waitMs > 0` lets the backend wait for the in-flight turn before answering, so
- * the panel can show the completed reply without a tight polling loop.
+ * the panel can show the completed reply without a tight polling loop. The
+ * backend clamps that wait below its own MCP transport timeout.
  */
 export function fetchT3Chat(waitMs = 0, signal?: AbortSignal): Promise<T3ChatPayload> {
   const query = waitMs > 0 ? `?wait_ms=${Math.round(waitMs)}` : ''
   return requestJson<T3ChatPayload>(`${T3_CHAT_PATH}${query}`, { signal })
 }
 
-export function sendT3ChatMessage(text: string): Promise<T3ChatSentReceipt> {
+/**
+ * Send one message.
+ *
+ * `clientRequestId` is T3's idempotency key: retrying the same text with the
+ * same id is one operation, not two queued turns.
+ */
+export function sendT3ChatMessage(
+  text: string,
+  clientRequestId?: string,
+): Promise<T3ChatSentReceipt> {
+  const body = clientRequestId ? { text, clientRequestId } : { text }
   return requestJson<{ configured: boolean; sent: T3ChatSentReceipt }>(
     `${T3_CHAT_PATH}/messages`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(body),
     },
   ).then((payload) => payload.sent)
 }

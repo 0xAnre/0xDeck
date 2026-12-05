@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.main import app as fastapi_app
@@ -133,10 +136,10 @@ class T3ChatTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def use_transport(self, transport: FakeTransport) -> T3ChatBridge:
+    def use_transport(self, transport: FakeTransport, **bridge_options: Any) -> T3ChatBridge:
         """Back the routes with a bridge that talks to the fake transport."""
 
-        bridge = T3ChatBridge(transport, FAKE_CONVERSATION_ID)
+        bridge = T3ChatBridge(transport, FAKE_CONVERSATION_ID, **bridge_options)
         self.patch_resolver(lambda: bridge)
         return bridge
 
@@ -260,13 +263,13 @@ class ReadRouteTests(T3ChatTestCase):
         transport = FakeTransport(
             {
                 "t3_thread_read": [
-                    read_page(thread_detail=thread(itemCount=4), items=[item(1, "user_message", "ignored head")]),
+                    read_page(thread_detail=thread(itemCount=6), items=[item(1, "user_message", "ignored head")]),
                     read_page(
-                        thread_detail=thread(itemCount=4),
+                        thread_detail=thread(itemCount=6),
                         items=[
-                            item(3, "assistant_message", "Second reply"),
+                            item(4, "assistant_message", "Second reply"),
                             item(2, "user_message", "First question"),
-                            item(4, "error", "Provider failed"),
+                            item(3, "proposed_plan", "Plan: read the file first"),
                             item(5, "tool_call", "[filtered]"),
                             item(6, "assistant_message", "   "),
                         ],
@@ -283,16 +286,17 @@ class ReadRouteTests(T3ChatTestCase):
         self.assertIs(payload["configured"], True)
         self.assertEqual(
             [message["role"] for message in payload["messages"]],
-            ["user", "assistant", "system"],
+            ["user", "plan", "assistant"],
         )
         self.assertEqual(
             [message["text"] for message in payload["messages"]],
-            ["First question", "Second reply", "Provider failed"],
+            ["First question", "Plan: read the file first", "Second reply"],
         )
         self.assertEqual(payload["messages"][0]["createdAt"], "2026-12-05T09:00:00.000Z")
         self.assertEqual(payload["conversation"]["title"], "Bridge smoke conversation")
         self.assertIs(payload["conversation"]["pending"], False)
         self.assertEqual(payload["limits"]["maxMessageChars"], t3_routes.MAX_MESSAGE_CHARS)
+        self.assertEqual(payload["limits"]["maxWaitMs"], 18_000)
 
     def test_never_exposes_the_conversation_id_or_the_token(self) -> None:
         transport = FakeTransport(
@@ -330,16 +334,26 @@ class ReadRouteTests(T3ChatTestCase):
         self.assertEqual(payload["conversation"]["status"], "running")
         self.assertIs(payload["conversation"]["failed"], False)
 
-    def test_reports_the_failed_run_reason(self) -> None:
+    def test_reports_the_failed_run_reason_from_the_activity_view(self) -> None:
+        """``error`` items are not in the messages view, so the reason is read from activity."""
+
+        failed_thread = thread(status="failed", latestRunId="run-2", itemCount=3)
         transport = FakeTransport(
             {
                 "t3_thread_read": [
-                    read_page(thread_detail=thread(status="failed", itemCount=2), items=[]),
+                    read_page(thread_detail=failed_thread, items=[]),
                     read_page(
-                        thread_detail=thread(status="failed", itemCount=2),
+                        thread_detail=failed_thread,
                         items=[
-                            item(1, "user_message", "Do the thing"),
-                            item(2, "error", "Provider rejected the model request"),
+                            item(1, "user_message", "Do the thing", runId="run-2"),
+                            item(2, "assistant_message", "Working on it", runId="run-2"),
+                        ],
+                    ),
+                    read_page(
+                        thread_detail=failed_thread,
+                        items=[
+                            item(2, "assistant_message", "Working on it", runId="run-2"),
+                            item(3, "error", "Provider rejected the model request", runId="run-2"),
                         ],
                     ),
                 ]
@@ -349,11 +363,117 @@ class ReadRouteTests(T3ChatTestCase):
 
         payload = self.client.get("/api/t3/chat").json()
 
+        reads = transport.calls_for("t3_thread_read")
+        self.assertEqual([read["view"] for read in reads], ["messages", "messages", "activity"])
         self.assertIs(payload["conversation"]["failed"], True)
         self.assertEqual(
             payload["conversation"]["failureReason"],
             "Provider rejected the model request",
         )
+        # The error text is also not part of the message list.
+        self.assertEqual([message["role"] for message in payload["messages"]], ["user", "assistant"])
+
+    def test_ignores_a_failure_reason_from_another_run(self) -> None:
+        failed_thread = thread(status="failed", latestRunId="run-2", itemCount=2)
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=failed_thread, items=[]),
+                    read_page(thread_detail=failed_thread, items=[item(1, "user_message", "Retry", runId="run-2")]),
+                    read_page(
+                        thread_detail=failed_thread,
+                        items=[item(2, "error", "Old failure from the previous run", runId="run-1")],
+                    ),
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        payload = self.client.get("/api/t3/chat").json()
+
+        self.assertIs(payload["conversation"]["failed"], True)
+        self.assertIsNone(payload["conversation"]["failureReason"])
+
+    def test_ignores_an_inherited_failure_reason(self) -> None:
+        failed_thread = thread(status="failed", latestRunId="run-2", itemCount=2)
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=failed_thread, items=[]),
+                    read_page(thread_detail=failed_thread, items=[item(1, "user_message", "Retry", runId="run-2")]),
+                    read_page(
+                        thread_detail=failed_thread,
+                        items=[
+                            item(
+                                2,
+                                "error",
+                                "Parent thread failed",
+                                runId="run-2",
+                                visibility="inherited",
+                            )
+                        ],
+                    ),
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        payload = self.client.get("/api/t3/chat").json()
+
+        self.assertIsNone(payload["conversation"]["failureReason"])
+
+    def test_maps_an_unusable_thread_result_to_502(self) -> None:
+        transport = FakeTransport(
+            {"t3_thread_read": [{"items": [], "hasMore": False, "nextPosition": None}]}
+        )
+        self.use_transport(transport)
+
+        with self.assertLogs(t3_routes.logger, level="WARNING"):
+            response = self.client.get("/api/t3/chat")
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("cannot read", response.json()["detail"])
+
+    def test_clamps_the_wait_below_the_transport_timeout(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_read": [
+                    read_page(thread_detail=thread(status="running", activeRunId="run-7", itemCount=1), items=[]),
+                    read_page(thread_detail=thread(status="running", activeRunId="run-7", itemCount=1), items=[]),
+                ],
+                "t3_thread_wait": [
+                    {
+                        "threadId": FAKE_CONVERSATION_ID,
+                        "runId": "run-7",
+                        "status": "running",
+                        "timedOut": True,
+                    }
+                ],
+            }
+        )
+        self.use_transport(transport, wait_budget_ms=3000)
+
+        payload = self.client.get("/api/t3/chat", params={"wait_ms": 20000}).json()
+
+        self.assertEqual(
+            transport.calls_for("t3_thread_wait"),
+            [{"threadId": FAKE_CONVERSATION_ID, "runId": "run-7", "timeoutMs": 3000}],
+        )
+        self.assertEqual(payload["limits"]["maxWaitMs"], 3000)
+
+    def test_wait_budget_leaves_headroom_under_the_mcp_timeout(self) -> None:
+        def budget(timeout_seconds: float) -> int:
+            config = t3_config.T3ChatConfig(
+                mcp_url="https://t3.example.test/mcp",
+                conversation_id=FAKE_CONVERSATION_ID,
+                token=FAKE_TOKEN,
+                timeout_seconds=timeout_seconds,
+            )
+            return t3_routes._wait_budget_ms(config)
+
+        self.assertEqual(budget(t3_config.DEFAULT_TIMEOUT_SECONDS), 18_000)
+        self.assertEqual(budget(t3_config.MAX_TIMEOUT_SECONDS), t3_routes.MAX_WAIT_MS)
+        self.assertEqual(budget(t3_config.MIN_TIMEOUT_SECONDS), 0)
 
     def test_waits_for_the_active_run_and_returns_the_completed_reply(self) -> None:
         transport = FakeTransport(
@@ -575,21 +695,83 @@ class SendRouteTests(T3ChatTestCase):
         )
         self.use_transport(transport)
 
-        response = self.client.post("/api/t3/chat/messages", json={"text": "  hello bridge  "})
+        response = self.client.post(
+            "/api/t3/chat/messages",
+            json={"text": "  hello bridge  ", "clientRequestId": "  send-1  "},
+        )
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
             {
                 "configured": True,
-                "sent": {"runId": "run-9", "delivery": "queued", "status": "queued"},
+                "sent": {
+                    "runId": "run-9",
+                    "delivery": "queued",
+                    "status": "queued",
+                    "clientRequestId": "send-1",
+                },
             },
         )
         self.assertEqual(
             transport.calls_for("t3_thread_send"),
-            [{"threadId": FAKE_CONVERSATION_ID, "message": "hello bridge", "mode": "queue"}],
+            [
+                {
+                    "threadId": FAKE_CONVERSATION_ID,
+                    "message": "hello bridge",
+                    "mode": "queue",
+                    "clientRequestId": "send-1",
+                }
+            ],
         )
         self.assertNotIn(FAKE_CONVERSATION_ID, response.text)
+
+    def test_generates_an_idempotency_key_when_the_caller_omits_one(self) -> None:
+        transport = FakeTransport(
+            {
+                "t3_thread_send": [
+                    {
+                        "threadId": FAKE_CONVERSATION_ID,
+                        "messageId": "message-1",
+                        "runId": "run-9",
+                        "status": "queued",
+                        "delivery": "queued",
+                    }
+                ]
+            }
+        )
+        self.use_transport(transport)
+
+        response = self.client.post("/api/t3/chat/messages", json={"text": "hello"})
+
+        self.assertEqual(response.status_code, 200)
+        sent = response.json()["sent"]
+        self.assertRegex(sent["clientRequestId"], r"^[0-9a-f]{32}$")
+        self.assertEqual(
+            transport.calls_for("t3_thread_send")[0]["clientRequestId"],
+            sent["clientRequestId"],
+        )
+
+    def test_rejects_an_unusable_client_request_id(self) -> None:
+        transport = FakeTransport({})
+        self.use_transport(transport)
+
+        for payload in (
+            {"text": "hello", "clientRequestId": "   "},
+            {"text": "hello", "clientRequestId": "x" * 257},
+        ):
+            with self.subTest(payload=payload):
+                response = self.client.post("/api/t3/chat/messages", json=payload)
+
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(transport.calls, [])
+
+        # A lone surrogate cannot be encoded by an HTTP client at all, so it is
+        # rejected where it would arrive: T3 requires valid paired surrogates.
+        with self.assertRaises(HTTPException) as ctx:
+            t3_routes._client_request_id("bad-\ud800-id")
+
+        self.assertEqual(ctx.exception.status_code, 400)
 
     def test_rejects_an_empty_message(self) -> None:
         for text in ("", "   "):
@@ -751,6 +933,47 @@ class TransportTests(unittest.TestCase):
 
         with self.assertRaises(McpTransportError):
             transport.call_tool("t3_thread_read", {})
+
+    def test_initializes_once_under_concurrent_first_calls(self) -> None:
+        lock = threading.Lock()
+        methods: list[str] = []
+        responses = [
+            FakeHttpResponse({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}),
+            FakeHttpResponse({}),
+            FakeHttpResponse(
+                {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": {"ok": True}}}
+            ),
+            FakeHttpResponse(
+                {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": {"ok": True}}}
+            ),
+        ]
+
+        def opener(request: Any, timeout: float = 0.0) -> FakeHttpResponse:
+            body = json.loads(request.data)
+            with lock:
+                methods.append(body["method"])
+                response = responses.pop(0)
+            if body["method"] == "initialize":
+                # Widen the window a second concurrent caller would race into.
+                time.sleep(0.05)
+            return response
+
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+        results: list[Mapping[str, Any]] = []
+
+        def call() -> None:
+            results.append(transport.call_tool("t3_thread_read", {}))
+
+        threads = [threading.Thread(target=call) for _ in range(2)]
+        for worker in threads:
+            worker.start()
+        for worker in threads:
+            worker.join()
+
+        self.assertEqual(methods.count("initialize"), 1)
+        self.assertEqual(methods.count("notifications/initialized"), 1)
+        self.assertEqual(methods.count("tools/call"), 2)
+        self.assertEqual(results, [{"ok": True}, {"ok": True}])
 
 
 # -- bridge unit coverage -------------------------------------------------

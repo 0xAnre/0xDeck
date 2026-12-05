@@ -9,7 +9,7 @@
  * no tab set and no streaming state here.
  */
 
-export type T3ChatRole = 'user' | 'assistant' | 'system'
+export type T3ChatRole = 'user' | 'assistant' | 'plan' | 'system'
 
 export type T3ChatMessage = {
   id: string
@@ -32,7 +32,7 @@ export type T3ChatConversation = {
 export type T3ChatPayload = {
   configured: boolean
   missing: readonly string[]
-  limits: { maxMessageChars: number }
+  limits: { maxMessageChars: number; maxWaitMs?: number }
   conversation: T3ChatConversation | null
   messages: readonly T3ChatMessage[]
 }

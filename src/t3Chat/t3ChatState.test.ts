@@ -175,6 +175,43 @@ describe('deriveT3ChatView', () => {
 
     assert.equal(view.maxMessageChars, 42)
   })
+
+  it('renders a proposed plan as its own message', () => {
+    const view = deriveT3ChatView({
+      ...idle,
+      payload: payload({
+        messages: [
+          message(),
+          message({ id: 'item-2', role: 'plan', text: 'Plan: read the file first' }),
+          message({ id: 'item-3', role: 'assistant', text: 'Done.' }),
+        ],
+      }),
+    })
+
+    assert.equal(view.phase, 'ready')
+    assert.deepEqual(
+      view.messages.map((entry) => entry.role),
+      ['user', 'plan', 'assistant'],
+    )
+  })
+
+  it('keeps polling while a turn is pending', () => {
+    const view = deriveT3ChatView({
+      ...idle,
+      payload: payload({
+        conversation: {
+          title: 'T',
+          status: 'running',
+          pending: true,
+          pendingRequests: 0,
+          failed: false,
+          failureReason: null,
+        },
+      }),
+    })
+
+    assert.equal(view.pending, true)
+  })
 })
 
 describe('reconcilePendingEcho', () => {
@@ -207,6 +244,15 @@ describe('reconcilePendingEcho', () => {
   it('ignores a pre-existing identical message that was already seen', () => {
     const echo: T3ChatPendingEcho = { text: 'hello', seenIds: ['item-1'] }
     const result = reconcilePendingEcho(echo, [message()])
+
+    assert.equal(result.visible, true)
+  })
+
+  it('does not treat a plan with the same text as the delivered message', () => {
+    const echo: T3ChatPendingEcho = { text: 'same text', seenIds: [] }
+    const result = reconcilePendingEcho(echo, [
+      message({ id: 'item-2', role: 'plan', text: 'same text' }),
+    ])
 
     assert.equal(result.visible, true)
   })
