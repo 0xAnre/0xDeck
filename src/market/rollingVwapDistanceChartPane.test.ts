@@ -22,7 +22,6 @@ import {
   type RollingVwapDistanceCenterDerivation,
 } from './rollingVwapDistanceChartPane.ts'
 import {
-  DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_PERCENT,
   ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
   ROLLING_VWAP_DISTANCE_BELOW_COLOR,
   ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT,
@@ -34,7 +33,10 @@ import {
   computeRollingVwapPointsForSettings,
   createDefaultRollingVwapSettings,
 } from './rollingVwapSettings.ts'
-import { createRollingVwapInstance, type RollingVwapInstance } from './rollingVwapInstances.ts'
+import {
+  createRollingVwapInstance,
+  type RollingVwapInstance,
+} from './rollingVwapInstances.ts'
 import type { MarketCandle } from './types.ts'
 
 type FakePoint = { time: number; value?: number; color?: string }
@@ -307,66 +309,112 @@ function belowFillColor(): string {
 }
 
 describe('rollingVwapDistanceChartPane creation', () => {
-  it('creates the threshold fill then the line in one new pane, line last so it paints above', () => {
+  it('creates both threshold fills then the line, line last so it paints above', () => {
     const harness = makeChart()
-    const settings = { ...distanceSettings(), thresholdPercent: 2.5 }
+    const settings = {
+      ...distanceSettings(),
+      upperThresholdPercent: 2.5,
+      lowerThresholdPercent: 0.5,
+    }
     const bundle = createRollingVwapDistanceChartPane(harness.chart, settings)
 
-    // One baseline fill and one line: the old baseline-column histogram is gone.
+    // Two threshold washes and one line: the rejected baseline columns are gone.
     assert.deepEqual(
       harness.created.map((series) => series.kind),
-      ['baseline', 'line'],
+      ['baseline', 'baseline', 'line'],
     )
-    assert.deepEqual(bundle.fill.options.baseValue, { type: 'price', price: 2.5 })
-    assert.equal(bundle.fill.options.relativeGradient, false)
-    // Green above the threshold, red below it, transparent on the other side.
+    assert.deepEqual(bundle.fills.above.options.baseValue, { type: 'price', price: 2.5 })
+    assert.deepEqual(bundle.fills.below.options.baseValue, { type: 'price', price: 0.5 })
+    // Above the upper level: green, fading out towards the pane top.
     assert.equal(
-      bundle.fill.options.topFillColor1,
+      bundle.fills.above.options.topFillColor1,
       transparentFillColor(ROLLING_VWAP_DISTANCE_ABOVE_COLOR),
     )
-    assert.equal(bundle.fill.options.topFillColor2, aboveFillColor())
-    assert.equal(bundle.fill.options.bottomFillColor1, belowFillColor())
+    assert.equal(bundle.fills.above.options.topFillColor2, aboveFillColor())
+    // The upper fill paints nothing on its bottom side, so the band is empty.
     assert.equal(
-      bundle.fill.options.bottomFillColor2,
+      bundle.fills.above.options.bottomFillColor1,
+      transparentFillColor(ROLLING_VWAP_DISTANCE_ABOVE_COLOR),
+    )
+    assert.equal(
+      bundle.fills.above.options.bottomFillColor2,
+      transparentFillColor(ROLLING_VWAP_DISTANCE_ABOVE_COLOR),
+    )
+    // Below the lower level: red, fading out towards the pane bottom.
+    assert.equal(
+      bundle.fills.below.options.bottomFillColor1,
+      belowFillColor(),
+    )
+    assert.equal(
+      bundle.fills.below.options.bottomFillColor2,
       transparentFillColor(ROLLING_VWAP_DISTANCE_BELOW_COLOR),
     )
-    assert.equal(bundle.fill.options.lineVisible, false)
-    assert.equal(bundle.fill.options.lastValueVisible, false)
-    assert.equal(bundle.fill.options.priceLineVisible, false)
-    assert.equal(bundle.fill.options.crosshairMarkerVisible, false)
-    // The percentage formatter stays on the pane's series.
+    // The lower fill paints nothing on its top side: no fill between the levels.
     assert.equal(
-      (bundle.fill.options.priceFormat as { formatter: (price: number) => string }).formatter(
-        1.234,
-      ),
-      '1.23%',
+      bundle.fills.below.options.topFillColor1,
+      transparentFillColor(ROLLING_VWAP_DISTANCE_BELOW_COLOR),
     )
+    assert.equal(
+      bundle.fills.below.options.topFillColor2,
+      transparentFillColor(ROLLING_VWAP_DISTANCE_BELOW_COLOR),
+    )
+    for (const fill of [bundle.fills.above, bundle.fills.below]) {
+      assert.equal(fill.options.relativeGradient, false)
+      assert.equal(fill.options.lineVisible, false)
+      assert.equal(fill.options.lastValueVisible, false)
+      assert.equal(fill.options.priceLineVisible, false)
+      assert.equal(fill.options.crosshairMarkerVisible, false)
+      assert.equal(fill.options.visible, true)
+      // The percentage formatter stays on every pane series.
+      assert.equal(
+        (fill.options.priceFormat as { formatter: (price: number) => string }).formatter(1.234),
+        '1.23%',
+      )
+    }
     assert.equal(
       (bundle.line.options.priceFormat as { formatter: (price: number) => string }).formatter(
         1.234,
       ),
       '1.23%',
     )
+    // The series color is the neutral in-band color; out-of-band points carry
+    // their own per-point semantic color.
     assert.equal(bundle.line.options.color, settings.lineColor)
     assert.equal(bundle.line.options.lineWidth, settings.lineWidth)
     assert.equal(bundle.line.options.lineStyle, LineStyle.Solid)
-    // The line is the second (last) series: later series paint on top.
-    assert.equal(harness.pane.series[0], bundle.fill)
-    assert.equal(harness.pane.series[1], bundle.line)
+    assert.equal(harness.pane.series[0], bundle.fills.above)
+    assert.equal(harness.pane.series[1], bundle.fills.below)
+    assert.equal(harness.pane.series[2], bundle.line)
     assert.equal(resolveChartPaneRolePane(harness.chart, 'rolling-vwap-distance'), harness.pane)
   })
 
-  it('creates the subtle dashed reference line at the threshold without an axis badge', () => {
+  it('hides both washes when Threshold Glow is off, like RSI', () => {
     const harness = makeChart()
     const bundle = createRollingVwapDistanceChartPane(harness.chart, {
       ...distanceSettings(),
-      thresholdPercent: 0.75,
+      thresholdGlow: false,
     })
-    assert.equal(bundle.referenceLine.options().price, 0.75)
-    assert.equal(bundle.referenceLine.options().title, 'Threshold')
-    assert.equal(bundle.referenceLine.options().lineStyle, LineStyle.Dashed)
-    // Only the distance line's last-value badge remains on the right axis.
-    assert.equal(bundle.referenceLine.options().axisLabelVisible, false)
+    assert.equal(bundle.fills.above.options.visible, false)
+    assert.equal(bundle.fills.below.options.visible, false)
+  })
+
+  it('creates two subtle dashed level lines without axis badges', () => {
+    const harness = makeChart()
+    const bundle = createRollingVwapDistanceChartPane(harness.chart, {
+      ...distanceSettings(),
+      upperThresholdPercent: 1.5,
+      lowerThresholdPercent: 0.25,
+    })
+    assert.equal(bundle.referenceLines.upper.options().price, 1.5)
+    assert.equal(bundle.referenceLines.upper.options().title, 'Upper')
+    assert.equal(bundle.referenceLines.lower.options().price, 0.25)
+    assert.equal(bundle.referenceLines.lower.options().title, 'Lower')
+    for (const line of [bundle.referenceLines.upper, bundle.referenceLines.lower]) {
+      assert.equal(line.options().lineStyle, LineStyle.Dashed)
+      // Only the distance line's last-value badge remains on the right axis.
+      assert.equal(line.options().axisLabelVisible, false)
+      assert.equal(line.options().lineWidth, 1)
+    }
   })
 
   it('sizes the pane from the other panes instead of a fixed index', () => {
@@ -377,14 +425,94 @@ describe('rollingVwapDistanceChartPane creation', () => {
   })
 })
 
+describe('rollingVwapDistanceChartPane line colors', () => {
+  it('colors the trace green above the upper level, red below the lower and neutral between', () => {
+    const harness = makeChart()
+    // Absolute distances against a 100 centre: 10 %, 5 %, 0 %, 5 %, 10 %.
+    const candles = makeCandles([90, 95, 100, 105, 110])
+    const bundle = bundleWithSource({
+      chart: harness.chart,
+      settings: { upperThresholdPercent: 6, lowerThresholdPercent: 2 },
+      sourceId: 'rvwap-a',
+      centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
+    })
+
+    const result = applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
+    assert.equal(result.points, 5)
+
+    const line = bundle.rollingVwapDistance!.line.data()
+    assert.deepEqual(
+      line.map((point) => point.color ?? null),
+      [
+        ROLLING_VWAP_DISTANCE_ABOVE_COLOR, // 10 % — above the 6 % upper level
+        null, // 5 % — inside the neutral band
+        ROLLING_VWAP_DISTANCE_BELOW_COLOR, // 0 % — below the 2 % lower level
+        null, // 5 % — inside the neutral band
+        ROLLING_VWAP_DISTANCE_ABOVE_COLOR, // 10 %
+      ],
+    )
+    // Fills never carry a per-point color: their color comes from the gradient.
+    for (const fill of [bundle.rollingVwapDistance!.fills.above, bundle.rollingVwapDistance!.fills.below]) {
+      assert.deepEqual(
+        fill.data().map((point) => point.color ?? null),
+        [null, null, null, null, null],
+      )
+    }
+  })
+
+  it('colors exact equality with either level on that level\'s side (RSI parity)', () => {
+    const harness = makeChart()
+    const candles = makeCandles([105, 98])
+    const bundle = bundleWithSource({
+      chart: harness.chart,
+      settings: { upperThresholdPercent: 5, lowerThresholdPercent: 2 },
+      sourceId: 'rvwap-a',
+      centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
+    })
+
+    applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
+    assert.deepEqual(
+      bundle.rollingVwapDistance!.line.data().map((point) => point.color ?? null),
+      [ROLLING_VWAP_DISTANCE_ABOVE_COLOR, ROLLING_VWAP_DISTANCE_BELOW_COLOR],
+    )
+  })
+
+  it('colors the live point from the current thresholds', () => {
+    const harness = makeChart()
+    const candles = makeCandles([110, 120])
+    const bundle = bundleWithSource({
+      chart: harness.chart,
+      settings: { upperThresholdPercent: 6, lowerThresholdPercent: 2 },
+      sourceId: 'rvwap-a',
+      centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
+    })
+    applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
+    const liveCandles = makeCandles([110, 140])
+    bundle.rollingVwaps.get('rvwap-a')!.lastCenterPoint = {
+      time: liveCandles[1].time,
+      value: 100,
+    }
+
+    applyRollingVwapDistanceLive(liveCandles, bundle, [instance('rvwap-a')])
+
+    const pane = bundle.rollingVwapDistance!
+    assert.equal(pane.line.updateCalls.length, 1)
+    assert.equal(pane.line.updateCalls[0].value, 40)
+    assert.equal(pane.line.updateCalls[0].color, ROLLING_VWAP_DISTANCE_ABOVE_COLOR)
+    // Both washes carry the same plain point.
+    assert.equal(pane.fills.above.updateCalls[0].color, undefined)
+    assert.equal(pane.fills.below.updateCalls[0].color, undefined)
+  })
+})
+
 describe('rollingVwapDistanceChartPane data', () => {
-  it('hydrates the full history into the line and threshold fill with the same values', () => {
+  it('hydrates the full history into the line and both threshold fills', () => {
     const harness = makeChart()
     const candles = makeCandles([110, 120, 130, 140])
     const centers = [100, 100, 100, 100]
     const bundle = bundleWithSource({
       chart: harness.chart,
-      settings: { thresholdPercent: 15 },
+      settings: { upperThresholdPercent: 35, lowerThresholdPercent: 15 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle, index) => ({
         time: candle.time,
@@ -404,48 +532,96 @@ describe('rollingVwapDistanceChartPane data', () => {
       [candles[3].time, 40],
     ]
     assert.deepEqual(
-      pane.fill.data().map((point) => [point.time, point.value]),
+      pane.fills.above.data().map((point) => [point.time, point.value]),
+      expected,
+    )
+    assert.deepEqual(
+      pane.fills.below.data().map((point) => [point.time, point.value]),
       expected,
     )
     assert.deepEqual(
       pane.line.data().map((point) => [point.time, point.value]),
       expected,
     )
-    // The fill baseline is the threshold, so the painted area is bounded by it.
-    assert.deepEqual(pane.fill.options.baseValue, { type: 'price', price: 15 })
+    // Each fill is bounded by its own level.
+    assert.deepEqual(pane.fills.above.options.baseValue, { type: 'price', price: 35 })
+    assert.deepEqual(pane.fills.below.options.baseValue, { type: 'price', price: 15 })
     assert.equal(pane.hasData, true)
   })
 
-  it('moves the fill baseValue and reference line over the loaded points without re-sending history', () => {
+  it('moves both baseValues and level lines and recolors the loaded points without re-sending fills', () => {
     const harness = makeChart()
     const candles = makeCandles([110, 120, 130, 140])
     const bundle = bundleWithSource({
       chart: harness.chart,
-      settings: { thresholdPercent: 15 },
+      settings: { upperThresholdPercent: 35, lowerThresholdPercent: 15 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
     })
 
     applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
     const pane = bundle.rollingVwapDistance!
-    const fillSetDataCalls = pane.fill.setDataCalls.length
-    const lineSetDataCalls = pane.line.setDataCalls.length
-    const pointsBefore = pane.fill.data()
+    const aboveSetDataCalls = pane.fills.above.setDataCalls.length
+    const belowSetDataCalls = pane.fills.below.setDataCalls.length
+    const pointsBefore = pane.fills.above.data()
+    assert.deepEqual(
+      pane.line.data().map((point) => point.color ?? null),
+      [
+        ROLLING_VWAP_DISTANCE_BELOW_COLOR,
+        null,
+        null,
+        ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
+      ],
+    )
 
     applyRollingVwapDistanceSettings(pane, {
       ...pane.settings,
-      thresholdPercent: 25,
+      upperThresholdPercent: 25,
+      lowerThresholdPercent: 25,
     })
 
-    assert.deepEqual(pane.fill.options.baseValue, { type: 'price', price: 25 })
-    assert.equal(pane.referenceLine.options().price, 25)
-    assert.equal(pane.referenceLine.options().title, 'Threshold')
+    assert.deepEqual(pane.fills.above.options.baseValue, { type: 'price', price: 25 })
+    assert.deepEqual(pane.fills.below.options.baseValue, { type: 'price', price: 25 })
+    assert.equal(pane.referenceLines.upper.options().price, 25)
+    assert.equal(pane.referenceLines.lower.options().price, 25)
     assert.equal(pane.line.options.color, distanceSettings().lineColor)
-    // The loaded points stay exactly as they were: no threshold refetch/re-send.
-    assert.deepEqual(pane.fill.data(), pointsBefore)
-    assert.deepEqual(pane.line.data(), pointsBefore)
-    assert.equal(pane.fill.setDataCalls.length, fillSetDataCalls)
-    assert.equal(pane.line.setDataCalls.length, lineSetDataCalls)
+    // The fills keep their loaded data: only the baseValue moved.
+    assert.deepEqual(pane.fills.above.data(), pointsBefore)
+    assert.equal(pane.fills.above.setDataCalls.length, aboveSetDataCalls)
+    assert.equal(pane.fills.below.setDataCalls.length, belowSetDataCalls)
+    // The line is recolored from its own data, without a new derivation.
+    assert.deepEqual(
+      pane.line.data().map((point) => point.color ?? null),
+      [
+        ROLLING_VWAP_DISTANCE_BELOW_COLOR,
+        ROLLING_VWAP_DISTANCE_BELOW_COLOR,
+        ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
+        ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
+      ],
+    )
+    assert.equal(pane.line.data().length, 4)
+  })
+
+  it('applies the Threshold Glow toggle to both washes without touching the data', () => {
+    const harness = makeChart()
+    const candles = makeCandles([110, 120])
+    const bundle = bundleWithSource({
+      chart: harness.chart,
+      sourceId: 'rvwap-a',
+      centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
+    })
+    applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
+    const pane = bundle.rollingVwapDistance!
+    const setDataCalls = pane.fills.above.setDataCalls.length
+
+    applyRollingVwapDistanceSettings(pane, { ...pane.settings, thresholdGlow: false })
+    assert.equal(pane.fills.above.options.visible, false)
+    assert.equal(pane.fills.below.options.visible, false)
+
+    applyRollingVwapDistanceSettings(pane, { ...pane.settings, thresholdGlow: true })
+    assert.equal(pane.fills.above.options.visible, true)
+    assert.equal(pane.fills.below.options.visible, true)
+    assert.equal(pane.fills.above.setDataCalls.length, setDataCalls)
   })
 
   it('updates only the live point on a live candle', () => {
@@ -453,26 +629,26 @@ describe('rollingVwapDistanceChartPane data', () => {
     const candles = makeCandles([110, 120, 130])
     const bundle = bundleWithSource({
       chart: harness.chart,
-      settings: { thresholdPercent: 15 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
     })
     applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
     const pane = bundle.rollingVwapDistance!
-    const historyCalls = pane.fill.setDataCalls.length
+    const historyCalls = pane.fills.above.setDataCalls.length
 
     const liveCandles = makeCandles([110, 120, 150])
     const liveBundle = bundleWithSource({
       chart: harness.chart,
-      settings: { thresholdPercent: 15 },
       sourceId: 'rvwap-a',
       centers: liveCandles.map((candle) => ({ time: candle.time, value: 100 })),
     })
     applyRollingVwapDistanceHistory(liveBundle, candles, [instance('rvwap-a')])
     const livePane = liveBundle.rollingVwapDistance!
-    livePane.fill.stored = [...livePane.fill.stored.slice(0, -1)]
+    livePane.fills.above.stored = [...livePane.fills.above.stored.slice(0, -1)]
+    livePane.fills.below.stored = [...livePane.fills.below.stored.slice(0, -1)]
     livePane.line.stored = [...livePane.line.stored.slice(0, -1)]
-    livePane.fill.setDataCalls.length = 0
+    livePane.fills.above.setDataCalls.length = 0
+    livePane.fills.below.setDataCalls.length = 0
     livePane.line.setDataCalls.length = 0
 
     // Rolling VWAP live updates the source centre first; the distance reads it.
@@ -483,15 +659,18 @@ describe('rollingVwapDistanceChartPane data', () => {
     }
     applyRollingVwapDistanceLive(liveCandles, liveBundle, [instance('rvwap-a')])
 
-    assert.equal(livePane.fill.updateCalls.length, 1)
+    assert.equal(livePane.fills.above.updateCalls.length, 1)
+    assert.equal(livePane.fills.below.updateCalls.length, 1)
     assert.equal(livePane.line.updateCalls.length, 1)
     assert.equal(livePane.line.updateCalls[0].value, 50)
-    assert.equal(livePane.fill.updateCalls[0].value, 50)
-    assert.equal(livePane.fill.updateCalls[0].time, livePane.line.updateCalls[0].time)
-    assert.equal(livePane.fill.setDataCalls.length, 0)
+    assert.equal(livePane.fills.above.updateCalls[0].value, 50)
+    assert.equal(livePane.fills.below.updateCalls[0].value, 50)
+    assert.equal(livePane.fills.above.updateCalls[0].time, livePane.line.updateCalls[0].time)
+    assert.equal(livePane.fills.above.setDataCalls.length, 0)
+    assert.equal(livePane.fills.below.setDataCalls.length, 0)
     assert.equal(livePane.line.setDataCalls.length, 0)
     // The original pane and its history call are untouched.
-    assert.equal(pane.fill.setDataCalls.length, historyCalls)
+    assert.equal(pane.fills.above.setDataCalls.length, historyCalls)
   })
 
   it('does not update when the source centre has no point for the live candle', () => {
@@ -514,7 +693,8 @@ describe('rollingVwapDistanceChartPane data', () => {
     }
     applyRollingVwapDistanceLive(candles, liveBundle, [instance('rvwap-a')])
     assert.deepEqual(liveBundle.rollingVwapDistance!.line.updateCalls, [])
-    assert.deepEqual(liveBundle.rollingVwapDistance!.fill.updateCalls, [])
+    assert.deepEqual(liveBundle.rollingVwapDistance!.fills.above.updateCalls, [])
+    assert.deepEqual(liveBundle.rollingVwapDistance!.fills.below.updateCalls, [])
   })
 
   it('draws nothing for an unavailable source (no synthetic zero/flat line or fill)', () => {
@@ -531,7 +711,8 @@ describe('rollingVwapDistanceChartPane data', () => {
     assert.equal(result.points, 0)
     assert.equal(result.resolution?.available, false)
     assert.equal(result.resolution?.reason, 'source-missing')
-    assert.deepEqual(bundle.rollingVwapDistance!.fill.data(), [])
+    assert.deepEqual(bundle.rollingVwapDistance!.fills.above.data(), [])
+    assert.deepEqual(bundle.rollingVwapDistance!.fills.below.data(), [])
     assert.deepEqual(bundle.rollingVwapDistance!.line.data(), [])
     assert.equal(bundle.rollingVwapDistance!.hasData, false)
   })
@@ -546,7 +727,7 @@ describe('rollingVwapDistanceChartPane data', () => {
     })
     applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
     const pane = bundle.rollingVwapDistance!
-    assert.equal(pane.fill.data().length, 2)
+    assert.equal(pane.fills.above.data().length, 2)
 
     // Explicitly select a deleted source: the next apply clears exactly once.
     applyRollingVwapDistanceSettings(pane, {
@@ -556,19 +737,21 @@ describe('rollingVwapDistanceChartPane data', () => {
     const cleared = applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
     assert.equal(cleared.resolution?.available, false)
     assert.equal(cleared.resolution?.reason, 'source-missing')
-    assert.deepEqual(pane.fill.data(), [])
+    assert.deepEqual(pane.fills.above.data(), [])
+    assert.deepEqual(pane.fills.below.data(), [])
     assert.deepEqual(pane.line.data(), [])
     assert.equal(pane.hasData, false)
-    const fillSetDataCalls = pane.fill.setDataCalls.length
+    const fillSetDataCalls = pane.fills.above.setDataCalls.length
     const lineSetDataCalls = pane.line.setDataCalls.length
 
     // While unavailable, live ticks must not re-send setData([]) on every tick.
     for (let tick = 0; tick < 3; tick += 1) {
       applyRollingVwapDistanceLive(candles, bundle, [instance('rvwap-a')])
     }
-    assert.equal(pane.fill.setDataCalls.length, fillSetDataCalls)
+    assert.equal(pane.fills.above.setDataCalls.length, fillSetDataCalls)
+    assert.equal(pane.fills.below.setDataCalls.length, fillSetDataCalls)
     assert.equal(pane.line.setDataCalls.length, lineSetDataCalls)
-    assert.deepEqual(pane.fill.data(), [])
+    assert.deepEqual(pane.fills.above.data(), [])
     assert.deepEqual(pane.line.data(), [])
   })
 
@@ -583,7 +766,7 @@ describe('rollingVwapDistanceChartPane data', () => {
 
     const result = applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
     assert.equal(result.points, 0)
-    assert.deepEqual(bundle.rollingVwapDistance!.fill.data(), [])
+    assert.deepEqual(bundle.rollingVwapDistance!.fills.above.data(), [])
     assert.deepEqual(bundle.rollingVwapDistance!.line.data(), [])
   })
 
@@ -630,7 +813,7 @@ describe('rollingVwapDistanceChartPane data', () => {
     assert.equal(dataReads, 0)
   })
 
-  it('removes the fill and the line and unregisters the pane role', () => {
+  it('removes both fills and the line and unregisters the pane role', () => {
     const harness = makeChart()
     const bundle = createRollingVwapDistanceChartPane(harness.chart, distanceSettings())
     setRollingVwapDistanceData(bundle, [{ time: 1_700_000_000, value: 1 }])
@@ -638,38 +821,42 @@ describe('rollingVwapDistanceChartPane data', () => {
     removeRollingVwapDistancePane(harness.chart, bundle)
     assert.deepEqual(
       harness.removed.map((series) => series.kind),
-      ['baseline', 'line'],
+      ['baseline', 'baseline', 'line'],
     )
     assert.equal(resolveChartPaneRolePane(harness.chart, 'rolling-vwap-distance'), null)
   })
 
-  it('paints no fill at exact equality by construction', () => {
+  it('paints no wash at exact equality, which is a zero-height baseline', () => {
     const harness = makeChart()
     const candles = makeCandles([100, 110])
     const bundle = bundleWithSource({
       chart: harness.chart,
+      // A band starting at 0 makes an exact 0 % distance sit on the lower level.
+      settings: { upperThresholdPercent: 1, lowerThresholdPercent: 0 },
       sourceId: 'rvwap-a',
       centers: candles.map((candle) => ({ time: candle.time, value: 100 })),
     })
     applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')])
     const pane = bundle.rollingVwapDistance!
-    // 0 % distance with a 0 % threshold equals baseValue: zero-height, no paint.
-    assert.equal(pane.fill.data()[0].value, 0)
-    assert.deepEqual(pane.fill.options.baseValue, { type: 'price', price: 0 })
+    // The trace takes the lower level's side (RSI-style inclusivity), while the
+    // below wash has no height at its own baseline.
+    assert.equal(pane.line.data()[0].value, 0)
+    assert.equal(pane.line.data()[0].color, ROLLING_VWAP_DISTANCE_BELOW_COLOR)
+    assert.deepEqual(pane.fills.above.options.baseValue, { type: 'price', price: 1 })
+    assert.deepEqual(pane.fills.below.options.baseValue, { type: 'price', price: 0 })
     assert.equal(
-      pane.fill.data()[0].value,
-      (pane.fill.options.baseValue as { price: number }).price,
-    )
-    assert.equal(
-      pane.settings.thresholdPercent,
-      DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_PERCENT,
+      pane.fills.below.data()[0].value,
+      (pane.fills.below.options.baseValue as { price: number }).price,
     )
   })
 
   it('derives the standard window on demand for Automatic with no instance', () => {
     const harness = makeChart()
     const candles = varyingCandles(40)
-    const bundle = standaloneBundle(harness.chart)
+    const bundle = standaloneBundle(harness.chart, {
+      upperThresholdPercent: 100,
+      lowerThresholdPercent: 0,
+    })
     const derivation = countingDerivation()
 
     const result = applyRollingVwapDistanceHistory(bundle, candles, [], {
@@ -691,7 +878,7 @@ describe('rollingVwapDistanceChartPane data', () => {
     )
     const pane = bundle.rollingVwapDistance!
     const line = pane.line.data()
-    const fill = pane.fill.data()
+    const fill = pane.fills.above.data()
     assert.equal(line.length, candles.length)
     assert.equal(fill.length, candles.length)
     for (let index = 0; index < candles.length; index += 1) {
@@ -713,10 +900,13 @@ describe('rollingVwapDistanceChartPane data', () => {
       (_, index) => 30_000 + Math.sin(index / 3) * 250 + index * 2,
     )
     const candles = makeCandles(closes)
-    const bundle = standaloneBundle(harness.chart, { thresholdPercent: 1 })
+    const bundle = standaloneBundle(harness.chart, {
+      upperThresholdPercent: 1,
+      lowerThresholdPercent: 0.25,
+    })
     applyRollingVwapDistanceHistory(bundle, candles, [])
     const pane = bundle.rollingVwapDistance!
-    const historySetDataCalls = pane.fill.setDataCalls.length
+    const historySetDataCalls = pane.fills.above.setDataCalls.length
     const pointsBefore = pane.line.data().length
 
     const liveCandles = makeCandles([...closes.slice(0, -1), closes[closes.length - 1] + 400])
@@ -727,9 +917,11 @@ describe('rollingVwapDistanceChartPane data', () => {
 
     assert.equal(derivation.derivations(), 1)
     assert.equal(pane.line.setDataCalls.length, historySetDataCalls)
-    assert.equal(pane.fill.setDataCalls.length, historySetDataCalls)
+    assert.equal(pane.fills.above.setDataCalls.length, historySetDataCalls)
+    assert.equal(pane.fills.below.setDataCalls.length, historySetDataCalls)
     assert.equal(pane.line.updateCalls.length, 1)
-    assert.equal(pane.fill.updateCalls.length, 1)
+    assert.equal(pane.fills.above.updateCalls.length, 1)
+    assert.equal(pane.fills.below.updateCalls.length, 1)
     // The live tick replaces the last point instead of appending a new one.
     assert.equal(pane.line.data().length, pointsBefore)
 
@@ -742,7 +934,8 @@ describe('rollingVwapDistanceChartPane data', () => {
     const expected = distanceAt(liveCandles, lastIndex, standard[lastIndex].vwap)
     assert.equal(pane.line.updateCalls[0].time, liveCandles[lastIndex].time)
     assert.ok(Math.abs((pane.line.updateCalls[0].value as number) - expected) < 1e-9)
-    assert.ok(Math.abs((pane.fill.updateCalls[0].value as number) - expected) < 1e-9)
+    assert.ok(Math.abs((pane.fills.above.updateCalls[0].value as number) - expected) < 1e-9)
+    assert.ok(Math.abs((pane.fills.below.updateCalls[0].value as number) - expected) < 1e-9)
   })
 
   it('skips the live point when the derived centre is missing, zero or stale', () => {
@@ -762,10 +955,11 @@ describe('rollingVwapDistanceChartPane data', () => {
     })
 
     assert.deepEqual(pane.line.updateCalls, [])
-    assert.deepEqual(pane.fill.updateCalls, [])
+    assert.deepEqual(pane.fills.above.updateCalls, [])
+    assert.deepEqual(pane.fills.below.updateCalls, [])
     // The loaded history stays untouched.
     assert.equal(pane.line.data().length, candles.length)
-    assert.equal(pane.fill.data().length, candles.length)
+    assert.equal(pane.fills.above.data().length, candles.length)
   })
 
   it('adds no overlay series and no Rolling VWAP instance for the standard window', () => {
@@ -779,13 +973,14 @@ describe('rollingVwapDistanceChartPane data', () => {
     assert.equal(result.points, candles.length)
     assert.equal(bundle.rollingVwaps.size, 0)
     assert.equal(instances.length, 0)
-    // The only new series are the pane's own fill + line, in that order.
+    // The only new series are the pane's own two washes + line, in that order.
     assert.deepEqual(
       harness.created.map((series) => series.kind),
-      ['baseline', 'line'],
+      ['baseline', 'baseline', 'line'],
     )
-    assert.equal(harness.created[0], bundle.rollingVwapDistance!.fill)
-    assert.equal(harness.created[1], bundle.rollingVwapDistance!.line)
+    assert.equal(harness.created[0], bundle.rollingVwapDistance!.fills.above)
+    assert.equal(harness.created[1], bundle.rollingVwapDistance!.fills.below)
+    assert.equal(harness.created[2], bundle.rollingVwapDistance!.line)
   })
 
   it('reads a rendered instance centre without deriving a second time', () => {
@@ -809,7 +1004,11 @@ describe('rollingVwapDistanceChartPane data', () => {
       [10, 20, 30],
     )
     assert.deepEqual(
-      bundle.rollingVwapDistance!.fill.data().map((point) => point.value),
+      bundle.rollingVwapDistance!.fills.above.data().map((point) => point.value),
+      [10, 20, 30],
+    )
+    assert.deepEqual(
+      bundle.rollingVwapDistance!.fills.below.data().map((point) => point.value),
       [10, 20, 30],
     )
 
@@ -823,9 +1022,10 @@ describe('rollingVwapDistanceChartPane data', () => {
     })
     assert.equal(derivation.derivations(), 0)
     assert.equal(bundle.rollingVwapDistance!.line.updateCalls.length, 1)
-    assert.equal(bundle.rollingVwapDistance!.fill.updateCalls.length, 1)
+    assert.equal(bundle.rollingVwapDistance!.fills.above.updateCalls.length, 1)
+    assert.equal(bundle.rollingVwapDistance!.fills.below.updateCalls.length, 1)
     assert.equal(bundle.rollingVwapDistance!.line.updateCalls[0].value, 30)
-    assert.equal(bundle.rollingVwapDistance!.fill.updateCalls[0].value, 30)
+    assert.equal(bundle.rollingVwapDistance!.fills.above.updateCalls[0].value, 30)
   })
 
   it("derives from an unrendered automatic instance's own settings", () => {
@@ -878,7 +1078,8 @@ describe('rollingVwapDistanceChartPane data', () => {
     )
     assert.ok(
       Math.abs(
-        (bundle.rollingVwapDistance!.fill.data()[lastIndex].value as number) - ownDistance,
+        (bundle.rollingVwapDistance!.fills.above.data()[lastIndex].value as number) -
+          ownDistance,
       ) < 1e-9,
     )
   })
@@ -912,5 +1113,130 @@ describe('moveRollingVwapDistancePaneAbove', () => {
     moveRollingVwapDistancePaneAbove(bundle, 2)
 
     assert.equal(moves, 0)
+  })
+})
+
+describe('rollingVwapDistanceChartPane standalone window', () => {
+  const fixedWindow = {
+    useFixedTimePeriod: true,
+    days: 0,
+    hours: 0,
+    minutes: 15,
+  }
+
+  it('derives the pane configured window, not the repository default', () => {
+    const harness = makeChart()
+    const candles = varyingCandles(90)
+    const configured = standaloneBundle(harness.chart, {
+      standardWindowSettings: {
+        ...createDefaultRollingVwapSettings(),
+        fixedTimePeriod: fixedWindow,
+        minBars: 12,
+      },
+    })
+    const fallback = standaloneBundle(harness.chart)
+    const settings = configured.rollingVwapDistance!.settings.standardWindowSettings
+
+    applyRollingVwapDistanceHistory(configured, candles, [])
+    applyRollingVwapDistanceHistory(fallback, candles, [])
+
+    const configuredLine = configured.rollingVwapDistance!.line.data()
+    const fallbackLine = fallback.rollingVwapDistance!.line.data()
+    assert.equal(configuredLine.length, fallbackLine.length)
+
+    // Reference: the shared calculation for the configured window.
+    const expected = computeRollingVwapPointsForSettings(candles, '1m', settings)
+    const expectedCentres = expected
+      .filter((point) => point.vwap !== null)
+      .map((point) => ({ time: point.time, value: point.vwap as number }))
+    const lastIndex = candles.length - 1
+    assert.ok(
+      Math.abs(
+        (configuredLine[lastIndex].value as number) -
+          distanceAt(candles, lastIndex, expectedCentres[lastIndex].value),
+      ) < 1e-9,
+    )
+    // A shorter fixed window changes the maths compared with the default window.
+    assert.ok(
+      Math.abs(
+        (configuredLine[lastIndex].value as number) -
+          (fallbackLine[lastIndex].value as number),
+      ) > 1e-6,
+    )
+  })
+
+  it('produces the same distances as a Rolling VWAP instance with identical settings', () => {
+    const harness = makeChart()
+    const candles = varyingCandles(90)
+    const windowSettings = {
+      ...createDefaultRollingVwapSettings(),
+      fixedTimePeriod: fixedWindow,
+      minBars: 12,
+    }
+    const standalone = standaloneBundle(harness.chart, {
+      standardWindowSettings: windowSettings,
+    })
+    applyRollingVwapDistanceHistory(standalone, candles, [])
+
+    // The same window on an overlay instance: its rendered centre is what the
+    // shared calculation produces for those settings.
+    const source = createRollingVwapInstance({ id: 'rvwap-w', randomId: () => 'rvwap-w' })
+    source.settings.fixedTimePeriod = { ...fixedWindow }
+    source.settings.minBars = 12
+    const instanceCentres = computeRollingVwapPointsForSettings(
+      candles,
+      '1m',
+      source.settings,
+    )
+      .filter((point) => point.vwap !== null)
+      .map((point) => ({ time: point.time, value: point.vwap as number }))
+    const fromInstance = bundleWithSource({
+      chart: harness.chart,
+      sourceId: 'rvwap-w',
+      centers: instanceCentres,
+    })
+    applyRollingVwapDistanceHistory(fromInstance, candles, [source])
+
+    const standaloneLine = standalone.rollingVwapDistance!.line.data()
+    const instanceLine = fromInstance.rollingVwapDistance!.line.data()
+    assert.equal(standaloneLine.length, instanceLine.length)
+    for (let index = 0; index < standaloneLine.length; index += 1) {
+      assert.equal(standaloneLine[index].time, instanceLine[index].time)
+      assert.ok(
+        Math.abs(
+          (standaloneLine[index].value as number) -
+            (instanceLine[index].value as number),
+        ) < 1e-9,
+      )
+    }
+  })
+
+  it('uses the explicit Standard window source while instances exist', () => {
+    const harness = makeChart()
+    const candles = varyingCandles(90)
+    const bundle = standaloneBundle(harness.chart, {
+      standardWindowSource: true,
+      standardWindowSettings: {
+        ...createDefaultRollingVwapSettings(),
+        fixedTimePeriod: fixedWindow,
+      },
+    })
+    const derivation = countingDerivation()
+
+    const result = applyRollingVwapDistanceHistory(bundle, candles, [instance('rvwap-a')], {
+      deriveCenters: derivation.deriveCenters,
+    })
+    assert.equal(result.points, candles.length)
+    assert.equal(result.resolution?.sourceKind, 'standard-window')
+    assert.equal(result.resolution?.instance, null)
+    assert.equal(result.resolution?.automatic, false)
+    // Exactly one on-demand derivation: no instance centre is read at all.
+    assert.equal(derivation.derivations(), 1)
+    assert.deepEqual(
+      (derivation.settings()[0] as { fixedTimePeriod?: unknown }).fixedTimePeriod,
+      fixedWindow,
+    )
+    // No overlay instance is rendered or added.
+    assert.equal(bundle.rollingVwaps.size, 0)
   })
 })

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_PERCENT,
+  DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_THRESHOLD_PERCENT,
+  DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_GLOW,
+  DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_THRESHOLD_PERCENT,
   ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
   ROLLING_VWAP_DISTANCE_BELOW_COLOR,
   ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT,
@@ -10,6 +12,7 @@ import {
   createRollingVwapDistanceStandardWindowSettings,
   rollingVwapDistanceReferenceLineColor,
   rollingVwapDistanceThresholdState,
+  rollingVwapDistanceTimeWindowChanged,
   rollingVwapDistanceUnavailableNotice,
   rollingVwapDistanceValue,
   resolveRollingVwapDistanceSource,
@@ -21,7 +24,10 @@ import {
   DEFAULT_ROLLING_VWAP_MIN_BARS,
   resolveRollingVwapWindowMs,
 } from './rollingVwap.ts'
-import { createDefaultRollingVwapSettings } from './rollingVwapSettings.ts'
+import {
+  createDefaultRollingVwapSettings,
+  computeRollingVwapPointsForSettings,
+} from './rollingVwapSettings.ts'
 import { createRollingVwapInstance } from './rollingVwapInstances.ts'
 import { MARKET_INDICATOR_DEFINITIONS } from './indicators.ts'
 import { rollingVwapSettingsSupportedOnInterval } from './rollingVwapMinimumTimeframe.ts'
@@ -155,11 +161,25 @@ describe('rollingVwapDistance math', () => {
 })
 
 describe('rollingVwapDistance threshold classification', () => {
-  it('is strictly above/below and neutral at exact equality', () => {
-    assert.equal(rollingVwapDistanceThresholdState(5.000001, 5), 'above')
-    assert.equal(rollingVwapDistanceThresholdState(4.999999, 5), 'below')
-    assert.equal(rollingVwapDistanceThresholdState(5, 5), 'equal')
-    assert.equal(rollingVwapDistanceThresholdState(0, 0), 'equal')
+  const pair = { upperThresholdPercent: 1, lowerThresholdPercent: 0.25 }
+
+  it('is above the upper level, below the lower level and neutral strictly between', () => {
+    assert.equal(rollingVwapDistanceThresholdState(1.000001, pair), 'above')
+    assert.equal(rollingVwapDistanceThresholdState(0.999, pair), 'neutral')
+    assert.equal(rollingVwapDistanceThresholdState(0.5001, pair), 'neutral')
+    assert.equal(rollingVwapDistanceThresholdState(0.249999, pair), 'below')
+    assert.equal(rollingVwapDistanceThresholdState(0, pair), 'below')
+  })
+
+  it('colors the levels themselves inclusively, like RSI', () => {
+    assert.equal(rollingVwapDistanceThresholdState(1, pair), 'above')
+    assert.equal(rollingVwapDistanceThresholdState(0.25, pair), 'below')
+    // A coincident pair (the legacy single-threshold shape) is an empty band:
+    // equality takes the upper side first, values below it the lower side.
+    const coincident = { upperThresholdPercent: 5, lowerThresholdPercent: 5 }
+    assert.equal(rollingVwapDistanceThresholdState(5, coincident), 'above')
+    assert.equal(rollingVwapDistanceThresholdState(5.000001, coincident), 'above')
+    assert.equal(rollingVwapDistanceThresholdState(4.999999, coincident), 'below')
   })
 
   it('uses the fixed semantic pair at the RSI-style threshold fill opacity', () => {
@@ -180,11 +200,15 @@ describe('rollingVwapDistance threshold classification', () => {
       ),
       marketStyleColorWithOpacity(MARKET_SEMANTIC_NEGATIVE_COLOR, 25),
     )
-    // Equality paints nothing (zero-height baseline), so no neutral colour exists.
-    assert.equal(rollingVwapDistanceThresholdState(5, 5), 'equal')
   })
 
-  it('uses the secondary palette role for the reference line', () => {
+  it('lines the ColourDirection up with the agreed VWAP direction', () => {
+    // Green above the upper level, red below the lower level.
+    assert.equal(ROLLING_VWAP_DISTANCE_ABOVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR)
+    assert.equal(ROLLING_VWAP_DISTANCE_BELOW_COLOR, MARKET_SEMANTIC_NEGATIVE_COLOR)
+  })
+
+  it('uses the secondary palette role for the level lines', () => {
     const secondary = marketStyleRoleDefault('secondaryLine')
     assert.equal(
       rollingVwapDistanceReferenceLineColor(),
@@ -195,18 +219,28 @@ describe('rollingVwapDistance threshold classification', () => {
 })
 
 describe('rollingVwapDistance settings sanitizer', () => {
-  it('defaults to Automatic with a 0% threshold and the primary line role', () => {
+  it('defaults to Automatic, the default level pair, glow on and the primary line role', () => {
     const defaults = createDefaultRollingVwapDistanceSettings()
     assert.equal(defaults.sourceInstanceId, null)
-    assert.equal(defaults.thresholdPercent, DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_PERCENT)
+    assert.equal(defaults.standardWindowSource, false)
+    assert.deepEqual(defaults.standardWindowSettings, createDefaultRollingVwapSettings())
+    assert.equal(defaults.upperThresholdPercent, DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_THRESHOLD_PERCENT)
+    assert.equal(defaults.lowerThresholdPercent, DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_THRESHOLD_PERCENT)
+    assert.ok(defaults.upperThresholdPercent > defaults.lowerThresholdPercent)
+    assert.equal(defaults.thresholdGlow, DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_GLOW)
+    assert.equal(defaults.thresholdGlow, true)
     assert.equal(defaults.lineColor, MARKET_STYLE_DEFAULTS.primaryLine.color)
     assert.deepEqual(sanitizeRollingVwapDistanceSettings(null), defaults)
   })
 
-  it('keeps explicit valid settings including 0% opacity', () => {
+  it('keeps explicit valid settings including the two levels, glow off and 0% opacity', () => {
     const saved: RollingVwapDistanceSettings = {
       sourceInstanceId: 'rvwap-a',
-      thresholdPercent: 1.25,
+      standardWindowSource: false,
+      standardWindowSettings: createDefaultRollingVwapSettings(),
+      upperThresholdPercent: 2.5,
+      lowerThresholdPercent: 0.75,
+      thresholdGlow: false,
       lineColor: '#123456',
       lineOpacity: 0,
       lineWidth: 3,
@@ -218,7 +252,9 @@ describe('rollingVwapDistance settings sanitizer', () => {
   it('falls back per field for invalid stored values', () => {
     const sanitized = sanitizeRollingVwapDistanceSettings({
       sourceInstanceId: '   ',
-      thresholdPercent: -1,
+      upperThresholdPercent: -1,
+      lowerThresholdPercent: 'x',
+      thresholdGlow: 'yes',
       lineColor: 'red',
       lineOpacity: 101,
       lineWidth: 9,
@@ -226,21 +262,129 @@ describe('rollingVwapDistance settings sanitizer', () => {
     })
     const defaults = createDefaultRollingVwapDistanceSettings()
     assert.equal(sanitized.sourceInstanceId, null)
-    assert.equal(sanitized.thresholdPercent, 0)
+    assert.equal(sanitized.upperThresholdPercent, defaults.upperThresholdPercent)
+    assert.equal(sanitized.lowerThresholdPercent, defaults.lowerThresholdPercent)
+    // Only an explicit `false` turns the glow off (RSI parity).
+    assert.equal(sanitized.thresholdGlow, true)
     assert.equal(sanitized.lineColor, defaults.lineColor)
     assert.equal(sanitized.lineOpacity, defaults.lineOpacity)
     assert.equal(sanitized.lineWidth, defaults.lineWidth)
     // `dashed` is the retired legacy style and sanitizes to solid.
     assert.equal(sanitized.lineStyle, 'solid')
+    assert.deepEqual(sanitized.standardWindowSettings, createDefaultRollingVwapSettings())
   })
 
-  it('rejects NaN, Infinity and numeric strings as thresholds', () => {
+  it('rejects NaN, Infinity and numeric strings as level percentages', () => {
     for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
-      assert.equal(
-        sanitizeRollingVwapDistanceSettings({ thresholdPercent: invalid }).thresholdPercent,
-        0,
-      )
+      const sanitized = sanitizeRollingVwapDistanceSettings({
+        upperThresholdPercent: invalid,
+        lowerThresholdPercent: invalid,
+      })
+      const defaults = createDefaultRollingVwapDistanceSettings()
+      assert.equal(sanitized.upperThresholdPercent, defaults.upperThresholdPercent)
+      assert.equal(sanitized.lowerThresholdPercent, defaults.lowerThresholdPercent)
     }
+  })
+
+  it('rejects an inverted pair and keeps a coincident pair', () => {
+    const defaults = createDefaultRollingVwapDistanceSettings()
+    const inverted = sanitizeRollingVwapDistanceSettings({
+      upperThresholdPercent: 0.1,
+      lowerThresholdPercent: 2,
+    })
+    assert.equal(inverted.upperThresholdPercent, defaults.upperThresholdPercent)
+    assert.equal(inverted.lowerThresholdPercent, defaults.lowerThresholdPercent)
+
+    const coincident = sanitizeRollingVwapDistanceSettings({
+      upperThresholdPercent: 7.5,
+      lowerThresholdPercent: 7.5,
+    })
+    assert.equal(coincident.upperThresholdPercent, 7.5)
+    assert.equal(coincident.lowerThresholdPercent, 7.5)
+  })
+
+  it('migrates a legacy single threshold to a coincident pair safely', () => {
+    // The pre-two-level record stored `thresholdPercent` only. A coincident
+    // pair reproduces its classification exactly: above stays above, below
+    // stays below, equality stays neutral.
+    const migrated = sanitizeRollingVwapDistanceSettings({
+      sourceInstanceId: 'rvwap-a',
+      thresholdPercent: 4,
+      lineColor: '#123456',
+      lineOpacity: 50,
+      lineWidth: 2,
+      lineStyle: 'dotted',
+    })
+    assert.equal(migrated.upperThresholdPercent, 4)
+    assert.equal(migrated.lowerThresholdPercent, 4)
+    assert.equal(migrated.sourceInstanceId, 'rvwap-a')
+    assert.equal(migrated.lineColor, '#123456')
+    assert.equal(migrated.lineOpacity, 50)
+    assert.equal(migrated.lineWidth, 2)
+    assert.equal(migrated.lineStyle, 'dotted')
+    // Legacy glow state was a rendered fill, so the migrated glow stays on.
+    assert.equal(migrated.thresholdGlow, true)
+
+    // An explicit new pair always wins over the legacy field.
+    const explicit = sanitizeRollingVwapDistanceSettings({
+      thresholdPercent: 4,
+      upperThresholdPercent: 3,
+      lowerThresholdPercent: 1,
+    })
+    assert.equal(explicit.upperThresholdPercent, 3)
+    assert.equal(explicit.lowerThresholdPercent, 1)
+
+    // A legacy default of 0% keeps its exact old behaviour.
+    const legacyZero = sanitizeRollingVwapDistanceSettings({ thresholdPercent: 0 })
+    assert.equal(legacyZero.upperThresholdPercent, 0)
+    assert.equal(legacyZero.lowerThresholdPercent, 0)
+    assert.equal(
+      rollingVwapDistanceThresholdState(0.0001, legacyZero),
+      'above',
+    )
+    assert.equal(
+      rollingVwapDistanceThresholdState(0, legacyZero),
+      'above',
+    )
+  })
+
+  it('sanitizes the standalone window with the shared Rolling VWAP rules', () => {
+    const sanitized = sanitizeRollingVwapDistanceSettings({
+      standardWindowSource: true,
+      sourceInstanceId: 'rvwap-a',
+      standardWindowSettings: {
+        ...createDefaultRollingVwapSettings(),
+        fixedTimePeriod: { useFixedTimePeriod: true, days: 0, hours: 2, minutes: 30 },
+        minBars: 42,
+      },
+    })
+    // The explicit standard window clears any instance id: one source only.
+    assert.equal(sanitized.standardWindowSource, true)
+    assert.equal(sanitized.sourceInstanceId, null)
+    assert.deepEqual(sanitized.standardWindowSettings.fixedTimePeriod, {
+      useFixedTimePeriod: true,
+      days: 0,
+      hours: 2,
+      minutes: 30,
+    })
+    assert.equal(sanitized.standardWindowSettings.minBars, 42)
+
+    // Invalid window fields fall back per field through the shared sanitizer:
+    // an out-of-range hour/minute is replaced by that field's default, and an
+    // invalid minBars by the shared `DEFAULT_ROLLING_VWAP_MIN_BARS`.
+    const fallback = sanitizeRollingVwapDistanceSettings({
+      standardWindowSettings: {
+        fixedTimePeriod: { useFixedTimePeriod: true, days: 0, hours: 99, minutes: 99 },
+        minBars: 0,
+      },
+    })
+    assert.deepEqual(fallback.standardWindowSettings.fixedTimePeriod, {
+      useFixedTimePeriod: true,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+    })
+    assert.equal(fallback.standardWindowSettings.minBars, createDefaultRollingVwapSettings().minBars)
   })
 
   it('trims a persisted source id', () => {
@@ -371,5 +515,163 @@ describe('rollingVwapDistance source resolution', () => {
       rollingVwapDistanceUnavailableNotice(resolution) ?? '',
       /Rolling VWAP 1 needs 4h chart timeframe/,
     )
+  })
+})
+
+describe('rollingVwapDistance standalone window', () => {
+  const interval = '1m' as const
+
+  it('uses the explicit Standard window source even while instances exist', () => {
+    const settings = sanitizeRollingVwapDistanceSettings({
+      standardWindowSource: true,
+      standardWindowSettings: {
+        ...createDefaultRollingVwapSettings(),
+        fixedTimePeriod: { useFixedTimePeriod: true, days: 0, hours: 0, minutes: 30 },
+        minBars: 7,
+      },
+    })
+    const resolution = resolveRollingVwapDistanceSource([instance('a')], settings, interval)
+    assert.equal(resolution.available, true)
+    assert.equal(resolution.sourceKind, 'standard-window')
+    assert.equal(resolution.instance, null)
+    // Explicit standard is not Automatic: the label stays distinguishable.
+    assert.equal(resolution.automatic, false)
+    assert.deepEqual(resolution.available ? resolution.settings : null, settings.standardWindowSettings)
+    assert.equal(resolution.available ? resolution.settings.fixedTimePeriod.minutes : null, 30)
+    assert.equal(resolution.available ? resolution.settings.minBars : null, 7)
+  })
+
+  it('follows the selected instance settings for an explicit overlay source', () => {
+    const source = instance('a', (settings) => {
+      settings.fixedTimePeriod = { useFixedTimePeriod: true, days: 0, hours: 0, minutes: 5 }
+      settings.minBars = 3
+    })
+    const resolution = resolveRollingVwapDistanceSource(
+      [source],
+      {
+        ...createDefaultRollingVwapDistanceSettings(),
+        sourceInstanceId: 'a',
+        standardWindowSource: false,
+        standardWindowSettings: {
+          ...createDefaultRollingVwapSettings(),
+          fixedTimePeriod: { useFixedTimePeriod: true, days: 0, hours: 1, minutes: 0 },
+        },
+      },
+      interval,
+    )
+    assert.equal(resolution.available, true)
+    assert.equal(resolution.sourceKind, 'instance')
+    assert.deepEqual(
+      resolution.available ? resolution.settings.fixedTimePeriod : null,
+      { useFixedTimePeriod: true, days: 0, hours: 0, minutes: 5 },
+    )
+  })
+
+  it('reports an unsupported standalone window with the shared reason', () => {
+    const settings = sanitizeRollingVwapDistanceSettings({
+      standardWindowSource: true,
+      standardWindowSettings: {
+        ...createDefaultRollingVwapSettings(),
+        fixedTimePeriod: { useFixedTimePeriod: true, days: 365, hours: 0, minutes: 0 },
+      },
+    })
+    const resolution = resolveRollingVwapDistanceSource([], settings, '1m')
+    assert.equal(resolution.available, false)
+    assert.equal(resolution.reason, 'interval-unsupported')
+    assert.equal(resolution.instance, null)
+    assert.match(
+      rollingVwapDistanceUnavailableNotice(resolution) ?? '',
+      /standalone Rolling VWAP window .*4h/,
+    )
+  })
+
+  it('detects a real time-window change only when a window field changed', () => {
+    const base = createDefaultRollingVwapDistanceSettings()
+    assert.equal(rollingVwapDistanceTimeWindowChanged(null, base), true)
+    assert.equal(rollingVwapDistanceTimeWindowChanged(base, base), false)
+    assert.equal(
+      rollingVwapDistanceTimeWindowChanged(base, {
+        ...base,
+        upperThresholdPercent: 9,
+      }),
+      false,
+    )
+    for (const window of [
+      { fixedTimePeriod: { useFixedTimePeriod: true, days: 1, hours: 0, minutes: 0 } },
+      { fixedTimePeriod: { useFixedTimePeriod: false, days: 2, hours: 0, minutes: 0 } },
+      { fixedTimePeriod: { useFixedTimePeriod: false, days: 1, hours: 2, minutes: 0 } },
+      { fixedTimePeriod: { useFixedTimePeriod: false, days: 1, hours: 0, minutes: 30 } },
+      { minBars: 25 },
+    ]) {
+      assert.equal(
+        rollingVwapDistanceTimeWindowChanged(base, {
+          ...base,
+          standardWindowSettings: { ...base.standardWindowSettings, ...window },
+        }),
+        true,
+      )
+    }
+  })
+
+  it('produces the same centre as Rolling VWAP with identical window settings', () => {
+    const candles = makeCandles(90, (index) => 30_000 + Math.sin(index / 3) * 250 + index)
+    const window = {
+      fixedTimePeriod: { useFixedTimePeriod: true, days: 0, hours: 0, minutes: 15 },
+      minBars: 12,
+    }
+    const settings = sanitizeRollingVwapDistanceSettings({
+      standardWindowSettings: { ...createDefaultRollingVwapSettings(), ...window },
+    })
+    const resolution = resolveRollingVwapDistanceSource([], settings, '1m')
+    assert.equal(resolution.available, true)
+
+    // What an overlay instance with the same window would render.
+    const overlayCentre = computeRollingVwapPointsForSettings(
+      candles,
+      '1m',
+      { ...createDefaultRollingVwapSettings(), ...window },
+    )
+    // What the distance pane derives for its standalone window.
+    const paneCentre = computeRollingVwapPointsForSettings(
+      candles,
+      '1m',
+      resolution.available ? resolution.settings : createDefaultRollingVwapSettings(),
+    )
+    assert.equal(paneCentre.length, overlayCentre.length)
+    for (let index = 0; index < overlayCentre.length; index += 1) {
+      assert.equal(paneCentre[index].time, overlayCentre[index].time)
+      assert.equal(paneCentre[index].vwap, overlayCentre[index].vwap)
+    }
+    // The window really changed the maths compared with the default Auto window.
+    const autoCentre = computeRollingVwapPointsForSettings(
+      candles,
+      '1m',
+      createDefaultRollingVwapSettings(),
+    )
+    const last = overlayCentre.length - 1
+    assert.notEqual(autoCentre[last].vwap, overlayCentre[last].vwap)
+  })
+
+  it('changes the computed distances when the standalone window changes', () => {
+    const candles = makeCandles(40, (index) => 30_000 + Math.sin(index / 3) * 250 + index)
+    const centresFor = (window: { useFixedTimePeriod: boolean; days: number; hours: number; minutes: number }) =>
+      computeRollingVwapPointsForSettings(candles, '1m', {
+        ...createDefaultRollingVwapSettings(),
+        fixedTimePeriod: window,
+      })
+        .filter((point) => point.vwap !== null)
+        .map((point) => ({ time: point.time, value: point.vwap as number }))
+
+    const auto = computeRollingVwapDistancePoints(
+      candles,
+      centresFor({ useFixedTimePeriod: false, days: 1, hours: 0, minutes: 0 }),
+    )
+    const fixed = computeRollingVwapDistancePoints(
+      candles,
+      centresFor({ useFixedTimePeriod: true, days: 0, hours: 0, minutes: 30 }),
+    )
+    assert.equal(auto.length, fixed.length)
+    const last = auto.length - 1
+    assert.ok(Math.abs(auto[last].value - fixed[last].value) > 1e-6)
   })
 })
