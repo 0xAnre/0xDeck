@@ -370,6 +370,11 @@ export function chartObjectSettingsTargetForPaneRole(
       ? { kind: 'aggregated-liquidations' }
       : null
   }
+  if (paneRole === 'rolling-vwap-distance') {
+    return activeIndicators.includes('rolling-vwap-distance')
+      ? { kind: 'market-indicator', indicatorId: 'rolling-vwap-distance' }
+      : null
+  }
   return null
 }
 

@@ -211,6 +211,10 @@ export function overlayIndicatorSelectionLineSeries(
           return bundle.yearlyVwap.ordered
         case 'rsi':
           return bundle.rsi ? [bundle.rsi.series] : []
+        case 'rolling-vwap-distance':
+          return bundle.rollingVwapDistance
+            ? [bundle.rollingVwapDistance.line]
+            : []
         case 'rolling-vwap':
         case 'aggregated-liquidations':
         case 'liquidation-levels':
@@ -259,6 +263,12 @@ export function overlayIndicatorSelectionHostSeries(
   if (!bundle || selection === null) return null
   if (selection.kind === 'market-indicator' && selection.indicatorId === 'rsi') {
     return bundle.rsi?.series ?? null
+  }
+  if (
+    selection.kind === 'market-indicator' &&
+    selection.indicatorId === 'rolling-vwap-distance'
+  ) {
+    return bundle.rollingVwapDistance?.line ?? null
   }
   if (selection.kind === 'aggregated-liquidations') return null
   // Price-level profiles paint their own selection halo inside their primitive.

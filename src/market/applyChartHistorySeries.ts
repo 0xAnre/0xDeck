@@ -3,6 +3,7 @@ import type { ChartSeriesBundle } from './applyChartLiveCandle.ts'
 import { applyAnchoredVwapDrawingInstancesHistory } from './anchoredVwapDrawingChartInstances.ts'
 import type { AnchoredVwapInstance } from './anchoredVwapInstances.ts'
 import { applyRollingVwapInstancesHistory } from './rollingVwapChartInstances.ts'
+import { applyRollingVwapDistanceHistory } from './rollingVwapDistanceChartPane.ts'
 import type { RollingVwapInstance } from './rollingVwapInstances.ts'
 import { computeDailyVwap } from './dailyVwap.ts'
 import { setDailyVwapLineSeriesData } from './dailyVwapChartSeries.ts'
@@ -195,6 +196,9 @@ export function applyChartHistorySeries(
   bundle.candle.setData(candles.map(toCandlestickPoint))
   applyPlannedChartIndicatorSeries(bundle, candles, plan)
   applyRollingVwapInstancesHistory(bundle, candles, rollingVwapInstances)
+  // Reads the source instance's already-computed centre series: no second VWAP
+  // derivation, and no work at all while the pane is absent (indicator off).
+  applyRollingVwapDistanceHistory(bundle, candles, rollingVwapInstances)
   applyAnchoredVwapDrawingInstancesHistory(bundle, candles, anchoredVwapInstances)
   if (bundle.rsi) {
     setRsiPaneHistoryData(bundle.rsi, candles)

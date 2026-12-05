@@ -14,6 +14,11 @@ import {
 import { MARKET_STYLE_DEFAULTS, marketStyleColorWithOpacity } from './marketStylePalette.ts'
 import { registerChartPaneRoleSeries, unregisterChartPaneRoleSeries } from './chartPaneRoles.ts'
 import {
+  computePaneStretchFactor,
+  paneHeightShare,
+  sumPaneStretchFactors,
+} from './chartPaneSizing.ts'
+import {
   computeWilderRsi,
   RSI_MID_LEVEL,
   sanitizeRsiSettings,
@@ -72,50 +77,15 @@ const RSI_PRICE_SCALE_MARGINS: PriceScaleMargins = { top: 0.02, bottom: 0.02 }
  */
 export const RSI_PANE_HEIGHT_SHARE = 0.22
 
-/** Keeps a remembered (dragged) share inside a sane, non-degenerate range. */
-const MIN_PANE_HEIGHT_SHARE = 0.05
-const MAX_PANE_HEIGHT_SHARE = 0.8
-
 /**
- * Candle-pane stretch factor seeded by `createChart({ addDefaultPane })`:
- * Lightweight Charts assigns the main pane `DEFAULT_STRETCH_FACTOR * 2`.
- */
-const CANDLE_PANE_BASELINE_STRETCH_FACTOR = 2
-
-function sanitizePaneHeightShare(share: number): number {
-  if (!Number.isFinite(share)) return RSI_PANE_HEIGHT_SHARE
-  return Math.min(MAX_PANE_HEIGHT_SHARE, Math.max(MIN_PANE_HEIGHT_SHARE, share))
-}
-
-/** Sum of the stretch factors of every pane currently on the chart. */
-export function sumPaneStretchFactors(chart: IChartApi): number {
-  return chart
-    .panes()
-    .reduce((total, pane) => total + pane.getStretchFactor(), 0)
-}
-
-/**
- * Stretch factor that gives the RSI pane `share` of the plot height.
- *
- * Lightweight Charts sizes panes by stretch factor
- * (`paneHeight = stretchFactor / totalStretch * plotHeight`) and seeds the
- * candle pane with 2, so a bare constant has no stable meaning: the previous
- * `0.35` produced only `0.35 / (2 + 0.35) ≈ 14.9 %` instead of the ~26 % it
- * looked like. Deriving the factor from the live stretch total of the *other*
- * panes makes the requested share exact for any candle baseline — including a
- * manually dragged one — and stays responsive to the chart size, because the
- * share is relative.
+ * Stretch factor that gives the RSI pane `share` of the plot height. Sizing
+ * math is shared with the other non-candle panes (`chartPaneSizing.ts`).
  */
 export function computeRsiPaneStretchFactor(
   otherPaneStretchTotal: number,
   share: number = RSI_PANE_HEIGHT_SHARE,
 ): number {
-  const safeShare = sanitizePaneHeightShare(share)
-  const otherTotal =
-    Number.isFinite(otherPaneStretchTotal) && otherPaneStretchTotal > 0
-      ? otherPaneStretchTotal
-      : CANDLE_PANE_BASELINE_STRETCH_FACTOR
-  return (otherTotal * safeShare) / (1 - safeShare)
+  return computePaneStretchFactor(otherPaneStretchTotal, share, RSI_PANE_HEIGHT_SHARE)
 }
 
 /**
@@ -127,10 +97,11 @@ export function rsiPaneHeightShare(
   chart: IChartApi,
   pane: IPaneApi<Time>,
 ): number | null {
-  const total = sumPaneStretchFactors(chart)
-  if (!(total > 0)) return null
-  return pane.getStretchFactor() / total
+  return paneHeightShare(chart, pane)
 }
+
+/** Re-exported for existing pane-sizing call sites and tests. */
+export { sumPaneStretchFactors }
 
 export type RsiLevelPriceLines = {
   overbought: IPriceLine
