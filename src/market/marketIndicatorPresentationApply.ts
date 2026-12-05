@@ -199,6 +199,11 @@ export function applyMarketIndicatorPresentationToBundle(
       // (`0xdeck-widget-rolling-vwap-instances`). The legacy global entry is
       // migrated into those settings and must never influence rendering.
       return
+    case 'rolling-vwap-distance':
+      // Source, threshold and distance-line style live in their own record
+      // (`0xdeck-widget-rolling-vwap-distance-settings`), never in the shared
+      // indicator presentation map.
+      return
     case 'rsi':
       if (bundle.rsi) {
         bundle.rsi.series.applyOptions(

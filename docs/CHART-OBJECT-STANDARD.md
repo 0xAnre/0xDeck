@@ -15,7 +15,7 @@ Every chart object in `src/market/` + `src/widgetSettings/` belongs to exactly o
 | **Line-type** — indicator lines, EMA/VWAP series, drawing lines, VWAP anchors, level lines | MUST | MUST | MUST | MUST | Only if the object renders a fill; then through the separate fill control below |
 | **Bands** — time-based VWAP bands, Anchored VWAP bands, Rolling VWAP volatility bands | MUST, **per band** when the object has more than one | MUST, per band | MUST, per band | MUST, per band | Only if the object renders a fill; then per band |
 | **Background / fill** — rectangle fill, band fills, FRVP histogram | MUST | MUST | Forbidden (stroke width) | Forbidden | This *is* the fill; keeps its own color + opacity pair. A bar-extent control (how far a bar reaches or how tall it is) is geometry, not stroke width; only the FRVP histogram exposes it today |
-| **Fixed / semantic** — candles (narrow global color exception below), position markers, Aggregated Liquidations bars, RSI threshold colors, current price line | Forbidden, except the documented global candle rising/falling color exception | Forbidden | Forbidden | Forbidden | Forbidden |
+| **Fixed / semantic** — candles (narrow global color exception below), position markers, Aggregated Liquidations bars, RSI threshold colors, Rolling VWAP distance threshold fill + reference line, current price line | Forbidden, except the documented global candle rising/falling color exception | Forbidden | Forbidden | Forbidden | Forbidden |
 
 Granularity means "what the user can style independently", not the number of rendered series: a band pair that renders an upper and a lower line may share width and `Line`/`Dot` at pair level as long as each line keeps its own color and opacity, but it MUST NOT collapse into a single chart-wide record. Multi-series line *groups* (3 EMA, 2 EMA) intentionally expose one control set for the whole group and MUST say so in the dialog (`MarketIndicatorStyleDialog` "Chart lines" note, `lineStyleMixed`).
 
@@ -34,6 +34,7 @@ Granularity means "what the user can style independently", not the number of ren
 | Time-based VWAP band background | Background / fill | Color, Opacity (independent from the line record) | `src/market/sessionVwapBandFillStyle.ts`, `src/market/sessionVwapBandSeriesPrimitive.ts` | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` "Background" |
 | 3 EMA / 2 EMA | Line-type (group) | Color, Opacity, Width, Line/Dot for the group | `src/market/marketIndicatorSeriesColors.ts`, `src/market/marketStylePalette.ts` (`MARKET_STYLE_MULTI_LINE_SHADES`, `MARKET_STYLE_DUAL_LINE_SHADES`) | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` |
 | RSI line (+ period, overbought/oversold, threshold glow) | Line-type | Color, Opacity, Width, Line/Dot; range fields are non-style settings | `src/marketIndicatorPresentationStorage.ts`, `src/market/rsi.ts` | `src/widgetSettings/MarketIndicatorStyleDialog.tsx`, `src/market/rsiChartPane.ts` |
+| Rolling VWAP distance pane (distance line + two threshold-bounded fills) | Line-type | Distance line: Color, Opacity, Width, Line/Dot; the source, the upper/lower percentage levels, Threshold Glow and the standalone Rolling VWAP time window are non-style settings. The fills' above/below semantic colours and the two dashed level lines are fixed chrome (no picker). Levels themselves take their side's colour (RSI-style inclusive); a wash at a level has zero height | `src/market/rollingVwapDistance.ts`, `src/market/rollingVwapDistanceLineColors.ts`, `src/market/rollingVwapDistanceChartPane.ts`, `src/rollingVwapDistanceSettingsStorage.ts` | `src/market/RollingVwapDistanceSettingsDialog.tsx`, `src/market/RollingVwapTimeWindowFields.tsx` |
 | Candles | Fixed / semantic | **Global Body / Border / Wick appearance only** — each part owns a rising/falling color pair, one visibility switch and one 0–100 opacity shared by that part's two directions; no width, line style, fill, per-direction opacity or per-panel/workspace/exchange override | `src/market/candleColors.ts` (defaults from `btcPerpetualCandleColors.ts`) | `src/AppearanceMenu.tsx` → `src/widgetSettings/CandleColorsDialog.tsx` |
 | Position markers | Fixed / semantic | **Size only** — user marker size `0.5×`–`3×` (step `0.25`, default `1×`); color, shape, position and visibility semantics fixed. The *source* (wallet exchange + address) is global header state, not a chart-object style | `src/market/positionMarkers.ts` (`POSITION_MARKER_SIZE_*`, `sanitizePositionMarkerSize`), `src/market/hyperliquidMarkers.ts`, `src/market/marketSemanticColors.ts`, `src/market/positionWallet.ts` + `src/PositionWalletControl.tsx` (wallet), `src/market/lighterFills.ts` (Lighter trades → the same fill pipeline) | `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx` (gear on the `HeaderIndicatorsMenu.tsx` row) |
 | Aggregated Liquidations bars | Fixed / semantic | None — fixed long/short pair; only source and pane position are settings | `src/market/aggregatedLiquidationsColors.ts`, `src/market/aggregatedLiquidationsSettings.ts` | `src/market/AggregatedLiquidationsSettingsDialog.tsx` |
@@ -41,6 +42,7 @@ Granularity means "what the user can style independently", not the number of ren
 | Stop Loss Levels (MarketLens L4 `tpsl` channel `stop_losses`, resting trigger orders) | Background / fill (bar histogram) | Color, Opacity per side ("closes long" / "closes short"); max bar width (5–100 %); same object category as the liquidation profile | `src/market/liquidationLevelsSettings.ts`, `src/market/priceLevelsKind.ts`, `src/market/tpslLevelsFeed.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `stop-loss`) |
 | Take Profit Levels (MarketLens L4 `tpsl` channel `take_profits`) | Background / fill (bar histogram) | Same as Stop Loss Levels, independently persisted | `src/market/liquidationLevelsSettings.ts`, `src/market/priceLevelsKind.ts`, `src/market/tpslLevelsFeed.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `take-profit`) |
 | RSI threshold colors + glow | Fixed / semantic | None — fixed semantic pair, glow is a visibility toggle | `src/market/rsiLineColors.ts`, `src/market/rsi.ts` (`thresholdGlow`) | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` |
+| Rolling VWAP distance level colors + glow | Fixed / semantic | None — the same fixed semantic pair in the agreed VWAP direction on the signed distance (green at/above the nonnegative upper level, red at/below the nonpositive lower), Threshold Glow is a visibility toggle | `src/market/rollingVwapDistanceLineColors.ts`, `src/market/rollingVwapDistance.ts` (`thresholdGlow`) | `src/market/RollingVwapDistanceSettingsDialog.tsx` |
 | Current price line | Fixed / semantic | None — theme foreground @ 50%, dashed, 1px | `src/market/btcPerpetualCurrentPriceLineOptions.ts` | — |
 | Selection outlines, handles, hover chrome | Fixed / semantic | None — shared geometry/`drawingCursor`, fixed handle alpha (chart chrome, never user-styled); overlay indicator selection is drawn by `src/market/overlayIndicatorSelectionHalo.ts` (own line color, fixed halo alpha) and the Aggregated Liquidations pane rim, never by writing series options | `src/market/lineColors.ts` (`LINE_HANDLE_FILL_OPACITY`), `src/market/rectangleColors.ts` (`RECTANGLE_HANDLE_FILL_OPACITY`), `src/market/drawingCursor.ts`, `src/market/overlayIndicatorSelectionHalo.ts` | — |
 
@@ -88,7 +90,7 @@ These per-object differences are intentional (W7): MUST NOT be flattened by copy
 
 **One width control (MUST).** Stroke width comes from `LineChartStrokeSelectFields` (`src/widgetSettings/LineChartStrokeSelectFields.tsx`) over `LINE_CHART_STROKE_WIDTHS` in `src/market/lineChartStroke.ts` (1–4px, `DEFAULT_LINE_CHART_STROKE_WIDTH`). Do not introduce a competing width toggle or width range.
 
-**Defaults (MUST).** Starting styles come from `src/market/marketStylePalette.ts`: `MARKET_STYLE_PALETTE`, `MARKET_STYLE_OPACITY_PERCENT` (`full` / `secondary` / `fill`) and `marketStyleRoleDefault(role)`; multi-series lines use `MARKET_STYLE_MULTI_LINE_SHADES` / `MARKET_STYLE_DUAL_LINE_SHADES`, volatility bands use `MARKET_STYLE_ROLLING_BAND_SHADES`. Feature files MUST NOT declare new hex literals — import palette values. Semantic colors that carry meaning are an explicit exception to the grayscale defaults; the shared pair is defined once in `marketSemanticColors.ts` (`#22C55E` positive/buy/short-liquidation, `#EF4444` negative/sell/long-liquidation, identical in every theme). The exceptions are candle up/down (`btcPerpetualCandleColors.ts` — default `#DBDBDB` / `#808080`, overridable only through the global candle appearance exception above), buy/sell position markers (`positionMarkers.ts`), Aggregated Liquidations (`aggregatedLiquidationsColors.ts` — `LIQUIDATION_LONG_COLOR` = `#EF4444` for long liquidations, `LIQUIDATION_SHORT_COLOR` = `#22C55E` for short liquidations) and RSI threshold colors (`rsiLineColors.ts` — the same fixed pair as markers and liquidations). These objects carry their own fixed source or the documented candle preference; they MUST NOT be restyled through the neutral palette roles, the shared semantic pair MUST NOT be redefined per theme, and candles remain the only one with a user color preference. The RSI threshold glow reuses those colors at a fixed opacity behind a visibility toggle, not a user color picker. RSI level price lines (overbought/mid/oversold) use internal `dashed` chrome, are not user-configurable, and are outside the `Line`/`Dot` vocabulary.
+**Defaults (MUST).** Starting styles come from `src/market/marketStylePalette.ts`: `MARKET_STYLE_PALETTE`, `MARKET_STYLE_OPACITY_PERCENT` (`full` / `secondary` / `fill`) and `marketStyleRoleDefault(role)`; multi-series lines use `MARKET_STYLE_MULTI_LINE_SHADES` / `MARKET_STYLE_DUAL_LINE_SHADES`, volatility bands use `MARKET_STYLE_ROLLING_BAND_SHADES`. Feature files MUST NOT declare new hex literals — import palette values. Semantic colors that carry meaning are an explicit exception to the grayscale defaults; the shared pair is defined once in `marketSemanticColors.ts` (`#22C55E` positive/buy/short-liquidation, `#EF4444` negative/sell/long-liquidation, identical in every theme). The exceptions are candle up/down (`btcPerpetualCandleColors.ts` — default `#DBDBDB` / `#808080`, overridable only through the global candle appearance exception above), buy/sell position markers (`positionMarkers.ts`), Aggregated Liquidations (`aggregatedLiquidationsColors.ts` — `LIQUIDATION_LONG_COLOR` = `#EF4444` for long liquidations, `LIQUIDATION_SHORT_COLOR` = `#22C55E` for short liquidations), RSI threshold colors (`rsiLineColors.ts` — the same fixed pair as markers and liquidations) and the Rolling VWAP distance level pair (`rollingVwapDistance.ts` / `rollingVwapDistanceLineColors.ts` — the same semantic pair in the agreed VWAP direction on the signed distance, green at/above the nonnegative upper level and red at/below the nonpositive lower, used for the per-point line color and for the two one-sided fills at the fixed 25 % RSI-style fill opacity, with a wash at a level painting nothing because it is a zero-height baseline, plus palette-secondary dashed level lines). These objects carry their own fixed source or the documented candle preference; they MUST NOT be restyled through the neutral palette roles, the shared semantic pair MUST NOT be redefined per theme, and candles remain the only one with a user color preference. The RSI threshold glow reuses those colors at a fixed opacity behind a visibility toggle, not a user color picker. RSI level price lines (overbought/mid/oversold) use internal `dashed` chrome, are not user-configurable, and are outside the `Line`/`Dot` vocabulary.
 
 **Settings dialogs (MUST).** Every chart tool and indicator settings dialog follows the contract in [Settings dialogs](#settings-dialogs-must): one shell, one width scale, a transparent non-blackout overlay, one label vocabulary and draft → `Save` semantics. Do not build a second modal/popover shell, a second spacing scale or a live-commit dialog.
 
@@ -111,7 +113,7 @@ These per-object differences are intentional (W7): MUST NOT be flattened by copy
 | Commit vs discard | The popover never writes storage: it edits the dialog draft. Dismissing the popover keeps the edited draft; only the dialog decides (see [Settings dialogs](#settings-dialogs-must)) | `ColorOpacityField` + `*Draft` modules |
 | No click-through | The popover is portaled above the dialog; the dialog overlay is transparent but still receives pointer events, so a dismissing press can never reach the chart and create/move an object. Modal `Select`s inside a dialog are absorbed once by `isPointInsideDialogPanel` (`src/lib/dialogOutsideClick.ts`) | `src/components/ui/dialog.tsx` |
 
-**Where it may appear (MUST).** Only inside a chart settings dialog (today: `LineStyleDialog`, `RectangleFillStyleDialog`, `MarketIndicatorStyleDialog`, `FixedRangeVolumeProfileSettingsDialog`, `RollingVwapSettingsDialog`, `AnchoredVwapSettingsDialog`, `CandleColorsDialog`). Adding the popover directly to a header menu would need its own verified no-click-through story; do not assume the dialog contract transfers.
+**Where it may appear (MUST).** Only inside a chart settings dialog (today: `LineStyleDialog`, `RectangleFillStyleDialog`, `MarketIndicatorStyleDialog`, `FixedRangeVolumeProfileSettingsDialog`, `RollingVwapSettingsDialog`, `AnchoredVwapSettingsDialog`, `RollingVwapDistanceSettingsDialog`, `CandleColorsDialog`). Adding the popover directly to a header menu would need its own verified no-click-through story; do not assume the dialog contract transfers.
 
 ---
 
@@ -182,6 +184,7 @@ Shared behavior below applies to every drawing tool and to interactable indicato
 | Line geometry, lock/hidden, stroke color/opacity/width/style | `src/lineInstancesStorage.ts` | `0xdeck-widget-line-instances` | `sanitizeLineInstances` (`src/market/lineInstances.ts`) | `src/market/lineSeriesPrimitive.ts`, `src/market/lineColors.ts` |
 | FRVP range/rows/value area/extend-right, per-level line styles, per-direction histogram styles, max bar width and row fill | `src/fixedRangeVolumeProfileInstancesStorage.ts` | `0xdeck-widget-fixed-range-vp-instances` | `sanitizeFixedRangeVolumeProfileInstances` + `sanitizeFrvpInstanceHistogramStyles` (`src/market/frvpHistogramStyles.ts`) | `src/market/fixedRangeVolumeProfileSeriesPrimitive.ts`, `src/market/fixedRangeVolumeProfileRenderGeometry.ts` |
 | Rolling VWAP instances (period, band type, standard-deviation multipliers, percentage distances, per-band outline and Background colors/opacities/widths/line styles, center-line width/style, enabled/locked) | `src/rollingVwapInstancesStorage.ts` | `0xdeck-widget-rolling-vwap-instances` | `sanitizeRollingVwapInstances` → `sanitizeRollingVwapSettings` (`src/market/rollingVwapSettings.ts`); missing/invalid `bandType` ⇒ `stdev`, missing/invalid `bandPercentages` ⇒ 0 per band, a missing/invalid per-band Background ⇒ that band takes the legacy `fillColor` / `fillOpacity` seed | `src/market/rollingVwapChartSeries.ts` (native centre), `src/market/rollingVwapBandSeriesPrimitive.ts` (six outlines + three fills) |
+| Rolling VWAP distance source (instance / Automatic / explicit Standard window), standalone Rolling VWAP window (`fixedTimePeriod`, `minBars`), signed upper+lower percentage levels, Threshold Glow, distance-line color/opacity/width/style | `src/rollingVwapDistanceSettingsStorage.ts` | `0xdeck-widget-rolling-vwap-distance-settings` | `sanitizeRollingVwapDistanceSettings` (`src/market/rollingVwapDistance.ts`; per field, non-finite/numeric-string level ⇒ that field's default, a pair not anchored at zero ⇒ the default `+1 %/-1 %`, earlier unsigned `upperThresholdPercent`/`lowerThresholdPercent` ⇒ `+upper`/`-lower` and single `thresholdPercent` ⇒ `+t`/`-t`, window fields through `sanitizeRollingVwapSettings`, 0 % opacity kept) | `src/market/rollingVwapDistanceChartPane.ts` |
 | Anchored VWAP anchor, lock/hidden, line + band pair styles and fills | `src/anchoredVwapInstancesStorage.ts` | `0xdeck-widget-anchored-vwap-instances` | `sanitizeAnchoredVwapInstances` → `sanitizeAnchoredVwapDrawingSettings` (`src/market/anchoredVwapDrawingSettings.ts`) | `src/market/anchoredVwapDrawingChartSeries.ts`, `src/market/anchoredVwapBandFillSeriesPrimitive.ts` |
 | Indicator line styles, per-series time-based VWAP line styles + time-based VWAP band background | `src/marketIndicatorPresentationStorage.ts` | `0xdeck-widget-market-indicator-presentation` | `sanitizeMarketIndicatorPresentation` (flat fields + `series`) + `sanitizeLineChartStrokeStyle`, `sanitizeMarketStyleOpacityPercent` | `src/market/marketIndicatorPresentationApply.ts` |
 | RSI period / overbought / oversold / threshold glow | `src/marketRsiSettingsStorage.ts` | `0xdeck-widget-market-rsi-settings` | `sanitizeRsiSettings` (`src/market/rsi.ts`) | `src/market/rsiChartPane.ts` |
@@ -329,6 +332,114 @@ pipeline and every interaction stay exactly as they are.
   multiplier/percentage still suppresses the pair's outline and fill together.
   The nested fill geometry, draw order (fills behind candles/outlines/halos)
   and one-native-centre-plus-one-primitive architecture are unchanged.
+
+## Rolling VWAP distance pane (#288, MUST)
+
+A separately selectable `rolling-vwap-distance` indicator renders the signed
+percentage distance between each candle close and the existing Rolling VWAP
+centre in its own native pane.
+
+- **Formula.** Signed `100 * (close - centre) / centre` per candle: positive
+  while the price trades above the centre, negative while it trades below it
+  and exactly zero on the centre. `centre` is the
+  Rolling VWAP centre of the same
+  `computeRollingVwap`/`computeRollingVwapPointsForSettings` calculation that
+  renders a native centre `LineSeries`, including the resolved window, fixed
+  period, `minBars` and volume weighting. When the source instance renders its
+  centre series the pane reads that already-computed data (no second
+  derivation); otherwise — the standalone window, or an instance with no
+  rendered centre — it derives the same values on demand with that shared
+  calculation and the resolved settings. It never re-implements the
+  rolling-window math and never substitutes a session-based or anchored VWAP. A
+  missing/zero/non-finite centre drops that point instead of drawing a synthetic
+  zero.
+- **Pane and series order.** `chart.addPane()` → the upper `BaselineSeries`
+  wash, the lower `BaselineSeries` wash (`baseValue` = that level each) →
+  `LineSeries` last, so the distance line paints above both fills. Each fill
+  uses RSI's threshold treatment: `relativeGradient: false`, `lineVisible:
+  false`, `lastValueVisible: false`, `priceLineVisible: false`,
+  `crosshairMarkerVisible: false`, full opacity on the level-adjacent gradient
+  stop fading to 0 % towards the pane edge, and transparent stops on the other
+  side so only the side that exceeds its own level can paint. Two dashed
+  `IPriceLine`s mark the levels with `axisLabelVisible: false`, so only the
+  distance line's last-value badge remains on the right axis. Removal goes
+  through `chart.removeSeries`; no fixed pane index is used.
+  The pane registers the `rolling-vwap-distance` role
+  (`chartPaneRoles.ts`) on its line series, so header gear, double click, single
+  click selection, outside click and `Esc` use the shared paths.
+- **Source selection.** Three persisted choices, one active source each.
+  `sourceInstanceId` names one Rolling VWAP instance and that instance's own
+  `settings` drive the maths. `null` with `standardWindowSource: false` is the
+  documented Automatic default = first `enabled` Rolling VWAP instance in panel
+  order, else the first instance, else the pane's standalone window.
+  `standardWindowSource: true` (the explicit `Standard window` option, stored
+  with `sourceInstanceId: null`) always uses the pane's standalone window, even
+  while instances exist. The standalone window is derived on demand **only
+  while the pane is enabled** — no overlay series, no `bundle.rollingVwaps`
+  entry, no persisted instance and no instance-storage write. An explicit
+  instance selection is never silently switched: if it is deleted, the pane is
+  cleared and the panel shows the unavailable notice, never the standalone
+  window. The same explicit state applies when the selected instance's Rolling
+  VWAP window is not supported on the active interval (its own
+  `rollingVwapSettingsTimeframeCompatibility` reason is shown), and a standalone
+  window the active interval cannot support reports its own reason. Source
+  visibility (`enabled: false`) does not change the maths: an instance with no
+  rendered centre is derived from its own `settings`.
+- **Two signed percentage levels + fills.** Two independently editable,
+  persisted signed percentage levels (upper `+1 %`, lower `-1 %` by default)
+  mirror the RSI range around the zero anchor: at or above the nonnegative upper
+  level the line takes the semantic positive green (price that far above the
+  centre), at or below the nonpositive lower level the semantic negative red
+  (price that far below it), and anything strictly between — every value across
+  the zero crossing — stays on the neutral distance line color. The persisted
+  pair must satisfy `lower <= 0 <= upper`; any other pair (including the earlier
+  unsigned shapes) is migrated per the rules in **Persistence** and an invalid
+  pair falls back to the default `+1 % / -1 %`. The levels themselves are
+  inclusive, exactly like RSI's overbought/oversold points; a wash at a level
+  has zero height. Two one-sided native baseline fills (one per level,
+  `baseValue` = that level) paint only the side beyond its own level, so the
+  band between the levels is never painted. Colors are fixed/semantic (no
+  picker) at the same 25 % opacity RSI uses, the two dashed level lines are
+  palette-secondary chrome with `axisLabelVisible: false`, so the distance
+  line's last-value badge is the pane's only right-axis badge. Threshold Glow
+  (default on) is the visibility toggle for both washes, like RSI's glow.
+  Changing a level moves that fill's `baseValue`, moves its level line and
+  recolors the line's already-loaded points from the series' own data — no
+  candle refetch, no viewport reset and no centre re-derivation.
+- **Standalone Rolling VWAP window.** The pane owns the same Rolling VWAP time
+  window an overlay instance owns — Auto or a fixed days/hours/minutes period
+  plus the minimum-bars floor — sanitized by the shared
+  `sanitizeRollingVwapSettings` and computed by the shared
+  `computeRollingVwapPointsForSettings`. It is edited with the shared
+  `RollingVwapTimeWindowFields` component, the same controls the overlay dialog
+  renders, and used by the standalone source: Automatic with no instance, or the
+  explicit `Standard window` source, which is selectable even while instances
+  exist. The instance source keeps following that instance's own settings. The
+  standalone window is checked against the shared interval-compatibility table;
+  when the active interval cannot support it the pane is cleared with the same
+  explicit notice instead of drawing a different window. Matching settings
+  produce exactly the centre an overlay instance would render (unit-tested).
+- **Persistence.** `0xdeck-widget-rolling-vwap-distance-settings` stores
+  `{ sourceInstanceId, standardWindowSource, standardWindowSettings,
+  upperLevelPercent, lowerLevelPercent, thresholdGlow, lineColor,
+  lineOpacity, lineWidth, lineStyle }` per panel instance; reads sanitize per
+  field (non-finite or numeric-string levels ⇒ that field's default, a pair not
+  anchored at zero (`upper < 0` or `lower > 0`) ⇒ the default `+1 % / -1 %`,
+  window fields through `sanitizeRollingVwapSettings`, 0 % opacity valid, glow
+  off only on an explicit `false`). Earlier unsigned records keep their
+  magnitudes: `upperThresholdPercent`/`lowerThresholdPercent` migrate to
+  `+upper`/`-lower`, and a single `thresholdPercent` to `+t`/`-t`. An explicit `standardWindowSource` clears the instance id so
+  one record never holds two sources. The dialog uses the shared `Dialog` +
+  `chartSettingsDialogLayout`, `ColorOpacityField`/`colorPickerPalette`,
+  `LineChartStrokeSelectFields` and `RollingVwapTimeWindowFields`, with draft →
+  `Save`.
+- **Cost.** Only while enabled: two extra native baseline fills + line, no
+  primitive, no per-paint history walk in this repository, and no new chart
+  history/context request. With a rendered source instance the centre is read
+  from its existing series rather than computed a second time. The standalone source adds one
+  Rolling-VWAP-equivalent derivation per history apply and per live tick — the
+  same O(N log N) candle normalize plus O(N) window walk one instance costs — so
+  its cost matches one instance; with the pane disabled it does nothing.
 
 ## Live price-level profiles (#280, MUST)
 
@@ -515,7 +626,7 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 |----|-----|------------------|--------------------------|
 | P1 | History application derives and writes indicator/instance series even when the object is not rendered (inactive indicator, disabled/hidden instance) | `src/market/applyChartHistorySeries.ts:39-60` writes the candle, 5 EMA and 5 session VWAP levels (21 native `setData` calls) plus every Rolling and Anchored instance, and RSI when its pane exists | Panning back and restoring a deep viewport pay full-series derivation and native updates for objects the user cannot see; measured page and restore cost grows with loaded N — owned by the open history-application task (#264) |
 
-At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object.
+#288 adds no gap: the distance pane uses native series only, exposes the line style plus non-style source, level, glow and standalone-window settings, and reuses the shared Rolling VWAP centre calculation — the source instance's rendered series when present, otherwise an on-demand derivation of the same calculation for the resolved settings — instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object.
 
 ---
 
@@ -532,13 +643,13 @@ At base `6544e96` one gap is open: **P1**, the inactive-object derivation contra
 | Cross-tool selection & pointer arbitration | `src/market/drawingSelection.ts`, `src/market/drawingPointerArbitration.ts` |
 | Overlay indicator single-click selection + feedback | `src/market/overlayIndicatorSelection.ts`, `src/market/overlayIndicatorSelectionHalo.ts` |
 | Settings target + hit test + pane double-click | `src/market/chartObjectSettingsTypes.ts`, `chartObjectSettingsHitTest.ts`, `chartObjectSettingsPanePointer.ts` |
-| Pane element registry (candle / RSI / liquidations) | `src/market/chartPaneRoles.ts`, `src/market/candlePane.ts` |
+| Pane element registry (candle / RSI / liquidations / Rolling VWAP distance) | `src/market/chartPaneRoles.ts`, `src/market/candlePane.ts` |
 | Hover cursor mapping | `src/market/drawingCursor.ts` (`resolveDrawingCursor`, `updateDrawingCursor`) |
 | Empty-space deselect on non-candle panes | `src/market/drawingPaneDeselect.ts` |
 | Keyboard ownership | `src/market/rectangleKeyboardScope.ts` |
 | Navigation lock application | `src/market/chartDrawingInteractionMode.ts` |
 | Per-tool interactions | `rectangleInteraction.ts`, `lineInteraction.ts`, `fixedRangeVolumeProfileInteraction.ts`, `anchoredVwapDrawingInteraction.ts` |
-| Settings dialogs | `src/widgetSettings/LineStyleDialog.tsx`, `RectangleFillStyleDialog.tsx`, `MarketIndicatorStyleDialog.tsx`, `FixedRangeVolumeProfileSettingsDialog.tsx`, `CandleColorsDialog.tsx`, `src/market/RollingVwapSettingsDialog.tsx`, `src/market/AnchoredVwapSettingsDialog.tsx`, `src/market/AggregatedLiquidationsSettingsDialog.tsx`, `src/market/LiquidationLevelsSettingsDialog.tsx`, `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx`, `src/components/ui/dialog.tsx` |
+| Settings dialogs | `src/widgetSettings/LineStyleDialog.tsx`, `RectangleFillStyleDialog.tsx`, `MarketIndicatorStyleDialog.tsx`, `FixedRangeVolumeProfileSettingsDialog.tsx`, `CandleColorsDialog.tsx`, `src/market/RollingVwapSettingsDialog.tsx`, `src/market/RollingVwapDistanceSettingsDialog.tsx`, `src/market/AnchoredVwapSettingsDialog.tsx`, `src/market/AggregatedLiquidationsSettingsDialog.tsx`, `src/market/LiquidationLevelsSettingsDialog.tsx`, `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx`, `src/components/ui/dialog.tsx` |
 | Dialog width/spacing + non-blackout overlay | `src/widgetSettings/chartSettingsDialogLayout.ts` (`CHART_SETTINGS_DIALOG_CONTENT_CLASS`, `CHART_SETTINGS_DIALOG_OVERLAY_CLASS`, `CHART_SETTINGS_DIALOG_BODY_CLASS`) |
 | Dialog draft/diff/sanitize logic | `src/widgetSettings/lineStyleDraft.ts`, `rectangleFillStyleDraft.ts`, `marketIndicatorStyleDraft.ts`, `fixedRangeVolumeProfileSettingsDraft.ts`, `src/market/aggregatedLiquidationsSettingsDraft.ts` |
 | Global candle appearance preference | `src/market/candleColors.ts`, `src/market/useCandleColors.ts`, `src/AppearanceMenu.tsx`, `src/widgetSettings/CandleColorsDialog.tsx` |

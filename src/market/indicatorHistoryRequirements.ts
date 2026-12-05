@@ -198,8 +198,9 @@ export function resolveIndicatorHistoryRequirements(
         // Instance-level requirements are resolved below.
         break
       case 'rsi':
-        // RSI is computed from the candles already loaded for the chart; it
-        // never fetches its own history.
+      case 'rolling-vwap-distance':
+        // Computed from the candles/source centre already loaded for the
+        // chart; neither fetches its own history.
         break
       case 'aggregated-liquidations':
       case 'liquidation-levels':

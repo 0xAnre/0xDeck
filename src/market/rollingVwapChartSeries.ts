@@ -89,6 +89,13 @@ export type { RollingVwapBandStyle }
 export type RollingVwapChartSeriesBundle = {
   center: ISeriesApi<'Line'>
   bands: RollingVwapBandSeriesAttachment
+  /**
+   * Last centre point this bundle applied. Kept so consumers that reuse the
+   * existing VWAP calculation (the Rolling VWAP distance pane) can read the live
+   * centre in O(1) instead of copying the whole series through `data()` per
+   * tick. Absent on older/fake bundles; callers must treat `undefined` as null.
+   */
+  lastCenterPoint?: { time: number; value: number } | null
 }
 
 /** Applies each band pair's own Background color + opacity to its fill. */
@@ -212,7 +219,7 @@ export function createRollingVwapChartSeriesBundle(
     haloPart: null,
   })
 
-  return { center, bands }
+  return { center, bands, lastCenterPoint: null }
 }
 
 export function removeRollingVwapChartSeriesBundle(
@@ -275,17 +282,30 @@ export function applyRollingVwapChartInstancePresentation(
   })
 }
 
+function lastFiniteCenterPoint(
+  points: readonly RollingVwapPoint[],
+): { time: number; value: number } | null {
+  for (let index = points.length - 1; index >= 0; index -= 1) {
+    const point = points[index]
+    if (point.vwap === null || !Number.isFinite(point.vwap)) continue
+    return { time: point.time, value: point.vwap }
+  }
+  return null
+}
+
 export function setRollingVwapChartSeriesData(
   bundle: RollingVwapChartSeriesBundle,
   points: readonly RollingVwapPoint[],
 ): void {
   bundle.center.setData(rollingVwapPointsToLineData(points, 'vwap'))
   bundle.bands.setPoints(points)
+  bundle.lastCenterPoint = lastFiniteCenterPoint(points)
 }
 
 export function clearRollingVwapChartSeriesData(bundle: RollingVwapChartSeriesBundle): void {
   bundle.center.setData([])
   bundle.bands.setPoints([])
+  bundle.lastCenterPoint = null
 }
 
 export function updateRollingVwapChartSeriesLast(
@@ -294,6 +314,10 @@ export function updateRollingVwapChartSeriesLast(
 ): void {
   bundle.center.update(rollingVwapPointToLinePoint(point, 'vwap'))
   bundle.bands.updateLastPoint(point)
+  bundle.lastCenterPoint =
+    point.vwap !== null && Number.isFinite(point.vwap)
+      ? { time: point.time, value: point.vwap }
+      : null
 }
 
 function bandPairVisible(instanceVisible: boolean, distance: number): boolean {

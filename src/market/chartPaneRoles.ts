@@ -11,7 +11,10 @@ import {
  * removed and reordered (Aggregated Liquidations `Top`/`Bottom`, RSI above a
  * bottom liquidations pane), so a fixed pane index is never safe.
  */
-export type ChartPaneRole = 'rsi' | 'aggregated-liquidations'
+export type ChartPaneRole =
+  | 'rsi'
+  | 'aggregated-liquidations'
+  | 'rolling-vwap-distance'
 
 export type ChartPaneElementRole = 'candle' | ChartPaneRole
 
@@ -100,7 +103,11 @@ export function resolveChartPaneElementRole(
   element: HTMLElement,
 ): ChartPaneElementRole | null {
   if (element === resolveCandlePaneElement(chart)) return 'candle'
-  for (const role of ['rsi', 'aggregated-liquidations'] as const) {
+  for (const role of [
+    'rsi',
+    'aggregated-liquidations',
+    'rolling-vwap-distance',
+  ] as const) {
     if (element === resolveChartPaneRoleElement(chart, role)) return role
   }
   return null
@@ -121,6 +128,10 @@ export function resolveChartPaneElementTargets(chart: IChartApi): ChartPaneEleme
   push('candle', resolveCandlePaneElement(chart))
   push('rsi', resolveChartPaneRoleElement(chart, 'rsi'))
   push('aggregated-liquidations', resolveChartPaneRoleElement(chart, 'aggregated-liquidations'))
+  push(
+    'rolling-vwap-distance',
+    resolveChartPaneRoleElement(chart, 'rolling-vwap-distance'),
+  )
   return targets
 }
 
