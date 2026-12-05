@@ -1,5 +1,5 @@
 import {
-  HistogramSeries,
+  BaselineSeries,
   LineSeries,
   LineStyle,
   type IChartApi,
@@ -20,9 +20,9 @@ import { lineChartStrokeStyleToChartLineStyle } from './lineChartStroke.ts'
 import { marketStyleColorWithOpacity } from './marketStylePalette.ts'
 import {
   computeRollingVwapDistancePoints,
-  ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT,
-  ROLLING_VWAP_DISTANCE_NEUTRAL_COLOR,
-  rollingVwapDistanceHistogramColor,
+  ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
+  ROLLING_VWAP_DISTANCE_BELOW_COLOR,
+  ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT,
   rollingVwapDistanceReferenceLineColor,
   rollingVwapDistanceValue,
   resolveRollingVwapDistanceSource,
@@ -42,10 +42,15 @@ import type { CandleInterval, MarketCandle } from './types.ts'
 
 /**
  * Rolling VWAP distance lives in its own native pane below the candles: one
- * histogram (same distance, from zero) plus one line (the absolute distance),
- * both native series. The pane is created with `chart.addPane()` and removed
- * through `chart.removeSeries` (its last series drops the pane), so nothing
- * here depends on pane indices.
+ * threshold-bounded fill (a native `BaselineSeries`, the RSI threshold wash)
+ * plus one prominent neutral distance line. The pane is created with
+ * `chart.addPane()` and removed through `chart.removeSeries` (its last series
+ * drops the pane), so nothing here depends on pane indices.
+ *
+ * The fill is a single native baseline whose `baseValue` is the persisted
+ * threshold. Values strictly above it take the semantic positive (green) top
+ * side, values strictly below it the semantic negative (red) bottom side, and
+ * exact equality is a zero-height baseline — no paint, no neutral colour.
  */
 
 /** Default share of the plot height, matching the RSI pane's relative sizing. */
@@ -58,18 +63,19 @@ const DISTANCE_PRICE_FORMAT = {
   minMove: 0.01,
 }
 
-/** Reference line title/axis label for one threshold. */
-export function rollingVwapDistanceThresholdLabel(thresholdPercent: number): string {
-  return `${thresholdPercent}%`
-}
-
 export type RollingVwapDistanceChartPaneBundle = {
   pane: IPaneApi<Time>
-  /** Histogram is created first so the distance line paints above it. */
-  histogram: ISeriesApi<'Histogram'>
+  /** Threshold-bounded fill, created first so the distance line paints above it. */
+  fill: ISeriesApi<'Baseline'>
   line: ISeriesApi<'Line'>
   referenceLine: IPriceLine
   settings: RollingVwapDistanceSettings
+  /**
+   * True while the fill/line hold at least one point. Lets the unavailable
+   * source path skip a redundant `setData([])` on every live tick once the
+   * pane is already empty.
+   */
+  hasData: boolean
   /**
    * Last source resolution this pane applied (`null` before the first hydrate).
    * Published on the chart container for browser verification only; it never
@@ -82,13 +88,56 @@ function distanceLineColor(settings: RollingVwapDistanceSettings): string {
   return marketStyleColorWithOpacity(settings.lineColor, settings.lineOpacity)
 }
 
-function histogramBaseColor(): string {
-  return marketStyleColorWithOpacity(
-    ROLLING_VWAP_DISTANCE_NEUTRAL_COLOR,
-    ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT,
-  )
+/** One gradient stop: the semantic threshold colour at the fixed fill opacity. */
+function thresholdFillColor(
+  color: string,
+  opacityPercent: number = ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT,
+): string {
+  return marketStyleColorWithOpacity(color, opacityPercent)
 }
 
+/**
+ * Native BaselineSeries whose fill spans exactly between the distance trace and
+ * `baseValue` (the threshold).
+ *
+ * Gradient orientation (`relativeGradient: false`) matches RSI: `topFillColor1`
+ * sits at the pane top, `topFillColor2` at `baseValue`, `bottomFillColor1` at
+ * `baseValue` and `bottomFillColor2` at the pane bottom. The 25 % opacity
+ * therefore sits on the threshold-adjacent stop and fades to 0 % towards the
+ * pane edge. The opposite side's stops are always transparent, so only the
+ * side that actually exceeds the threshold can paint.
+ */
+function createThresholdFillSeries(
+  pane: IPaneApi<Time>,
+  thresholdPercent: number,
+): ISeriesApi<'Baseline'> {
+  const aboveFill = thresholdFillColor(ROLLING_VWAP_DISTANCE_ABOVE_COLOR)
+  const aboveTransparent = thresholdFillColor(ROLLING_VWAP_DISTANCE_ABOVE_COLOR, 0)
+  const belowFill = thresholdFillColor(ROLLING_VWAP_DISTANCE_BELOW_COLOR)
+  const belowTransparent = thresholdFillColor(ROLLING_VWAP_DISTANCE_BELOW_COLOR, 0)
+  return pane.addSeries(BaselineSeries, {
+    baseValue: { type: 'price', price: thresholdPercent },
+    relativeGradient: false,
+    topFillColor1: aboveTransparent,
+    topFillColor2: aboveFill,
+    bottomFillColor1: belowFill,
+    bottomFillColor2: belowTransparent,
+    topLineColor: aboveTransparent,
+    bottomLineColor: belowTransparent,
+    lineVisible: false,
+    lastValueVisible: false,
+    priceLineVisible: false,
+    crosshairMarkerVisible: false,
+    pointMarkersVisible: false,
+    priceFormat: DISTANCE_PRICE_FORMAT,
+  })
+}
+
+/**
+ * Dashed secondary-palette reference line at the threshold. `axisLabelVisible`
+ * is false exactly like RSI's level lines, so the distance line's last-value
+ * badge is the pane's only right-axis badge.
+ */
 function createReferenceLine(
   line: ISeriesApi<'Line'>,
   thresholdPercent: number,
@@ -98,9 +147,7 @@ function createReferenceLine(
     color: rollingVwapDistanceReferenceLineColor(),
     lineWidth: 1,
     lineStyle: LineStyle.Dashed,
-    axisLabelVisible: true,
-    // The axis label already prints the formatted threshold value; a constant
-    // title names it once instead of duplicating "5% 5.00%".
+    axisLabelVisible: false,
     title: 'Threshold',
   })
 }
@@ -123,15 +170,9 @@ export function createRollingVwapDistanceChartPane(
     ),
   )
 
-  const histogram = pane.addSeries(HistogramSeries, {
-    base: 0,
-    color: histogramBaseColor(),
-    priceLineVisible: false,
-    lastValueVisible: false,
-    priceFormat: DISTANCE_PRICE_FORMAT,
-  })
-  // Created after the histogram: later series paint on top, so the distance
-  // line stays readable where the bars reach it.
+  const fill = createThresholdFillSeries(pane, sanitized.thresholdPercent)
+  // Created after the fill: later series paint on top, so the distance line
+  // stays readable above the threshold area.
   const line = pane.addSeries(LineSeries, {
     color: distanceLineColor(sanitized),
     lineWidth: sanitized.lineWidth,
@@ -148,18 +189,20 @@ export function createRollingVwapDistanceChartPane(
 
   return {
     pane,
-    histogram,
+    fill,
     line,
     referenceLine: createReferenceLine(line, sanitized.thresholdPercent),
     settings: sanitized,
+    hasData: false,
     lastResolution: null,
   }
 }
 
 /**
- * Apply line+threshold presentation in place. The histogram is recoloured by
- * re-sending its data (its colours are per point), which callers do through
- * `applyRollingVwapDistanceHistory` after this.
+ * Apply line + threshold presentation in place. A threshold change only moves
+ * the native baseline's `baseValue` and the reference line; the already-loaded
+ * fill/line data stays exactly as it is, so no candle refetch and no viewport
+ * reset are needed.
  */
 export function applyRollingVwapDistanceSettings(
   bundle: RollingVwapDistanceChartPaneBundle,
@@ -167,7 +210,9 @@ export function applyRollingVwapDistanceSettings(
 ): void {
   const sanitized = sanitizeRollingVwapDistanceSettings(settings)
   bundle.settings = sanitized
-  bundle.histogram.applyOptions({ color: histogramBaseColor() })
+  bundle.fill.applyOptions({
+    baseValue: { type: 'price', price: sanitized.thresholdPercent },
+  })
   bundle.line.applyOptions({
     color: distanceLineColor(sanitized),
     lineWidth: sanitized.lineWidth,
@@ -179,18 +224,7 @@ export function applyRollingVwapDistanceSettings(
   })
 }
 
-function toHistogramPoint(
-  point: RollingVwapDistancePoint,
-  thresholdPercent: number,
-) {
-  return {
-    time: point.time as UTCTimestamp,
-    value: point.value,
-    color: rollingVwapDistanceHistogramColor(point.value, thresholdPercent),
-  }
-}
-
-function toLinePoint(point: RollingVwapDistancePoint) {
+function toDistancePoint(point: RollingVwapDistancePoint) {
   return { time: point.time as UTCTimestamp, value: point.value }
 }
 
@@ -198,16 +232,21 @@ export function setRollingVwapDistanceData(
   bundle: RollingVwapDistanceChartPaneBundle,
   points: readonly RollingVwapDistancePoint[],
 ): void {
-  const threshold = bundle.settings.thresholdPercent
-  bundle.histogram.setData(points.map((point) => toHistogramPoint(point, threshold)))
-  bundle.line.setData(points.map(toLinePoint))
+  const lineData = points.map(toDistancePoint)
+  bundle.fill.setData(lineData)
+  bundle.line.setData(lineData)
+  bundle.hasData = lineData.length > 0
 }
 
 export function clearRollingVwapDistanceData(
   bundle: RollingVwapDistanceChartPaneBundle,
 ): void {
-  bundle.histogram.setData([])
+  // An already-cleared pane has nothing to clear: the unavailable-source live
+  // path must not re-send `setData([])` on every tick.
+  if (!bundle.hasData) return
+  bundle.fill.setData([])
   bundle.line.setData([])
+  bundle.hasData = false
 }
 
 /** Live candles only move the last distance value; history stays untouched. */
@@ -216,10 +255,9 @@ export function updateRollingVwapDistanceLiveData(
   point: RollingVwapDistancePoint | null,
 ): void {
   if (point === null) return
-  bundle.histogram.update(
-    toHistogramPoint(point, bundle.settings.thresholdPercent),
-  )
-  bundle.line.update(toLinePoint(point))
+  bundle.fill.update(toDistancePoint(point))
+  bundle.line.update(toDistancePoint(point))
+  bundle.hasData = true
 }
 
 /** Finite, positive centre values only; whitespace points are skipped. */
@@ -455,14 +493,15 @@ export function rollingVwapDistancePaneHeightShare(
 }
 
 /**
- * Remove both native series. Removing a pane's last series also removes that
- * pane, while the candle pane and every other overlay stay untouched.
+ * Remove the threshold fill and the distance line. Removing a pane's last
+ * series also removes that pane, while the candle pane and every other overlay
+ * stay untouched.
  */
 export function removeRollingVwapDistancePane(
   chart: IChartApi,
   bundle: RollingVwapDistanceChartPaneBundle,
 ): void {
-  chart.removeSeries(bundle.histogram)
+  chart.removeSeries(bundle.fill)
   unregisterChartPaneRoleSeries(chart, 'rolling-vwap-distance', bundle.line)
   chart.removeSeries(bundle.line)
 }

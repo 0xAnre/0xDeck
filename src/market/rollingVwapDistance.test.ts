@@ -4,12 +4,10 @@ import {
   DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_PERCENT,
   ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
   ROLLING_VWAP_DISTANCE_BELOW_COLOR,
-  ROLLING_VWAP_DISTANCE_NEUTRAL_COLOR,
-  ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT,
+  ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT,
   computeRollingVwapDistancePoints,
   createDefaultRollingVwapDistanceSettings,
   createRollingVwapDistanceStandardWindowSettings,
-  rollingVwapDistanceHistogramColor,
   rollingVwapDistanceReferenceLineColor,
   rollingVwapDistanceThresholdState,
   rollingVwapDistanceUnavailableNotice,
@@ -25,6 +23,12 @@ import {
 } from './rollingVwap.ts'
 import { createDefaultRollingVwapSettings } from './rollingVwapSettings.ts'
 import { createRollingVwapInstance } from './rollingVwapInstances.ts'
+import { MARKET_INDICATOR_DEFINITIONS } from './indicators.ts'
+import { rollingVwapSettingsSupportedOnInterval } from './rollingVwapMinimumTimeframe.ts'
+import {
+  MARKET_SEMANTIC_NEGATIVE_COLOR,
+  MARKET_SEMANTIC_POSITIVE_COLOR,
+} from './marketSemanticColors.ts'
 import { MARKET_STYLE_DEFAULTS, MARKET_STYLE_OPACITY_PERCENT, marketStyleColorWithOpacity } from './marketStylePalette.ts'
 import { marketStyleRoleDefault } from './marketStylePalette.ts'
 import type { MarketCandle } from './types.ts'
@@ -158,22 +162,26 @@ describe('rollingVwapDistance threshold classification', () => {
     assert.equal(rollingVwapDistanceThresholdState(0, 0), 'equal')
   })
 
-  it('folds the fixed semantic colors with the fixed histogram opacity', () => {
-    const above = marketStyleColorWithOpacity(
-      ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
-      ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT,
+  it('uses the fixed semantic pair at the RSI-style threshold fill opacity', () => {
+    assert.equal(ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT, 25)
+    assert.equal(ROLLING_VWAP_DISTANCE_ABOVE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR)
+    assert.equal(ROLLING_VWAP_DISTANCE_BELOW_COLOR, MARKET_SEMANTIC_NEGATIVE_COLOR)
+    assert.equal(
+      marketStyleColorWithOpacity(
+        ROLLING_VWAP_DISTANCE_ABOVE_COLOR,
+        ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT,
+      ),
+      marketStyleColorWithOpacity(MARKET_SEMANTIC_POSITIVE_COLOR, 25),
     )
-    const below = marketStyleColorWithOpacity(
-      ROLLING_VWAP_DISTANCE_BELOW_COLOR,
-      ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT,
+    assert.equal(
+      marketStyleColorWithOpacity(
+        ROLLING_VWAP_DISTANCE_BELOW_COLOR,
+        ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT,
+      ),
+      marketStyleColorWithOpacity(MARKET_SEMANTIC_NEGATIVE_COLOR, 25),
     )
-    const equal = marketStyleColorWithOpacity(
-      ROLLING_VWAP_DISTANCE_NEUTRAL_COLOR,
-      ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT,
-    )
-    assert.equal(rollingVwapDistanceHistogramColor(6, 5), above)
-    assert.equal(rollingVwapDistanceHistogramColor(4, 5), below)
-    assert.equal(rollingVwapDistanceHistogramColor(5, 5), equal)
+    // Equality paints nothing (zero-height baseline), so no neutral colour exists.
+    assert.equal(rollingVwapDistanceThresholdState(5, 5), 'equal')
   })
 
   it('uses the secondary palette role for the reference line', () => {
@@ -267,6 +275,18 @@ describe('rollingVwapDistance source resolution', () => {
     )
     // No add-an-instance notice any more: Automatic always has a source.
     assert.equal(rollingVwapDistanceUnavailableNotice(resolution), null)
+  })
+
+  it('supports the standard window on every interval where the indicator is offered', () => {
+    const standard = createRollingVwapDistanceStandardWindowSettings()
+    const definition = MARKET_INDICATOR_DEFINITIONS['rolling-vwap-distance']
+    for (const interval of definition.supportedIntervals) {
+      assert.equal(
+        rollingVwapSettingsSupportedOnInterval(standard.fixedTimePeriod, interval),
+        true,
+        interval,
+      )
+    }
   })
 
   it('uses the standard window only when Automatic has no instance', () => {

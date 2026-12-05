@@ -651,8 +651,8 @@ function publishCandleSeriesColorOptions(
 /**
  * Mirror the Rolling VWAP distance pane's actual series state onto the chart
  * container for browser tests (the chart body is canvas-only). Reports the
- * stored source/threshold and the live line/histogram data, never a preference.
- * No visual or pointer behaviour.
+ * stored source/threshold and the live line/threshold-fill data, never a
+ * preference. No visual or pointer behaviour.
  */
 function rollingVwapDistanceSourceKindLabel(
   resolution: RollingVwapDistanceSourceResolution | null,
@@ -681,17 +681,19 @@ function publishRollingVwapDistancePaneAttributes(
     return
   }
   const threshold = pane.settings.thresholdPercent
+  // The histogram is gone: classify the distance line's own points against the
+  // persisted threshold. Equality is still reported separately.
+  const lineData = pane.line.data()
   let above = 0
   let below = 0
   let equal = 0
-  for (const point of pane.histogram.data()) {
+  for (const point of lineData) {
     if (!('value' in point)) continue
     const state = rollingVwapDistanceThresholdState(point.value, threshold)
     if (state === 'above') above += 1
     else if (state === 'below') below += 1
     else equal += 1
   }
-  const lineData = pane.line.data()
   const last = lineData[lineData.length - 1]
   container.dataset.rollingVwapDistanceSource =
     pane.settings.sourceInstanceId ?? 'automatic'
@@ -2427,8 +2429,9 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       saveWidgetRollingVwapDistanceSettings(panelId, sanitized)
       const bundle = seriesRef.current
       if (!bundle?.rollingVwapDistance) return
-      // Threshold changes recolour the already-loaded histogram and move the
-      // reference line; they never refetch candles or reset the viewport.
+      // Threshold changes move the fill's baseValue and the reference line over
+      // the already-loaded points; they never refetch candles or reset the
+      // viewport.
       applyRollingVwapDistanceSettings(bundle.rollingVwapDistance, sanitized)
       applyRollingVwapDistanceHistory(
         bundle,

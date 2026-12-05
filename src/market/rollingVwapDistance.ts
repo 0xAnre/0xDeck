@@ -29,7 +29,6 @@ import {
 import {
   MARKET_STYLE_DEFAULTS,
   MARKET_STYLE_OPACITY_PERCENT,
-  MARKET_STYLE_PALETTE,
   isMarketStyleHexColor,
   isMarketStyleOpacityPercent,
   marketStyleColorWithOpacity,
@@ -55,17 +54,19 @@ export const ROLLING_VWAP_DISTANCE_INDICATOR_ID = 'rolling-vwap-distance'
 /** Proposed default threshold: every strictly positive distance is "above". */
 export const DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_PERCENT = 0
 
-/** Histogram threshold colours are fixed/semantic, like the RSI threshold pair. */
+/** Threshold fill colours are fixed/semantic, like the RSI threshold pair. */
 export const ROLLING_VWAP_DISTANCE_ABOVE_COLOR = MARKET_SEMANTIC_POSITIVE_COLOR
 
 export const ROLLING_VWAP_DISTANCE_BELOW_COLOR = MARKET_SEMANTIC_NEGATIVE_COLOR
 
-/** Exact-equality bars are neutral (palette gray), never green or red. */
-export const ROLLING_VWAP_DISTANCE_NEUTRAL_COLOR = MARKET_STYLE_PALETTE.medium
-
-/** Fixed histogram opacity: the bars sit behind the distance line. */
-export const ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT =
-  MARKET_STYLE_OPACITY_PERCENT.secondary
+/**
+ * Fixed opacity for the threshold-bounded fill, matching RSI's threshold wash
+ * (`RSI_THRESHOLD_FILL_OPACITY_PERCENT`). The pane's gradient puts this opacity
+ * on the threshold-adjacent stop and fades to 0 % towards the pane edge. Exact
+ * equality is a zero-height baseline, so there is no neutral fill colour.
+ */
+export const ROLLING_VWAP_DISTANCE_THRESHOLD_FILL_OPACITY_PERCENT =
+  MARKET_STYLE_OPACITY_PERCENT.fill
 
 export type RollingVwapDistanceThresholdState = 'above' | 'below' | 'equal'
 
@@ -75,7 +76,7 @@ export type RollingVwapDistanceSettings = {
    * VWAP instance in panel order, else the first instance.
    */
   sourceInstanceId: string | null
-  /** Nonnegative percentage distance; bars above it are green, below it red. */
+  /** Nonnegative percentage distance; the fill above it is green, below it red. */
   thresholdPercent: number
   lineColor: string
   lineOpacity: number
@@ -197,21 +198,6 @@ export function rollingVwapDistanceThresholdState(
   return 'equal'
 }
 
-/** Fixed semantic histogram colour for one distance value. */
-export function rollingVwapDistanceHistogramColor(
-  value: number,
-  thresholdPercent: number,
-): string {
-  const state = rollingVwapDistanceThresholdState(value, thresholdPercent)
-  const color =
-    state === 'above'
-      ? ROLLING_VWAP_DISTANCE_ABOVE_COLOR
-      : state === 'below'
-        ? ROLLING_VWAP_DISTANCE_BELOW_COLOR
-        : ROLLING_VWAP_DISTANCE_NEUTRAL_COLOR
-  return marketStyleColorWithOpacity(color, ROLLING_VWAP_DISTANCE_HISTOGRAM_OPACITY_PERCENT)
-}
-
 /** Fixed reference-line colour (secondary palette role, dashed chrome). */
 export function rollingVwapDistanceReferenceLineColor(): string {
   const line = MARKET_STYLE_DEFAULTS.secondaryLine
@@ -240,7 +226,6 @@ export type RollingVwapDistanceAvailableSource =
       instance: RollingVwapInstance
       /** The instance's own settings; consulted only when deriving on demand. */
       settings: RollingVwapSettings
-      compatibility: RollingVwapTimeframeCompatibility & { supported: true }
     }
   | {
       available: true
@@ -253,7 +238,6 @@ export type RollingVwapDistanceAvailableSource =
       sourceKind: 'standard-window'
       instance: null
       settings: RollingVwapSettings
-      compatibility: RollingVwapTimeframeCompatibility & { supported: true }
     }
 
 export type RollingVwapDistanceSourceResolution =
@@ -262,7 +246,7 @@ export type RollingVwapDistanceSourceResolution =
       available: false
       automatic: boolean
       sourceKind: null
-      reason: 'source-missing' | 'interval-unsupported' | 'standard-window-unsupported'
+      reason: 'source-missing' | 'interval-unsupported'
       /** The resolved (or last selected) instance, when one exists. */
       instance: RollingVwapInstance | null
       compatibility: RollingVwapTimeframeCompatibility | null
@@ -273,7 +257,10 @@ export type RollingVwapDistanceSourceResolution =
  *
  * - Automatic (`null`): first enabled instance in panel order, else the first
  *   instance; with no instance at all the repository standard Rolling VWAP
- *   window, derived on demand (never persisted, never an overlay series).
+ *   window, derived on demand (never persisted, never an overlay series). The
+ *   standard Auto window is supported on every interval where this indicator is
+ *   offered, so that path has no separate unavailable state (pinned by a unit
+ *   test).
  * - Explicit id: that instance only. If it was deleted the result is
  *   `source-missing` (never a fallback to another instance). A source whose
  *   Rolling VWAP window is unsupported on the interval is unavailable.
@@ -287,30 +274,16 @@ export function resolveRollingVwapDistanceSource(
   const automatic = selectedId === null
 
   if (automatic && instances.length === 0) {
-    const standard = createRollingVwapDistanceStandardWindowSettings()
-    const compatibility = rollingVwapSettingsTimeframeCompatibility(
-      standard.fixedTimePeriod,
-      interval,
-    )
-    if (!compatibility.supported) {
-      // Only a genuinely unsupported standard window is unavailable; the pane
-      // then draws nothing and shows this reason (never "add an instance").
-      return {
-        available: false,
-        automatic,
-        sourceKind: null,
-        reason: 'standard-window-unsupported',
-        instance: null,
-        compatibility,
-      }
-    }
+    // The standard Auto window is supported on every interval where this
+    // indicator is offered: `rollingVwapAutoWindowMs` grows with the interval
+    // and each bucket's minimum interval stays at or below it (pinned by a unit
+    // test). There is therefore no separate "standard window unsupported" state.
     return {
       available: true,
       automatic,
       sourceKind: 'standard-window',
       instance: null,
-      settings: standard,
-      compatibility,
+      settings: createRollingVwapDistanceStandardWindowSettings(),
     }
   }
 
@@ -350,7 +323,6 @@ export function resolveRollingVwapDistanceSource(
     sourceKind: 'instance',
     instance,
     settings: instance.settings,
-    compatibility,
   }
 }
 
@@ -375,14 +347,6 @@ export function rollingVwapDistanceUnavailableNotice(
           : (rollingVwapTimeframeCompatibilityReason(resolution.compatibility) ??
             'is unavailable on this chart interval')
       return `Rolling VWAP distance: source ${label} ${reason}`
-    }
-    case 'standard-window-unsupported': {
-      const reason =
-        resolution.compatibility === null
-          ? 'is unavailable on this chart interval'
-          : (rollingVwapTimeframeCompatibilityReason(resolution.compatibility) ??
-            'is unavailable on this chart interval')
-      return `Rolling VWAP distance: the standard Rolling VWAP window ${reason}`
     }
     default: {
       const unreachable: never = resolution.reason

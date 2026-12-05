@@ -15,7 +15,7 @@ Every chart object in `src/market/` + `src/widgetSettings/` belongs to exactly o
 | **Line-type** — indicator lines, EMA/VWAP series, drawing lines, VWAP anchors, level lines | MUST | MUST | MUST | MUST | Only if the object renders a fill; then through the separate fill control below |
 | **Bands** — time-based VWAP bands, Anchored VWAP bands, Rolling VWAP volatility bands | MUST, **per band** when the object has more than one | MUST, per band | MUST, per band | MUST, per band | Only if the object renders a fill; then per band |
 | **Background / fill** — rectangle fill, band fills, FRVP histogram | MUST | MUST | Forbidden (stroke width) | Forbidden | This *is* the fill; keeps its own color + opacity pair. A bar-extent control (how far a bar reaches or how tall it is) is geometry, not stroke width; only the FRVP histogram exposes it today |
-| **Fixed / semantic** — candles (narrow global color exception below), position markers, Aggregated Liquidations bars, RSI threshold colors, Rolling VWAP distance threshold histogram + reference line, current price line | Forbidden, except the documented global candle rising/falling color exception | Forbidden | Forbidden | Forbidden | Forbidden |
+| **Fixed / semantic** — candles (narrow global color exception below), position markers, Aggregated Liquidations bars, RSI threshold colors, Rolling VWAP distance threshold fill + reference line, current price line | Forbidden, except the documented global candle rising/falling color exception | Forbidden | Forbidden | Forbidden | Forbidden |
 
 Granularity means "what the user can style independently", not the number of rendered series: a band pair that renders an upper and a lower line may share width and `Line`/`Dot` at pair level as long as each line keeps its own color and opacity, but it MUST NOT collapse into a single chart-wide record. Multi-series line *groups* (3 EMA, 2 EMA) intentionally expose one control set for the whole group and MUST say so in the dialog (`MarketIndicatorStyleDialog` "Chart lines" note, `lineStyleMixed`).
 
@@ -34,7 +34,7 @@ Granularity means "what the user can style independently", not the number of ren
 | Time-based VWAP band background | Background / fill | Color, Opacity (independent from the line record) | `src/market/sessionVwapBandFillStyle.ts`, `src/market/sessionVwapBandSeriesPrimitive.ts` | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` "Background" |
 | 3 EMA / 2 EMA | Line-type (group) | Color, Opacity, Width, Line/Dot for the group | `src/market/marketIndicatorSeriesColors.ts`, `src/market/marketStylePalette.ts` (`MARKET_STYLE_MULTI_LINE_SHADES`, `MARKET_STYLE_DUAL_LINE_SHADES`) | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` |
 | RSI line (+ period, overbought/oversold, threshold glow) | Line-type | Color, Opacity, Width, Line/Dot; range fields are non-style settings | `src/marketIndicatorPresentationStorage.ts`, `src/market/rsi.ts` | `src/widgetSettings/MarketIndicatorStyleDialog.tsx`, `src/market/rsiChartPane.ts` |
-| Rolling VWAP distance pane (distance line + threshold histogram) | Line-type | Distance line: Color, Opacity, Width, Line/Dot; source instance and nonnegative threshold are non-style settings. Histogram above/below/equal colours and the dashed threshold reference line are fixed semantic chrome (no picker) | `src/market/rollingVwapDistance.ts`, `src/market/rollingVwapDistanceChartPane.ts`, `src/rollingVwapDistanceSettingsStorage.ts` | `src/market/RollingVwapDistanceSettingsDialog.tsx` |
+| Rolling VWAP distance pane (distance line + threshold-bounded fill) | Line-type | Distance line: Color, Opacity, Width, Line/Dot; source instance and nonnegative threshold are non-style settings. The fill's above/below semantic colours and the dashed threshold reference line are fixed chrome (no picker); exact equality paints nothing | `src/market/rollingVwapDistance.ts`, `src/market/rollingVwapDistanceChartPane.ts`, `src/rollingVwapDistanceSettingsStorage.ts` | `src/market/RollingVwapDistanceSettingsDialog.tsx` |
 | Candles | Fixed / semantic | **Global Body / Border / Wick appearance only** — each part owns a rising/falling color pair, one visibility switch and one 0–100 opacity shared by that part's two directions; no width, line style, fill, per-direction opacity or per-panel/workspace/exchange override | `src/market/candleColors.ts` (defaults from `btcPerpetualCandleColors.ts`) | `src/AppearanceMenu.tsx` → `src/widgetSettings/CandleColorsDialog.tsx` |
 | Position markers | Fixed / semantic | **Size only** — user marker size `0.5×`–`3×` (step `0.25`, default `1×`); color, shape, position and visibility semantics fixed. The *source* (wallet exchange + address) is global header state, not a chart-object style | `src/market/positionMarkers.ts` (`POSITION_MARKER_SIZE_*`, `sanitizePositionMarkerSize`), `src/market/hyperliquidMarkers.ts`, `src/market/marketSemanticColors.ts`, `src/market/positionWallet.ts` + `src/PositionWalletControl.tsx` (wallet), `src/market/lighterFills.ts` (Lighter trades → the same fill pipeline) | `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx` (gear on the `HeaderIndicatorsMenu.tsx` row) |
 | Aggregated Liquidations bars | Fixed / semantic | None — fixed long/short pair; only source and pane position are settings | `src/market/aggregatedLiquidationsColors.ts`, `src/market/aggregatedLiquidationsSettings.ts` | `src/market/AggregatedLiquidationsSettingsDialog.tsx` |
@@ -89,7 +89,7 @@ These per-object differences are intentional (W7): MUST NOT be flattened by copy
 
 **One width control (MUST).** Stroke width comes from `LineChartStrokeSelectFields` (`src/widgetSettings/LineChartStrokeSelectFields.tsx`) over `LINE_CHART_STROKE_WIDTHS` in `src/market/lineChartStroke.ts` (1–4px, `DEFAULT_LINE_CHART_STROKE_WIDTH`). Do not introduce a competing width toggle or width range.
 
-**Defaults (MUST).** Starting styles come from `src/market/marketStylePalette.ts`: `MARKET_STYLE_PALETTE`, `MARKET_STYLE_OPACITY_PERCENT` (`full` / `secondary` / `fill`) and `marketStyleRoleDefault(role)`; multi-series lines use `MARKET_STYLE_MULTI_LINE_SHADES` / `MARKET_STYLE_DUAL_LINE_SHADES`, volatility bands use `MARKET_STYLE_ROLLING_BAND_SHADES`. Feature files MUST NOT declare new hex literals — import palette values. Semantic colors that carry meaning are an explicit exception to the grayscale defaults; the shared pair is defined once in `marketSemanticColors.ts` (`#22C55E` positive/buy/short-liquidation, `#EF4444` negative/sell/long-liquidation, identical in every theme). The exceptions are candle up/down (`btcPerpetualCandleColors.ts` — default `#DBDBDB` / `#808080`, overridable only through the global candle appearance exception above), buy/sell position markers (`positionMarkers.ts`), Aggregated Liquidations (`aggregatedLiquidationsColors.ts` — `LIQUIDATION_LONG_COLOR` = `#EF4444` for long liquidations, `LIQUIDATION_SHORT_COLOR` = `#22C55E` for short liquidations), RSI threshold colors (`rsiLineColors.ts` — the same fixed pair as markers and liquidations) and the Rolling VWAP distance threshold histogram (`rollingVwapDistance.ts` — the same semantic pair at 70 % for strictly above/below, palette `medium` for exact equality, plus a palette-secondary dashed reference line). These objects carry their own fixed source or the documented candle preference; they MUST NOT be restyled through the neutral palette roles, the shared semantic pair MUST NOT be redefined per theme, and candles remain the only one with a user color preference. The RSI threshold glow reuses those colors at a fixed opacity behind a visibility toggle, not a user color picker. RSI level price lines (overbought/mid/oversold) use internal `dashed` chrome, are not user-configurable, and are outside the `Line`/`Dot` vocabulary.
+**Defaults (MUST).** Starting styles come from `src/market/marketStylePalette.ts`: `MARKET_STYLE_PALETTE`, `MARKET_STYLE_OPACITY_PERCENT` (`full` / `secondary` / `fill`) and `marketStyleRoleDefault(role)`; multi-series lines use `MARKET_STYLE_MULTI_LINE_SHADES` / `MARKET_STYLE_DUAL_LINE_SHADES`, volatility bands use `MARKET_STYLE_ROLLING_BAND_SHADES`. Feature files MUST NOT declare new hex literals — import palette values. Semantic colors that carry meaning are an explicit exception to the grayscale defaults; the shared pair is defined once in `marketSemanticColors.ts` (`#22C55E` positive/buy/short-liquidation, `#EF4444` negative/sell/long-liquidation, identical in every theme). The exceptions are candle up/down (`btcPerpetualCandleColors.ts` — default `#DBDBDB` / `#808080`, overridable only through the global candle appearance exception above), buy/sell position markers (`positionMarkers.ts`), Aggregated Liquidations (`aggregatedLiquidationsColors.ts` — `LIQUIDATION_LONG_COLOR` = `#EF4444` for long liquidations, `LIQUIDATION_SHORT_COLOR` = `#22C55E` for short liquidations), RSI threshold colors (`rsiLineColors.ts` — the same fixed pair as markers and liquidations) and the Rolling VWAP distance threshold fill (`rollingVwapDistance.ts` — the same semantic pair at the fixed 25 % RSI-style fill opacity for strictly above/below, with exact equality painting nothing because it is a zero-height baseline, plus a palette-secondary dashed reference line). These objects carry their own fixed source or the documented candle preference; they MUST NOT be restyled through the neutral palette roles, the shared semantic pair MUST NOT be redefined per theme, and candles remain the only one with a user color preference. The RSI threshold glow reuses those colors at a fixed opacity behind a visibility toggle, not a user color picker. RSI level price lines (overbought/mid/oversold) use internal `dashed` chrome, are not user-configurable, and are outside the `Line`/`Dot` vocabulary.
 
 **Settings dialogs (MUST).** Every chart tool and indicator settings dialog follows the contract in [Settings dialogs](#settings-dialogs-must): one shell, one width scale, a transparent non-blackout overlay, one label vocabulary and draft → `Save` semantics. Do not build a second modal/popover shell, a second spacing scale or a live-commit dialog.
 
@@ -350,10 +350,16 @@ centre in its own native pane.
   rolling-window math and never substitutes a session-based or anchored VWAP. A
   missing/zero/non-finite centre drops that point instead of drawing a synthetic
   zero.
-- **Pane and series order.** `chart.addPane()` → `HistogramSeries` first (base
-  zero) → `LineSeries` second, so the distance line paints above the histogram.
-  A dashed `IPriceLine` on the line marks the threshold and carries an axis
-  label. Removal goes through `chart.removeSeries`; no fixed pane index is used.
+- **Pane and series order.** `chart.addPane()` → one native `BaselineSeries`
+  threshold fill first (`baseValue` = the persisted threshold) → `LineSeries`
+  second, so the distance line paints above the fill. The fill uses RSI's
+  threshold treatment: `relativeGradient: false`, `lineVisible: false`,
+  `lastValueVisible: false`, `priceLineVisible: false`,
+  `crosshairMarkerVisible: false`, full opacity on the threshold-adjacent
+  gradient stop fading to 0 % towards the pane edge. A dashed `IPriceLine` on
+  the line marks the threshold with `axisLabelVisible: false`, so only the
+  distance line's last-value badge remains on the right axis. Removal goes
+  through `chart.removeSeries`; no fixed pane index is used.
   The pane registers the `rolling-vwap-distance` role
   (`chartPaneRoles.ts`) on its line series, so header gear, double click, single
   click selection, outside click and `Esc` use the shared paths.
@@ -368,18 +374,21 @@ centre in its own native pane.
   silently switched: if it is deleted, the pane is cleared and the panel shows
   the unavailable notice. The same explicit state applies when the source
   instance's Rolling VWAP window is not supported on the active interval (its
-  own `rollingVwapSettingsTimeframeCompatibility` reason is shown), and the
-  standard window is reported the same way only when it is genuinely
-  unsupported on the active interval. Source visibility (`enabled: false`) does
-  not change the maths: an instance with no rendered centre is derived from its
-  own `settings`.
-- **Threshold + histogram.** A persisted nonnegative percentage threshold
-  (default `0`) is edited in the dialog. The histogram shows the same distance
-  from zero: strictly above the threshold is green, strictly below is red, and
-  exact equality is neutral; those colours are fixed/semantic (no picker) and
-  the reference line is palette-secondary chrome. Changing the threshold
-  recolours the loaded histogram and moves the reference line without a candle
-  refetch.
+  own `rollingVwapSettingsTimeframeCompatibility` reason is shown). The
+  standard window has no separate unsupported state: it is supported on every
+  interval where the indicator is offered, because `rollingVwapAutoWindowMs`
+  grows with the interval. Source visibility (`enabled: false`) does not change
+  the maths: an instance with no rendered centre is derived from its own
+  `settings`.
+- **Threshold + fill.** A persisted nonnegative percentage threshold
+  (default `0`) is edited in the dialog. The fill is exactly the area between
+  the distance trace and the threshold: strictly above the threshold paints the
+  semantic positive green on the top side, strictly below paints the semantic
+  negative red on the bottom side, and exact equality is a zero-height baseline
+  that paints nothing. Those colours are fixed/semantic (no picker) at the same
+  25 % opacity RSI uses, and the reference line is palette-secondary chrome.
+  Changing the threshold moves the fill's `baseValue` and the reference line
+  over the already-loaded points — no candle refetch and no viewport reset.
 - **Opt-in hydration and live updates.** The pane exists only while the
   indicator is selected. History apply hydrates it from the full loaded candle
   window after the Rolling VWAP centre series was rebuilt; a live candle patches
@@ -394,10 +403,10 @@ centre in its own native pane.
   dialog uses the shared `Dialog` + `chartSettingsDialogLayout`,
   `ColorOpacityField`/`colorPickerPalette` and `LineChartStrokeSelectFields`,
   with draft → `Save`.
-- **Cost.** Only while enabled: one extra native histogram + line, no primitive,
-  no per-paint history walk in this repository, and no new chart history/context
-  request. With a rendered source instance the centre is read from its existing
-  series rather than computed a second time. Standalone Automatic adds one
+- **Cost.** Only while enabled: one extra native baseline fill + line, no
+  primitive, no per-paint history walk in this repository, and no new chart
+  history/context request. With a rendered source instance the centre is read
+  from its existing series rather than computed a second time. Standalone Automatic adds one
   Rolling-VWAP-equivalent derivation per history apply and per live tick — the
   same O(N log N) candle normalize plus O(N) window walk one instance costs — so
   its cost matches one instance; with the pane disabled it does nothing.
