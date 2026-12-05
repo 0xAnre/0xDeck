@@ -10,6 +10,7 @@ import { KpiCardPanel } from '@/KpiCardPanel'
 import { MarketTimesPanel } from '@/MarketTimesPanel'
 import { NotesPanel } from '@/NotesPanel'
 import { ReportsPanel } from '@/ReportsPanel'
+import { T3ChatPanel } from '@/T3ChatPanel'
 import type { WidgetDefinition, WidgetInstanceProps } from '@/widgets/registry/types'
 
 export const WIDGET_REGISTRY = [
@@ -137,6 +138,32 @@ export const WIDGET_REGISTRY = [
         ...Object.values(HYPERLIQUID_BTC_KLINE_CHANNELS),
       ],
     },
+  },
+  {
+    id: 't3-chat',
+    title: 'T3 Chat',
+    description: 'One T3 Code conversation',
+    component: function T3ChatWidget(props: WidgetInstanceProps) {
+      void props
+      return <T3ChatPanel />
+    },
+    grid: { x: 0, y: 0, w: 14, h: 18, minW: 8, minH: 12 },
+    headerSettings: {
+      dataset: false,
+      timeRange: false,
+      columns: false,
+      metric: false,
+      aggregation: false,
+      interval: false,
+      indicators: false,
+    },
+    stateScope: 'instance',
+    /**
+     * Reads and writes `/api/t3/chat` only. That route is not one of the Parquet
+     * query sources in `WidgetDataQuerySource`, so no `rest` query label fits;
+     * the registry metadata stays `none` and the panel owns the request.
+     */
+    data: { kind: 'none' },
   },
   {
     id: 'reports',

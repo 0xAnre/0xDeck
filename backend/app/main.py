@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from . import APP_VERSION, config, datasets
+from .t3_chat import routes as t3_chat_routes
 from .market.common import (
     DEFAULT_INTERVAL,
     DEFAULT_LIMIT,
@@ -51,6 +52,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Single-conversation T3 Code chat bridge. Both routes live under /api, so they
+# inherit the same Caddy forward_auth gate as every other backend route.
+app.include_router(t3_chat_routes.router)
 
 
 class SettingsBody(BaseModel):

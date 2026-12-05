@@ -69,7 +69,42 @@ Folder path is stored in `backend/.canvas-state.json` (gitignored).
 | GET | `/api/market/hyperliquid/account/{address}/position` | Read-only `clearinghouseState`; normalizes `positions` and the BTC `btc_position` (side, size, average entry). Invalid address → `422` |
 | GET | `/api/market/hyperliquid/account/{address}/fills` | Most recent `userFills` (`count`, `truncated`, `complete`, `response_cap`); upstream cap is 2000 |
 | GET | `/api/market/hyperliquid/account/{address}/fills/by-time` | `userFillsByTime` for `start_time` / `end_time` (epoch **milliseconds**), paged forward through the window. `truncated: true` means the 2000-per-response cap or page budget stopped the window early |
+| GET | `/api/t3/chat` | Single-conversation T3 Code chat bridge: configured state, text history, `pending` state, optional `wait_ms` (0–20000) wait for the active reply |
+| POST | `/api/t3/chat/messages` | Send one text message to the configured T3 Code conversation (`mode: queue`) |
 | WS | `/api/ws/{channel}` | WebSocket transport; Binance relays on `binance.usdm.btcusdt.kline.{interval}` and `binance.usdm.btcusdt.liquidations`, Hyperliquid relays on `hyperliquid.btc.kline.{interval}` and `hyperliquid.account.{address}.userfills` |
+
+### T3 Code chat bridge (`/api/t3/chat`)
+
+One widget, one configured T3 Code conversation, no separate service. The bridge
+(`app/t3_chat/`) speaks three documented outside-agent MCP tools over the T3
+endpoint (`t3_thread_read`, `t3_thread_send`, `t3_thread_wait`) and keeps every
+identifier and credential server-side. Full contract, OAuth prerequisite and
+access-boundary notes: [../docs/T3-CHAT-WIDGET.md](../docs/T3-CHAT-WIDGET.md).
+
+Configuration (backend environment only; nothing is sent to the browser):
+
+| Variable | Required | Meaning |
+|----------|----------|---------|
+| `OXDECK_T3_MCP_URL` | yes | MCP endpoint, e.g. `https://<environment-address>/mcp` |
+| `OXDECK_T3_CONVERSATION_ID` | yes | The one T3 thread id the widget is bound to |
+| `OXDECK_T3_MCP_TOKEN_FILE` | one of | File with the OAuth bearer token (preferred) |
+| `OXDECK_T3_MCP_TOKEN` | one of | Same token inline; the file wins when both are set |
+| `OXDECK_T3_MCP_TIMEOUT_SECONDS` | no | Per-request timeout, clamped to 2–60 s (default 20) |
+
+A missing setting is reported as `{"configured": false, "missing": [...]}` on
+`GET` (so the widget can explain it) and `503` on `POST`. Unreadable credentials,
+transport failures and T3 tool errors answer `502` with a redacted `detail`.
+Both routes are ordinary `/api/*` routes, so the host's Caddy `forward_auth`
+gate covers them; the bridge adds no second gate and forwards no browser
+credentials.
+
+Backend tests use a fake MCP transport and a fake HTTP opener — no socket, no
+live conversation:
+
+```bash
+cd backend
+OXDECK_DISABLE_LIQUIDATION_COLLECTOR=1 .venv/bin/python -m pytest tests/test_t3_chat.py -q
+```
 
 ### Klines response cache (5 s)
 
