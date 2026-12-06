@@ -466,6 +466,35 @@ selection** of any kind.
   costs (`applyRollingVwapLiveFromCandles` also derives per tick) — so its cost
   matches one instance; with the pane disabled it does nothing.
 
+## Pane chrome (#303, MUST)
+
+Indicator panes have **no boundary line at their edge**. Lightweight Charts
+draws one shared 1 px separator row between panes
+(`layout.panes.separatorColor`); the app paints that row with the chart
+background through `chartPaneLayoutOptions` in
+`src/market/chartPaneChrome.ts`, which `themeChartOptions` in
+`BtcPerpetualChartPanel.tsx` applies to the whole chart. One layout-level value
+therefore covers every pane indicator — Aggregated Liquidations, RSI, Rolling
+VWAP Distance and any future pane that shares the layout — instead of a
+per-indicator suppression. The candle pane keeps its own chrome; only the
+shared separator between it and the first indicator pane is removed.
+
+- **What stays.** The separator row keeps its 1 px height, `enableResize` and its
+  9 px resize/hover handle, so pane drag, resize, stacking and hit-testing are
+  unchanged. `separatorHoverColor` remains the theme-derived foreground @ 24 %,
+  so hovering the boundary still shows the hover highlight.
+- **What is untouched.** Overlay selection feedback (the line halo and the
+  Aggregated Liquidations pane rim), pane heights, grid lines, price-scale
+  borders, axes, candles and pane backgrounds are not part of this rule.
+- **No setting.** The separator colour always follows the chart background, in
+  every theme (including Cream, whose chart background is a solid colour); there
+  is no toggle and no per-indicator override. A theme change re-applies the same
+  layout option with the new background.
+- **Tests.** `src/market/chartPaneChrome.test.ts` pins the layout option and
+  `e2e/chart-pane-separators.spec.ts` verifies the separator is invisible while
+  the panes still paint, the hover highlight still appears, pane resize works and
+  the liquidations pane's `Top` stacking survives a reload.
+
 ## Live price-level profiles (#280, MUST)
 
 Three opt-in profiles render live MarketLens Hyperliquid L4 books as right-anchored, leftward bar

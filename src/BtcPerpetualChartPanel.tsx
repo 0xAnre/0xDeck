@@ -473,7 +473,7 @@ import type { WidgetInstanceProps } from '@/widgets/registry/types'
 import type { WidgetStreamConnectionState } from '@/widgets/stream/client'
 import { subscribeWidgetStream } from '@/widgets/stream/sharedClient'
 import type { ServerEventMessage } from '@/widgets/stream/messages'
-import { resolveThemeCssColor, rgbaFromResolvedCssColor } from '@/lib/resolveCssColor.ts'
+import { resolveThemeCssColor } from '@/lib/resolveCssColor.ts'
 import {
   MARKET_STYLE_DUAL_LINE_SHADES,
   MARKET_STYLE_MULTI_LINE_SHADES,
@@ -495,6 +495,7 @@ import {
   type HyperliquidMarkerColors,
 } from '@/market/hyperliquidMarkers'
 import { formatSeriesLabel } from '@/lib/formatTime'
+import { chartPaneLayoutOptions } from '@/market/chartPaneChrome'
 
 /** Theme tokens only drive chart text/background; indicator defaults come from the palette. */
 function readThemeColors() {
@@ -520,13 +521,11 @@ function themeChartOptions(colors: ReturnType<typeof readThemeColors>) {
     layout: {
       background: { type: ColorType.Solid, color: colors.background },
       textColor: colors.text,
-      // Native pane separators: a faint theme-derived hairline instead of the
-      // library's high-contrast default. `enableResize` keeps resize behaviour.
-      panes: {
-        enableResize: true,
-        separatorColor: rgbaFromResolvedCssColor(colors.text, 0.12),
-        separatorHoverColor: rgbaFromResolvedCssColor(colors.text, 0.24),
-      },
+      // Native pane separators paint the pane background, so no boundary line
+      // is drawn at an indicator pane edge (#303). The 1 px separator row and
+      // its resize hit area stay; `separatorHoverColor` keeps the hover
+      // highlight that the library shows while the boundary is hovered.
+      panes: chartPaneLayoutOptions(colors.background, colors.text),
     },
     crosshair: btcPerpetualCrosshairOptions(colors.text),
   }
