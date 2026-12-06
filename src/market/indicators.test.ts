@@ -85,7 +85,7 @@ describe('dual-ema registry', () => {
   })
 
   it('exposes 2 EMA in indicator menu options', () => {
-    const options = buildMarketIndicatorOptions('1m')
+    const options = buildMarketIndicatorOptions('1m', 'binance')
     const dualEma = options.find((o) => o.value === 'dual-ema')
     assert.equal(dualEma?.label, '2 EMA')
     assert.equal(dualEma?.disabled, false)
@@ -155,7 +155,7 @@ describe('indicator support matrix', () => {
 
 describe('buildMarketIndicatorOptions', () => {
   it('marks unsupported indicators disabled on 4h', () => {
-    const options = buildMarketIndicatorOptions('4h')
+    const options = buildMarketIndicatorOptions('4h', 'binance')
     const yearly = options.find((o) => o.value === 'yearly-vwap')
     assert.equal(yearly?.disabled, true)
     const monthly = options.find((o) => o.value === 'monthly-vwap')
@@ -196,7 +196,7 @@ describe('aggregated-liquidations registry', () => {
         isIndicatorSupportedOnInterval('aggregated-liquidations', interval),
         true,
       )
-      const option = buildMarketIndicatorOptions(interval).find(
+      const option = buildMarketIndicatorOptions(interval, 'binance').find(
         (item) => item.value === 'aggregated-liquidations',
       )
       assert.equal(option?.label, 'Aggregated Liquidations · Binance data')
@@ -238,14 +238,20 @@ describe('indicator availability across candle exchanges (Issue #306)', () => {
   it('offers every formerly exchange-scoped indicator on binance and hyperliquid', () => {
     for (const exchange of MARKET_EXCHANGES) {
       for (const interval of CANDLE_INTERVALS) {
-        const options = buildMarketIndicatorOptions(interval)
+        // This is the exact builder `useMarketWidgetSettings` registers as the
+        // header menu's `marketIndicatorOptions`, and it receives the chart
+        // exchange. A reintroduced per-chart gate (the removed
+        // `MARKET_INDICATOR_EXCHANGE_ONLY` behaviour) therefore disables a row
+        // here instead of passing silently.
+        const options = buildMarketIndicatorOptions(interval, exchange)
         for (const indicatorId of AVAILABLE_ON_BOTH_CHARTS) {
           const option = options.find((item) => item.value === indicatorId)
-          // The menu builder takes no exchange input: the same enabled row is
-          // offered on a Binance and a Hyperliquid chart. Availability is
-          // interval-only; the exchange never disables a row.
+          assert.ok(
+            option,
+            `${indicatorId} must be listed on ${exchange} at ${interval}`,
+          )
           assert.equal(
-            option?.disabled,
+            option.disabled,
             false,
             `${indicatorId} must be offered on ${exchange} at ${interval}`,
           )
@@ -265,7 +271,7 @@ describe('indicator availability across candle exchanges (Issue #306)', () => {
     ]
     for (const exchange of MARKET_EXCHANGES) {
       for (const interval of CANDLE_INTERVALS) {
-        const options = buildMarketIndicatorOptions(interval)
+        const options = buildMarketIndicatorOptions(interval, exchange)
         for (const [indicatorId, label] of expected) {
           assert.equal(
             options.find((item) => item.value === indicatorId)?.label,
@@ -306,7 +312,7 @@ describe('liquidation-event-marks registry', () => {
         isIndicatorSupportedOnInterval('liquidation-event-marks', interval),
         true,
       )
-      const option = buildMarketIndicatorOptions(interval).find(
+      const option = buildMarketIndicatorOptions(interval, 'binance').find(
         (item) => item.value === 'liquidation-event-marks',
       )
       assert.equal(option?.label, 'Liquidation Event Marks')
@@ -331,6 +337,12 @@ describe('liquidation-event-marks registry', () => {
       isIndicatorSupportedOnExchange('liquidation-event-marks', 'hyperliquid'),
       false,
     )
+    const hyperliquidOption = buildMarketIndicatorOptions(
+      '1m',
+      'hyperliquid',
+    ).find((item) => item.value === 'liquidation-event-marks')
+    assert.equal(hyperliquidOption?.label, 'Liquidation Event Marks · Binance only')
+    assert.equal(hyperliquidOption?.disabled, true)
   })
 
   it('does not widen the required VWAP context', () => {

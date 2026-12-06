@@ -256,12 +256,31 @@ export function marketIndicatorListLabel(indicatorId: MarketIndicatorId): string
   return source === null ? label : `${label} · ${source}`
 }
 
-export function buildMarketIndicatorOptions(interval: CandleInterval): MarketIndicatorOption[] {
-  return MARKET_INDICATOR_IDS.map((id) => ({
-    value: id,
-    label: marketIndicatorListLabel(id),
-    disabled: !isIndicatorSupportedOnInterval(id, interval),
-  }))
+/**
+ * Header menu options for one candle interval on one candle exchange.
+ *
+ * `exchange` is part of the contract because availability is decided here, but
+ * it never filters or disables a row: Issue #306 requires every indicator on
+ * both charts and states the feed in the label instead. A reintroduced
+ * per-chart gate (the removed `MARKET_INDICATOR_EXCHANGE_ONLY` behaviour) would
+ * have to go through this builder, where `indicators.test.ts` asserts every row
+ * is enabled for every exchange.
+ */
+export function buildMarketIndicatorOptions(
+  interval: CandleInterval,
+  exchange: MarketExchange,
+): MarketIndicatorOption[] {
+  return MARKET_INDICATOR_IDS.map((id) => {
+    const requirement = indicatorExchangeRequirementLabel(id)
+    const exchangeSupported = isIndicatorSupportedOnExchange(id, exchange)
+    const label = marketIndicatorListLabel(id)
+    return {
+      value: id,
+      label:
+        exchangeSupported || requirement === null ? label : `${label} · ${requirement}`,
+      disabled: !isIndicatorSupportedOnInterval(id, interval) || !exchangeSupported,
+    }
+  })
 }
 
 export function compareVwapContextLevels(a: VwapContextLevel, b: VwapContextLevel): number {

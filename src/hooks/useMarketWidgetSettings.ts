@@ -1,11 +1,6 @@
 import { useMemo } from 'react'
 import { useWidgetSettingsRegistration } from '@/hooks/useWidgetSettingsRegistration'
-import {
-  buildMarketIndicatorOptions,
-  indicatorExchangeRequirementLabel,
-  isIndicatorSupportedOnExchange,
-  type MarketIndicatorId,
-} from '@/market/indicators'
+import { buildMarketIndicatorOptions, type MarketIndicatorId } from '@/market/indicators'
 import type { ChartObjectSettingsTarget } from '@/market/chartObjectSettingsTypes'
 import type { FixedRangeVolumeProfileInstance } from '@/market/fixedRangeVolumeProfileInstances'
 import type { LineChartStrokeStyle, LineChartStrokeWidth } from '@/market/lineChartStroke'
@@ -146,19 +141,9 @@ export function useMarketWidgetSettings(args: UseMarketWidgetSettingsArgs) {
       // Liquidation Event Marks stay a Binance USD-M overlay (Issue #292), so
       // that one row is explicitly unavailable on the other venue.
       marketIndicatorOptions: headerSettings.indicators
-        ? buildMarketIndicatorOptions(marketInterval)
-            .filter((option) => option.value !== 'rolling-vwap')
-            .map((option) => {
-              if (isIndicatorSupportedOnExchange(option.value, marketExchange)) {
-                return option
-              }
-              const requirement = indicatorExchangeRequirementLabel(option.value)
-              return {
-                ...option,
-                disabled: true,
-                label: requirement ? `${option.label} · ${requirement}` : option.label,
-              }
-            })
+        ? buildMarketIndicatorOptions(marketInterval, marketExchange).filter(
+            (option) => option.value !== 'rolling-vwap',
+          )
         : undefined,
       onMarketIndicatorsChange: headerSettings.indicators ? onMarketIndicatorsChange : undefined,
       marketPositionMarkersEnabled:

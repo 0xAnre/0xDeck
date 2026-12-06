@@ -451,12 +451,16 @@ test.describe('live price-level profiles on the Perp chart', () => {
     await mockMarket(page)
 
     const opened: Array<{ kind: 'liquidation' | 'tpsl'; url: string }> = []
+    const closed: string[] = []
     page.on('websocket', (socket) => {
       const url = socket.url()
       if (!url.includes('marketlens.app')) return
       const kind = url.includes('/tpsl/') ? 'tpsl' : 'liquidation'
       opened.push({ kind, url })
+      socket.on('close', () => closed.push(url))
     })
+    const openedCount = (kind: 'liquidation' | 'tpsl') =>
+      opened.filter((entry) => entry.kind === kind).length
 
     const switchExchange = async (exchange: 'Binance' | 'Hyperliquid') => {
       await page.locator(`#${PANEL_A}-exchange`).click()
@@ -469,8 +473,10 @@ test.describe('live price-level profiles on the Perp chart', () => {
       await toggleIndicator(page, PANEL_A, label)
       await waitForProfileLive(page, PANEL_A, label)
     }
-    expect(opened.some((entry) => entry.kind === 'liquidation')).toBe(true)
-    expect(opened.some((entry) => entry.kind === 'tpsl')).toBe(true)
+    // One socket per endpoint, opened exactly once.
+    expect(openedCount('liquidation')).toBe(1)
+    expect(openedCount('tpsl')).toBe(1)
+    expect(closed).toHaveLength(0)
 
     // Hyperliquid -> Binance (Issue #306): the profiles are available on both
     // charts, so every one keeps painting from the same MarketLens L4 feed and
@@ -485,14 +491,23 @@ test.describe('live price-level profiles on the Perp chart', () => {
       await expect(indicatorRow(page, menuLabel(label))).toBeVisible()
     }
     await page.keyboard.press('Escape')
-    expect(opened.some((entry) => entry.kind === 'liquidation')).toBe(true)
-    expect(opened.some((entry) => entry.kind === 'tpsl')).toBe(true)
+    // The exchange switch leaves the L4 subscription untouched: the two original
+    // sockets are still the only ones, neither was closed, and no replacement was
+    // dialled (the profiles above already repainted from them).
+    expect(openedCount('liquidation')).toBe(1)
+    expect(openedCount('tpsl')).toBe(1)
+    expect(closed).toHaveLength(0)
 
     // Binance -> Hyperliquid: still live, still the same two L4 feeds.
     await switchExchange('Hyperliquid')
     for (const label of [LIQUIDATION_LABEL, STOP_LOSS_LABEL, TAKE_PROFIT_LABEL]) {
       await waitForProfileLive(page, PANEL_A, label)
+      await waitForProfileCount(page, PANEL_A, label)
     }
+    // ... and the switch back did not restart them either.
+    expect(openedCount('liquidation')).toBe(1)
+    expect(openedCount('tpsl')).toBe(1)
+    expect(closed).toHaveLength(0)
   })
 
   test('works on a Binance chart, labelled with its Hyperliquid source', async ({

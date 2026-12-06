@@ -3233,9 +3233,16 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * profile. Data notifications arrive once per applied file (never per
    * position) and only request one repaint; status notifications drive the
    * honest stale/reconnect state and are the only feed-driven React updates.
+   *
+   * The subscription deliberately does not depend on `chartReady`: the L4 feed
+   * is exchange- and interval-independent, while `chartReady` flips to false
+   * whenever the chart reloads for a new exchange or interval. Tying the
+   * subscription to it closed and reopened the shared sockets on every switch
+   * (Issue #306 review). Data notifications are no-ops while no primitive is
+   * attached and repaint again once the chart is ready.
    */
   useEffect(() => {
-    if (!chartReady || !liquidationLevelSupported) return
+    if (!liquidationLevelSupported) return
     const unsubscribeData = subscribeLiquidationLevelsData(() => {
       priceLevelAttachmentsRef.current.liquidation?.update()
     })
@@ -3255,17 +3262,18 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       unsubscribeData()
       unsubscribeStatus()
     }
-  }, [chartReady, liquidationLevelSupported])
+  }, [liquidationLevelSupported])
 
   /**
    * TPSL feed: one socket serves both trigger-order profiles across every
    * panel. The subscription set is deliberately independent of *which* sibling
    * is enabled (status + both channels while any of them is on), so toggling
    * stop loss or take profit never reconnects the sibling's socket; turning
-   * both off is what closes it.
+   * both off is what closes it. It likewise ignores `chartReady`, so an
+   * exchange or interval switch does not drop the socket.
    */
   useEffect(() => {
-    if (!chartReady || !tpslSupported) return
+    if (!tpslSupported) return
     const unsubscribeStatus = tpslLevelsFeed.subscribeStatus((status) => {
       setTpslFeedState((current) => (current === status ? current : status))
       for (const kind of ['stop-loss', 'take-profit'] as const) {
@@ -3281,7 +3289,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       for (const unsubscribe of unsubscribeData) unsubscribe()
       unsubscribeStatus()
     }
-  }, [chartReady, tpslSupported])
+  }, [tpslSupported])
 
   useEffect(() => {
     priceLevelSettingsRef.current = priceLevelSettings
