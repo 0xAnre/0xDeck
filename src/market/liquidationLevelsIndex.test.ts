@@ -208,6 +208,37 @@ describe('cumulative USD baselines and nearest side levels', () => {
     assert.equal(index.nearestLongBelowSpot(100, 80), null)
   })
 
+  it('keeps non-positive or non-finite prices out of the sums and the mirrors', () => {
+    const index = createLiquidationLevelsIndex()
+    index.applyOutcome(
+      snapshot([
+        ['long-zero', 0, 100],
+        ['long-negative', -50, 10],
+        ['long-infinity', Number.POSITIVE_INFINITY, 5],
+        ['long-valid', 90, 2],
+        ['short-valid', 110, -1],
+      ]),
+    )
+    // A bad record cannot enter a prefix/suffix sum (nor break the binary
+    // search that reads the sum).
+    assert.equal(index.cumulativeLongUsdBelow(1_000), 90 * 2)
+    assert.equal(index.cumulativeShortUsdAbove(0), 110)
+    assert.equal(index.cumulativeLongUsdBelow(Number.POSITIVE_INFINITY), 180)
+    // Nor can it be returned as a mirrored level.
+    assert.equal(index.nearestLongBelowSpot(0, 100)?.user, 'long-valid')
+    assert.equal(index.nearestLongBelowSpot(-49, 100)?.user, 'long-valid')
+    assert.equal(index.nearestShortAboveSpot(1_000, 100)?.user, 'short-valid')
+    // The histogram's own range query still sees the records it always saw.
+    assert.deepEqual(
+      [...index.iterateRange(-100, 100)].map((position) => position.user),
+      ['long-negative', 'long-zero', 'long-valid'],
+    )
+    assert.deepEqual(
+      index.positionsInRange(-100, 100).map((position) => position.user),
+      ['long-negative', 'long-zero', 'long-valid'],
+    )
+  })
+
   it('breaks a same-price tie by the stable user id', () => {
     const index = createLiquidationLevelsIndex()
     index.applyOutcome(

@@ -84,9 +84,17 @@ export function createLiquidationLevelsIndex(): LiquidationLevelsIndex {
   let sorted: LiquidationLevelPosition[] = []
   let dirty = false
   let totalsCache: LiquidationLevelsTotals = { count: 0, long: 0, short: 0 }
-  /** Prefix of long USD notional; entry `i` covers sorted `[0, i)`. */
+  /**
+   * Positions with a usable liquidation price (`0 < price < ∞`) and a finite
+   * size, ascending by price. The cumulative line's sums and its nearest-level
+   * queries read only this array, so a malformed record can never enter a
+   * prefix/suffix or be returned as a mirror price. The histogram still reads
+   * `sorted`, so its existing treatment of such records is unchanged.
+   */
+  let priced: LiquidationLevelPosition[] = []
+  /** Prefix of long USD notional; entry `i` covers priced `[0, i)`. */
   let longPrefixUsd: number[] = [0]
-  /** Suffix of short USD notional; entry `i` covers sorted `[i, n)`. */
+  /** Suffix of short USD notional; entry `i` covers priced `[i, n)`. */
   let shortSuffixUsd: number[] = [0]
   /** Side-filtered ascending arrays for the nearest-level query. */
   let longSide: LiquidationLevelPosition[] = []
@@ -109,44 +117,39 @@ export function createLiquidationLevelsIndex(): LiquidationLevelsIndex {
 
     // Cumulative-line baselines: USD notional at the position's liquidation
     // price, so the line is a notional value, not a BTC amount. A non-positive
-    // price cannot be a liquidation price; it contributes no USD value while
-    // the position still paints as a bar. Exact-price boundaries stay strict:
-    // a level exactly at spot belongs to neither side of the cumulative line.
+    // or non-finite price cannot be a liquidation price, so such a record is
+    // excluded from every cumulative structure instead of entering a sum as
+    // zero or breaking the binary search that reads it. Exact-price boundaries
+    // stay strict: a level exactly at spot belongs to neither side.
+    priced = values.filter(
+      (position) =>
+        Number.isFinite(position.price) &&
+        position.price > 0 &&
+        Number.isFinite(position.size),
+    )
     const usd = (position: LiquidationLevelPosition) =>
-      position.price > 0 ? Math.abs(position.size) * position.price : 0
-    longPrefixUsd = new Array(values.length + 1)
+      Math.abs(position.size) * position.price
+    longPrefixUsd = new Array(priced.length + 1)
     longPrefixUsd[0] = 0
-    for (let index = 0; index < values.length; index += 1) {
-      const position = values[index]
+    for (let index = 0; index < priced.length; index += 1) {
+      const position = priced[index]
       longPrefixUsd[index + 1] =
         longPrefixUsd[index] + (position.size > 0 ? usd(position) : 0)
     }
-    shortSuffixUsd = new Array(values.length + 1)
-    shortSuffixUsd[values.length] = 0
-    for (let index = values.length - 1; index >= 0; index -= 1) {
-      const position = values[index]
+    shortSuffixUsd = new Array(priced.length + 1)
+    shortSuffixUsd[priced.length] = 0
+    for (let index = priced.length - 1; index >= 0; index -= 1) {
+      const position = priced[index]
       shortSuffixUsd[index] =
         shortSuffixUsd[index + 1] + (position.size < 0 ? usd(position) : 0)
     }
-    longSide = values.filter((position) => position.size > 0)
-    shortSide = values.filter((position) => position.size < 0)
+    longSide = priced.filter((position) => position.size > 0)
+    shortSide = priced.filter((position) => position.size < 0)
   }
 
   /** First index whose price is >= `price`. */
   function lowerBound(price: number): number {
     return lowerBoundIn(sorted, price, 0, sorted.length)
-  }
-
-  /** First index whose price is > `price`. */
-  function upperBound(price: number): number {
-    let low = 0
-    let high = sorted.length
-    while (low < high) {
-      const middle = (low + high) >>> 1
-      if (sorted[middle].price <= price) low = middle + 1
-      else high = middle
-    }
-    return low
   }
 
   /** First index in `[start, end)` whose price is >= `price`. */
@@ -235,14 +238,15 @@ export function createLiquidationLevelsIndex(): LiquidationLevelsIndex {
       return book?.positions.size ?? 0
     },
     cumulativeLongUsdBelow(price) {
+      // NaN cannot answer a range query; an infinite bound is still meaningful.
       if (Number.isNaN(price)) return 0
       ensureSorted()
-      return longPrefixUsd[lowerBound(price)]
+      return longPrefixUsd[lowerBoundIn(priced, price, 0, priced.length)]
     },
     cumulativeShortUsdAbove(price) {
       if (Number.isNaN(price)) return 0
       ensureSorted()
-      return shortSuffixUsd[upperBound(price)]
+      return shortSuffixUsd[upperBoundIn(priced, price, 0, priced.length)]
     },
     nearestLongBelowSpot(target, spot) {
       if (!Number.isFinite(target) || !Number.isFinite(spot)) return null
@@ -310,6 +314,7 @@ export function createLiquidationLevelsIndex(): LiquidationLevelsIndex {
       sorted = []
       dirty = false
       totalsCache = { count: 0, long: 0, short: 0 }
+      priced = []
       longPrefixUsd = [0]
       shortSuffixUsd = [0]
       longSide = []

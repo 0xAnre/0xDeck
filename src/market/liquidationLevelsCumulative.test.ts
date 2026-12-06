@@ -183,13 +183,54 @@ describe('cumulative liquidation accumulation', () => {
     )
   })
 
-  it('uses the book-wide baseline when spot is outside the visible band', () => {
-    // Spot above the band: an off-band long below the visible window is part of
-    // the scale, but the visible line starts at what is inside the band.
+  it('scales each side by its outermost visible level, not the book total', () => {
+    // The book extends past the visible band on both sides: the band's own
+    // outermost level is the domain, so the line still uses its full width
+    // allowance inside a normal viewport.
+    const positions = [
+      position('long-band-bottom', 110, 2),
+      position('long-band-top', 140, 3),
+      position('long-below-band', 60, 5),
+      position('short-band', 180, -2),
+      position('short-above-band', 260, -4),
+    ]
+    const series = buildLiquidationLevelsCumulativeSeries({
+      profile: profileOf(positions),
+      index: indexOf(positions),
+      spot: 160,
+      topPrice: 220,
+      bottomPrice: 100,
+    })
+    assert.ok(series)
+    // The book totals are 940 long / 1 400 short; the visible domains are the
+    // 640 that sits inside the band and the 360 on the short side.
+    assert.equal(series.longDomainUsd, 220 + 420)
+    assert.equal(series.shortDomainUsd, 360)
+    assert.deepEqual(
+      series.long.map((point) => [point.price, point.cumulativeUsd, point.fraction]),
+      [
+        [160, 0, 0],
+        [139.5, 420, 420 / 640],
+        [109.5, 640, 1],
+      ],
+    )
+    assert.deepEqual(
+      series.short.map((point) => [point.price, point.cumulativeUsd, point.fraction]),
+      [
+        [179.5, 360, 1],
+        [160, 0, 0],
+      ],
+    )
+  })
+
+  it('keeps the book-wide baseline when spot is outside the visible band', () => {
+    // Spot above the band: the band's bottom edge is the domain, so off-band
+    // notional below it is not in the scale, while the notional between the
+    // band's top and spot still enters at the first visible row.
     const abovePositions = [
+      position('long-band-top', 200, 4),
       position('long-visible', 140, 2),
       position('long-below-band', 80, 5),
-      position('short-visible', 200, -4),
     ]
     const above = buildLiquidationLevelsCumulativeSeries({
       profile: profileOf(abovePositions),
@@ -199,20 +240,25 @@ describe('cumulative liquidation accumulation', () => {
       bottomPrice: 100,
     })
     assert.ok(above)
-    assert.equal(above.longDomainUsd, 280 + 400)
     assert.equal(above.shortDomainUsd, 0)
     assert.deepEqual(above.short, [])
-    assert.equal(
-      above.long.find((point) => point.price === 139.5)?.cumulativeUsd,
-      280,
+    assert.equal(above.longDomainUsd, 800 + 280)
+    assert.deepEqual(
+      above.long.map((point) => [point.price, point.cumulativeUsd, point.fraction]),
+      [
+        [199.5, 800, 800 / 1_080],
+        [139.5, 1_080, 1],
+      ],
     )
-    assert.equal(above.long[0].cumulativeUsd, 0)
+    // No zero vertex: spot is outside the band, so the line enters with the
+    // baseline instead of touching the axis.
+    assert.equal(above.long.some((point) => point.price === 250), false)
 
-    // Spot below the band: an off-band short above the window is part of the
-    // scale, while the visible line still starts at the in-window total.
+    // Spot below the band: mirrored, with the off-band short above the band
+    // outside the scale.
     const belowPositions = [
+      position('short-band-top', 200, -2),
       position('short-visible', 160, -1),
-      position('short-far', 200, -2),
       position('short-above-band', 300, -3),
     ]
     const below = buildLiquidationLevelsCumulativeSeries({
@@ -223,15 +269,80 @@ describe('cumulative liquidation accumulation', () => {
       bottomPrice: 100,
     })
     assert.ok(below)
-    assert.equal(below.shortDomainUsd, 160 + 400 + 900)
     assert.equal(below.longDomainUsd, 0)
     assert.deepEqual(below.long, [])
-    // Visible short rows are 200 and 160; the top row's point is the in-window
-    // total (the 300 short sits above the visible band).
+    assert.equal(below.shortDomainUsd, 400 + 160)
     assert.deepEqual(
-      below.short.map((point) => point.cumulativeUsd),
-      [560, 160],
+      below.short.map((point) => [point.price, point.cumulativeUsd, point.fraction]),
+      [
+        [199.5, 560, 1],
+        [159.5, 160, 160 / 560],
+      ],
     )
+    assert.equal(below.short.some((point) => point.price === 50), false)
+  })
+
+  it('rescales when the visible price band changes', () => {
+    const positions = [
+      position('long-110', 110, 2),
+      position('long-130', 130, 1),
+      position('long-150', 150, 1),
+      position('short-180', 180, -1),
+      position('short-200', 200, -2),
+    ]
+    const index = indexOf(positions)
+    const wide = buildLiquidationLevelsCumulativeSeries({
+      profile: profileOf(positions),
+      index,
+      spot: 160,
+      topPrice: 220,
+      bottomPrice: 100,
+    })
+    // Zoomed in: the 110 long is outside the band, so the domain shrinks with
+    // the band and the outermost visible level is still at full width.
+    const narrow = buildLiquidationLevelsCumulativeSeries({
+      profile: profileOf(positions, { topPrice: 185, bottomPrice: 125 }),
+      index,
+      spot: 160,
+      topPrice: 185,
+      bottomPrice: 125,
+    })
+    assert.ok(wide && narrow)
+    assert.equal(wide.longDomainUsd, 220 + 130 + 150)
+    assert.equal(narrow.longDomainUsd, 130 + 150)
+    assert.equal(wide.shortDomainUsd, 180 + 400)
+    assert.equal(narrow.shortDomainUsd, 180)
+    assert.equal(wide.long[wide.long.length - 1].fraction, 1)
+    assert.equal(narrow.long[narrow.long.length - 1].fraction, 1)
+    assert.equal(narrow.short[0].fraction, 1)
+    // The narrow band really dropped the 110 row (its centre was 109.5).
+    assert.equal(narrow.long.some((point) => point.price === 109.5), false)
+    assert.equal(narrow.long.length, wide.long.length - 1)
+    assert.ok(Math.abs(narrow.long[1].price - 150) < 0.5)
+    assert.ok(Math.abs(narrow.long[2].price - 130) < 0.5)
+  })
+
+  it('never lets a non-positive price into the line', () => {
+    const positions = [
+      position('bad-zero', 0, 100),
+      position('bad-negative', -50, 10),
+      position('long', 140, 2),
+      position('short', 180, -1),
+    ]
+    const series = buildLiquidationLevelsCumulativeSeries({
+      profile: profileOf(positions),
+      index: indexOf(positions),
+      spot: 160,
+      topPrice: 220,
+      bottomPrice: 100,
+    })
+    assert.ok(series)
+    assert.equal(series.longDomainUsd, 280)
+    assert.equal(series.shortDomainUsd, 180)
+    // A zero or negative price is not a plot coordinate on the price axis.
+    for (const point of [...series.long, ...series.short]) {
+      assert.ok(point.price > 0, `price ${point.price} must be positive`)
+    }
   })
 
   it('rejects a missing or non-positive spot instead of inventing a line', () => {
@@ -252,7 +363,9 @@ describe('cumulative liquidation accumulation', () => {
 })
 
 describe('cumulative scale independence', () => {
-  it('maps 0 to the axis and the per-side book total to the fixed width', () => {
+  const AXIS_X = 1_000
+
+  it('maps 0 to the axis and the visible outermost level to the fixed width', () => {
     const positions = [
       position('long', 140, 2),
       position('short', 180, -1),
@@ -265,13 +378,32 @@ describe('cumulative scale independence', () => {
       bottomPrice: 100,
     })
     assert.ok(series)
-    assert.equal(series.long[series.long.length - 1].fraction, 1)
-    assert.equal(series.short[0].fraction, 1)
-    assert.equal(
-      liquidationLevelsCumulativeWidthPx(800),
-      800 * LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION,
-    )
+    const width = liquidationLevelsCumulativeWidthPx(800)
+    assert.equal(width, 800 * LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION)
     assert.equal(liquidationLevelsCumulativeWidthPx(0), 0)
+    const xOf = (fraction: number) => AXIS_X - fraction * width
+
+    // Zero sits on the axis; the domain reaches exactly the fixed allowance.
+    assert.equal(xOf(series.long[0].fraction), AXIS_X)
+    assert.equal(series.long[series.long.length - 1].fraction, 1)
+    assert.equal(xOf(series.long[series.long.length - 1].fraction), AXIS_X - width)
+    assert.equal(series.short[0].fraction, 1)
+    assert.equal(xOf(series.short[0].fraction), AXIS_X - width)
+    assert.equal(xOf(series.short[series.short.length - 1].fraction), AXIS_X)
+
+    // Both sides are monotonic outward, always inside the allowance.
+    const longFractions = series.long.map((point) => point.fraction)
+    for (let index = 1; index < longFractions.length; index += 1) {
+      assert.ok(longFractions[index] >= longFractions[index - 1])
+    }
+    const shortFractions = series.short.map((point) => point.fraction)
+    for (let index = 1; index < shortFractions.length; index += 1) {
+      assert.ok(shortFractions[index] <= shortFractions[index - 1])
+    }
+    for (const fraction of [...longFractions, ...shortFractions]) {
+      assert.ok(fraction >= 0 && fraction <= 1)
+      assert.ok(xOf(fraction) <= AXIS_X && xOf(fraction) >= AXIS_X - width)
+    }
   })
 
   it('does not read the histogram domain or max-width setting', () => {
@@ -305,6 +437,116 @@ describe('cumulative scale independence', () => {
       bottomPrice: 100,
     })
     assert.deepEqual(after, before)
+  })
+})
+
+describe('spot boundary handling', () => {
+  // Band [100, 200] over 100 one-CSS-pixel rows: each row covers exactly one
+  // price unit, so spot can sit on a row edge or inside one.
+  const band = { topPrice: 200, bottomPrice: 100, paneHeight: 100 }
+
+  function seriesOf(
+    positions: LiquidationLevelPosition[],
+    spot: number,
+  ): ReturnType<typeof buildLiquidationLevelsCumulativeSeries> {
+    return buildLiquidationLevelsCumulativeSeries({
+      profile: profileOf(positions, band),
+      index: indexOf(positions),
+      spot,
+      topPrice: 200,
+      bottomPrice: 100,
+    })
+  }
+
+  it('splits exactly at a row boundary when spot lies on one', () => {
+    const positions = [
+      position('long-120', 120, 2),
+      position('long-at-spot', 150, 3),
+      position('short-180', 180, -1),
+    ]
+    const series = seriesOf(positions, 150)
+    assert.ok(series)
+    // A level exactly at spot belongs to neither side.
+    assert.equal(series.longDomainUsd, 240)
+    assert.equal(series.shortDomainUsd, 180)
+    // The row [149, 150] is long-assigned, but the level at 150 is excluded:
+    // its value at the row's outer edge (149) is zero.
+    assert.deepEqual(
+      series.long.map((point) => [point.price, point.cumulativeUsd]),
+      [
+        [150, 0],
+        [149.5, 0],
+        [119.5, 240],
+      ],
+    )
+    assert.equal(series.long[series.long.length - 1].fraction, 1)
+    assert.deepEqual(
+      series.short.map((point) => [point.price, point.cumulativeUsd]),
+      [
+        [179.5, 180],
+        [150, 0],
+      ],
+    )
+  })
+
+  it('attributes a row straddling spot to one side without losing its notional', () => {
+    const positions = [
+      position('long-149', 149, 2),
+      position('long-in-straddle', 150.2, 1),
+      position('short-155', 155, -1),
+    ]
+    const series = seriesOf(positions, 150.4)
+    assert.ok(series)
+    // The row [150, 151] straddles spot; its centre (150.5) is above spot, so
+    // the row is short-assigned. Its long notional is still part of the long
+    // side's cumulative between spot and the next row's outer edge.
+    assert.equal(series.longDomainUsd, 149 * 2 + 150.2)
+    assert.deepEqual(
+      series.long.map((point) => [point.price, point.cumulativeUsd]),
+      [
+        [150.4, 0],
+        [148.5, 448.2],
+      ],
+    )
+    // The zero vertex is the exact spot, not a row edge; the straddling row is
+    // the short side's level point, one row above the long side's innermost one.
+    assert.equal(series.long.length, 2)
+    assert.equal(series.long[0].price, 150.4)
+    assert.equal(series.long[1].row, 51)
+    assert.equal(
+      series.short.some((point) => point.row === 49 && point.cumulativeUsd === 0),
+      true,
+    )
+    // Row 45 covers [154, 155] (centre 154.5); the straddling row 49 covers
+    // [150, 151] (centre 150.5) and carries no short notional.
+    assert.deepEqual(
+      series.short.map((point) => [point.price, point.cumulativeUsd]),
+      [
+        [154.5, 155],
+        [150.5, 0],
+        [150.4, 0],
+      ],
+    )
+    assert.equal(series.short[0].fraction, 1)
+  })
+
+  it('omits the zero vertex when spot is outside the visible band', () => {
+    const positions = [
+      position('long-140', 140, 2),
+      position('short-180', 180, -1),
+    ]
+    const above = seriesOf(positions, 250)
+    const below = seriesOf(positions, 50)
+    assert.ok(above && below)
+    // Every position is below (above) spot, so the line enters the band with
+    // its baseline and never touches the axis inside the window.
+    assert.equal(above.long.some((point) => point.price === 250), false)
+    assert.equal(below.short.some((point) => point.price === 50), false)
+    // It still spans the band: the outermost visible level is at full width.
+    assert.equal(above.long[above.long.length - 1].fraction, 1)
+    assert.equal(below.short[0].fraction, 1)
+    assert.equal(above.long.length, 2)
+    assert.equal(below.short.length, 2)
   })
 })
 

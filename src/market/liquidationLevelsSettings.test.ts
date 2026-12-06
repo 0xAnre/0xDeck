@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 
 import {
   DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
+  liquidationLevelsPaintsPairedMarker,
   liquidationLevelsSettingsEqual,
   sanitizeLiquidationLevelsMaxWidthPercent,
   sanitizeLiquidationLevelsSettings,
@@ -116,6 +117,28 @@ describe('liquidation level profile settings', () => {
     assert.deepEqual(
       sanitizeLiquidationLevelsSettings('nope'),
       DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
+    )
+  })
+
+  it('paints a paired marker only when both hover-dependent toggles are on', () => {
+    const base = DEFAULT_LIQUIDATION_LEVELS_SETTINGS
+    // Zero extra work on hover in the other three states.
+    assert.equal(liquidationLevelsPaintsPairedMarker(base), true)
+    assert.equal(
+      liquidationLevelsPaintsPairedMarker({ ...base, showCumulativeLine: false }),
+      false,
+    )
+    assert.equal(
+      liquidationLevelsPaintsPairedMarker({ ...base, showSymmetricReadout: false }),
+      false,
+    )
+    assert.equal(
+      liquidationLevelsPaintsPairedMarker({
+        ...base,
+        showCumulativeLine: false,
+        showSymmetricReadout: false,
+      }),
+      false,
     )
   })
 

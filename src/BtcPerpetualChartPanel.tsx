@@ -399,6 +399,7 @@ import {
   type LiquidationLevelsStatusLabel,
 } from '@/market/liquidationLevelsSeriesPrimitive'
 import {
+  liquidationLevelsPaintsPairedMarker,
   liquidationLevelsSettingsEqual,
   type LiquidationLevelsSettings,
 } from '@/market/liquidationLevelsSettings'
@@ -3060,20 +3061,26 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       : null
 
   /**
-   * One chart request per hovered liquidation row change (the same interaction
-   * contract as the read-out DOM update). Moving between trigger-order rows
-   * never invalidates the liquidation primitive.
+   * One chart request per hovered liquidation row change, and only while the
+   * paired marker can actually paint (the cumulative line draw pass plus the
+   * symmetric read-out). With either toggle off a hover changes no chart pixel,
+   * so the primitive is not invalidated and the paired-level ref is cleared.
+   * Moving between trigger-order rows never invalidates the liquidation
+   * primitive either.
    */
+  const liquidationPairedMarkerEnabled = liquidationLevelsPaintsPairedMarker(
+    priceLevelSettings.liquidation,
+  )
   useEffect(() => {
-    hoveredPriceLevelRef.current = visibleHoveredPriceLevel
     const nextLiquidation =
-      visibleHoveredPriceLevel?.kind === 'liquidation'
+      liquidationPairedMarkerEnabled && visibleHoveredPriceLevel?.kind === 'liquidation'
         ? visibleHoveredPriceLevel
         : null
+    hoveredPriceLevelRef.current = nextLiquidation
     if (nextLiquidation === lastHoveredLiquidationRef.current) return
     lastHoveredLiquidationRef.current = nextLiquidation
     priceLevelAttachmentsRef.current.liquidation?.update()
-  }, [visibleHoveredPriceLevel])
+  }, [visibleHoveredPriceLevel, liquidationPairedMarkerEnabled])
 
   useEffect(() => {
     const chart = chartRef.current

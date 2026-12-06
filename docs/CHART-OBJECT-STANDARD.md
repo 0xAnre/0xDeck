@@ -37,7 +37,7 @@ Granularity means "what the user can style independently", not the number of ren
 | Candles | Fixed / semantic | **Global Body / Border / Wick appearance only** — each part owns a rising/falling color pair, one visibility switch and one 0–100 opacity shared by that part's two directions; no width, line style, fill, per-direction opacity or per-panel/workspace/exchange override | `src/market/candleColors.ts` (defaults from `btcPerpetualCandleColors.ts`) | `src/AppearanceMenu.tsx` → `src/widgetSettings/CandleColorsDialog.tsx` |
 | Position markers | Fixed / semantic | **Size only** — user marker size `0.5×`–`3×` (step `0.25`, default `1×`); color, shape, position and visibility semantics fixed. The *source* (wallet exchange + address) is global header state, not a chart-object style | `src/market/positionMarkers.ts` (`POSITION_MARKER_SIZE_*`, `sanitizePositionMarkerSize`), `src/market/hyperliquidMarkers.ts`, `src/market/marketSemanticColors.ts`, `src/market/positionWallet.ts` + `src/PositionWalletControl.tsx` (wallet), `src/market/lighterFills.ts` (Lighter trades → the same fill pipeline) | `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx` (gear on the `HeaderIndicatorsMenu.tsx` row) |
 | Aggregated Liquidations bars | Fixed / semantic | None — fixed long/short pair; only source and pane position are settings | `src/market/aggregatedLiquidationsColors.ts`, `src/market/aggregatedLiquidationsSettings.ts` | `src/market/AggregatedLiquidationsSettingsDialog.tsx` |
-| Live liquidation levels (MarketLens L4, open-position liquidation prices) | Background / fill (bar histogram) + one fixed cumulative line per side | Color, Opacity per side (long / short); max bar width as bar extent (% of the pane plot width, 5–100) — geometry, not stroke width. Cumulative long/short notional line at a fixed 60 % of the plot width with the same semantic side colors at full opacity and a visibility toggle; symmetric percentage read-out visibility toggle. The line has **no** user color, side or scale control. No line style, lock or delete: the profile owns no movable geometry | `src/market/liquidationLevelsSettings.ts`, `src/market/liquidationLevelsCumulative.ts`, `src/market/liquidationLevelsSeriesPrimitive.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `liquidation` only) |
+| Live liquidation levels (MarketLens L4, open-position liquidation prices) | Background / fill (bar histogram) + one fixed cumulative line per side | Color, Opacity per side (long / short); max bar width as bar extent (% of the pane plot width, 5–100) — geometry, not stroke width. Cumulative long/short notional line at a fixed 60 % of the plot width, drawn opaque in the same per-side bar colour pair (restyling the bars restyles the line; it deliberately ignores the per-side bar opacity) with a visibility toggle; symmetric percentage read-out visibility toggle. The line has **no** separate colour, side or scale control. No line style, lock or delete: the profile owns no movable geometry | `src/market/liquidationLevelsSettings.ts`, `src/market/liquidationLevelsCumulative.ts`, `src/market/liquidationLevelsSeriesPrimitive.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `liquidation` only) |
 | Stop Loss Levels (MarketLens L4 `tpsl` channel `stop_losses`, resting trigger orders) | Background / fill (bar histogram) | Color, Opacity per side ("closes long" / "closes short"); max bar width (5–100 %); same object category as the liquidation profile | `src/market/liquidationLevelsSettings.ts`, `src/market/priceLevelsKind.ts`, `src/market/tpslLevelsFeed.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `stop-loss`) |
 | Take Profit Levels (MarketLens L4 `tpsl` channel `take_profits`) | Background / fill (bar histogram) | Same as Stop Loss Levels, independently persisted | `src/market/liquidationLevelsSettings.ts`, `src/market/priceLevelsKind.ts`, `src/market/tpslLevelsFeed.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `take-profit`) |
 | RSI threshold colors + glow | Fixed / semantic | None — fixed semantic pair, glow is a visibility toggle | `src/market/rsiLineColors.ts`, `src/market/rsi.ts` (`thresholdGlow`) | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` |
@@ -385,12 +385,24 @@ verified live schema and provenance are in
   spot, short rows above spot; cumulative is zero at spot and grows outward. **Spot is the close of
   the newest applied candle** (read at paint time, so it follows the live candle tick); there is no
   separate mark-price feed. Notional is USD (`|size| × liquidation price`), not the histogram's BTC
-  size. The line uses its own per-side book-wide `cumulativeDomain` and a fixed
-  `LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION` = 60 % of the plot width, independent of the
-  histogram's `maxWidthPercent` and per-row `domain`; panning/zooming never rescales the line
-  mid-gesture. A level exactly at spot contributes to neither side; an out-of-side position (long
-  above spot, short below) is excluded from the line but still paints as a bar. The line never goes
-  negative or decreases outward. The status label is painted last, so the line never covers it.
+  size. Each side's scale domain is that side's cumulative at the **outermost visible level** (the
+  lowest visible price on the long side, the highest visible price on the short side), recomputed on
+  every paint from the same visible-band walk the rows come from, so the outermost visible point
+  always reaches the fixed `LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION` = 60 % of the plot width.
+  The line therefore rescales when the visible price band changes — the same visible-band contract as
+  the histogram's `domain` — and that is what keeps it legible at a normal viewport; it stays
+  independent of the histogram's `maxWidthPercent` and per-row `domain`. The book-wide prefix/suffix
+  sums are still required: they give the baseline when spot is outside the visible band (the line
+  enters at the notional between the band edge and spot) and every read-out value. The line is
+  painted **opaque** in the bars' own long/short colour pair (`settings.longColor` / `shortColor`),
+  independently of the per-side *bar* opacity: 0 % bars still show the line, because it is a separate
+  object (one cumulative series per side), and it has no separate colour control. A level exactly at
+  spot contributes to neither side; an out-of-side position (long above spot, short below) is
+  excluded from the line but still paints as a bar. A row whose price band straddles spot is
+  attributed to one whole side by its centre price, so at most one row of notional is filed under
+  that side; every drawn value is still the exact cumulative at that row's outer edge, and the zero
+  vertex sits at the exact spot. The line never goes negative or decreases outward. The status label
+  is painted last, so the line never covers it.
 - **Symmetric percentage read-out (liquidation kind only).** For read price `p` and spot `s`,
   `pct = |p − s| / s`; the mirror is `s × (1 ± pct)`, so both sides report the same magnitude by
   construction. If no level sits exactly at the mirror, the nearest available level strictly on that
@@ -402,15 +414,20 @@ verified live schema and provenance are in
 - **Transforms per paint, index on updates.** Price→row and row→price conversions are recomputed in
   every view rebuild from `coordinateToPrice`/`priceToCoordinate`; the sorted price index is
   price-domain derived state rebuilt lazily, at most once per read after the book changed. The
-  cumulative line adds one binary search for each side's book-wide baseline plus O(visible rows); with
-  the line off it performs **zero** cumulative queries and draws neither line nor marker.
+  cumulative line adds two binary searches per side (the visible-band domain and the book-wide
+  baseline) plus O(visible rows); with the line off it performs **zero** cumulative queries and draws
+  neither line nor marker.
 - **Redraw lifecycle.** `updateAllViews()` is view-only; one `invalidate()` per external change (new
-  file, settings, visibility, status, selection, hovered liquidation row); pan/zoom/resize/pane-reorder/
-  manual scale repaint through the library's own passes; `detached()` clears every reference. Counting
-  tests: `src/market/liquidationLevelsSeriesPrimitive.test.ts` (including the cumulative-line,
-  line-off zero-work and paired-marker cases); real-library frames and DPR-2 bitmap geometry:
-  `e2e/liquidation-levels-primitive.spec.ts`, `e2e/liquidation-levels-primitive-dpr2.spec.ts`.
-  Pure cumulative/pairing arithmetic: `src/market/liquidationLevelsCumulative.test.ts`.
+  file, settings, visibility, status, selection, hovered liquidation row — the last one only while
+  the line **and** the symmetric read-out are both on, because nothing else paints differently);
+  pan/zoom/resize/pane-reorder/manual scale repaint through the library's own passes; `detached()`
+  clears every reference. Counting tests: `src/market/liquidationLevelsSeriesPrimitive.test.ts`
+  (visible-band line scale, line-off zero-work and paired-marker cases). Real-library painted frames:
+  `e2e/liquidation-levels-primitive.spec.ts` covers both line strokes at the axis and the allowance,
+  line-off with no ink and no hover request, the marker in and out of the band, idle quiescence and
+  dispose; `e2e/liquidation-levels-primitive-dpr2.spec.ts` covers the 1-CSS-px stroke on a DPR-2
+  bitmap. Pure cumulative/pairing arithmetic, including the visible-band domain and the spot
+  boundary: `src/market/liquidationLevelsCumulative.test.ts`.
 - **Interaction stays shared.** The bars are hit-tested through
   `hitTestChartObjectSettingsTarget` (rebuilt geometry, same price conversions), so single click
   selects them as an overlay indicator (halo drawn by the primitive in its own colors), double click

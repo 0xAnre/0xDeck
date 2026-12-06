@@ -650,6 +650,33 @@ describe('liquidation level cumulative line', () => {
     assert.equal(red.points[red.points.length - 1].x, h.plotWidth * 2)
   })
 
+  it('scales to the outermost visible level when the book extends past the band', () => {
+    const h = setup({
+      rows: [
+        ['long-below-band', 60, 5],
+        ['long-110', 110, 2],
+        ['long-140', 140, 3],
+        ['short-180', 180, -2],
+        ['short-above-band', 260, -4],
+      ],
+      spot: 160,
+      topPrice: 200,
+      bottomPrice: 100,
+      cumulative: true,
+    })
+    const canvas = draw(h)
+    assert.equal(canvas.lines.length, 2)
+    const green = canvas.lines.find((line) => line.style.toLowerCase().includes('22c55e'))
+    assert.ok(green)
+    const width = h.plotWidth * LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION
+    // Zero on the axis at spot; the visible outermost row (110) at exactly the
+    // allowance even though the book holds more long notional below it.
+    assert.deepEqual(
+      green.points.map((point) => point.x),
+      [h.plotWidth, h.plotWidth - (420 / 640) * width, h.plotWidth - width],
+    )
+  })
+
   it('keeps the cumulative scale independent from the histogram max width', () => {
     const narrow = draw(
       setup({

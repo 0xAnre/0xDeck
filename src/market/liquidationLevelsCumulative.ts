@@ -4,8 +4,8 @@
  * The liquidation-level histogram is a *current* profile: each row is the open
  * size at one liquidation price. The cumulative line answers a different
  * question — how much long or short notional sits between spot and a price —
- * so it needs its own leftward horizontal scale and a book-wide baseline. Both
- * live here, free of canvas and DOM access, so the arithmetic is unit-testable.
+ * so it needs its own leftward horizontal scale. Both live here, free of canvas
+ * and DOM access, so the arithmetic is unit-testable.
  *
  * Semantics (normative, mirrored in `docs/CHART-OBJECT-STANDARD.md`):
  *
@@ -14,7 +14,11 @@
  *  - The long line covers rows at/below spot, the short line rows above spot.
  *    Cumulative is zero at spot and grows outward, one value per drawn row,
  *    evaluated at the row's outer edge (the edge away from spot) so a row's own
- *    notional is included exactly once.
+ *    notional is included exactly once. A row whose price band straddles spot
+ *    is attributed to one whole side by its centre price, so at most one
+ *    one-row-high (or one capped-row-high) slice of notional is filed under the
+ *    side its centre falls on; every drawn value is still the exact cumulative
+ *    at that row's outer edge, and the zero vertex sits at the exact spot.
  *  - A level exactly at spot contributes to neither side (it is the zero
  *    boundary) and is still painted as a histogram bar.
  *  - An out-of-side position (a long above spot or a short below spot) is
@@ -22,9 +26,17 @@
  *    or decreases outward.
  *  - Notional is USD: `|size| × liquidation price`. The histogram's BTC size
  *    scale is untouched.
- *  - `cumulativeDomain` is the per-side book-wide total on the in-side half of
- *    the book, so panning/zooming never rescales the line mid-gesture. It is
- *    also the value the outermost book level reaches.
+ *  - Each side's scale domain is that side's cumulative at the *outermost
+ *    visible* level (the lowest visible price on the long side, the highest
+ *    visible price on the short side), rebuilt on every paint from the same
+ *    visible-band walk the rows come from. The outermost visible point of that
+ *    side therefore always reaches the fixed width allowance, and the line
+ *    rescales when the visible price band changes — the same contract as the
+ *    histogram's visible-band `domain`, and what keeps the profile legible.
+ *  - The book-wide prefix/suffix sums are still the baseline when spot is
+ *    outside the visible band (the line must enter the band at the notional
+ *    that sits between the band edge and spot) and the source of the read-out
+ *    values.
  *  - The line's width is a fixed fraction of the plot width
  *    (`LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION`), independent of the
  *    histogram's `maxWidthPercent` and of the histogram's per-row `domain`.
@@ -62,9 +74,15 @@ export interface LiquidationLevelsCumulativePoint {
 
 export interface LiquidationLevelsCumulativeSeries {
   spot: number
-  /** Long notional at/below spot, the long line's full-scale value. */
+  /**
+   * Cumulative long notional at the lowest visible price: the long line's
+   * full-scale value, so its outermost visible point reaches full width.
+   */
   longDomainUsd: number
-  /** Short notional above spot, the short line's full-scale value. */
+  /**
+   * Cumulative short notional at the highest visible price: the short line's
+   * full-scale value.
+   */
   shortDomainUsd: number
   /** Ascending by row (top to bottom). Empty when the side has no book value. */
   long: LiquidationLevelsCumulativePoint[]
@@ -89,7 +107,8 @@ function clampFraction(value: number): number {
 /**
  * Build one cumulative point per visible row on each side. The profile is
  * already the visible-band binning, so this is O(visible rows); each side adds
- * exactly one binary search for its book-wide baseline (index prefix/suffix).
+ * two binary searches (its visible-band domain and its book-wide baseline) into
+ * the index prefix/suffix sums.
  */
 export function buildLiquidationLevelsCumulativeSeries(params: {
   profile: LiquidationLevelsProfile
@@ -126,24 +145,35 @@ export function buildLiquidationLevelsCumulativeSeries(params: {
     }
   }
 
-  const longDomainUsd = index.cumulativeLongUsdBelow(spot)
-  const shortDomainUsd = index.cumulativeShortUsdAbove(spot)
+  const bookLongUsd = index.cumulativeLongUsdBelow(spot)
+  const bookShortUsd = index.cumulativeShortUsdAbove(spot)
 
   const longRows: LiquidationLevelsProfileRow[] = []
   const shortRows: LiquidationLevelsProfileRow[] = []
   for (const row of profile.rows) {
+    // Centre-based side attribution: a row that straddles spot belongs wholly
+    // to one side (at most one row of notional is filed under that side's
+    // centre). The values below stay exact per row outer edge.
     if (rowCentre(row) <= spot) longRows.push(row)
     else shortRows.push(row)
   }
 
   const long: LiquidationLevelsCumulativePoint[] = []
-  if (longDomainUsd > 0 && longRows.length > 0) {
-    // Outermost (lowest-price) row first: its baseline is the book-wide total
-    // minus every long position already below its outer edge. Walking inward
-    // then subtracts one row's USD notional at a time — no per-row search.
-    const outermost = longRows[longRows.length - 1]
-    let cumulative =
-      longDomainUsd - index.cumulativeLongUsdBelow(outermost.priceLow)
+  // Outermost (lowest-price) row first: the notional between that row's outer
+  // edge and spot is both the line's starting value and its scale domain, so
+  // the outermost *visible* level always reaches the full width allowance.
+  // Walking inward subtracts one row's USD notional at a time — no per-row
+  // search, and the book-wide sums still supply the off-band baseline.
+  const longDomainUsd =
+    longRows.length === 0
+      ? 0
+      : Math.max(
+          0,
+          bookLongUsd -
+            index.cumulativeLongUsdBelow(longRows[longRows.length - 1].priceLow),
+        )
+  if (longDomainUsd > 0) {
+    let cumulative = longDomainUsd
     for (let position = longRows.length - 1; position >= 0; position -= 1) {
       const row = longRows[position]
       if (position < longRows.length - 1) {
@@ -175,11 +205,17 @@ export function buildLiquidationLevelsCumulativeSeries(params: {
   }
 
   const short: LiquidationLevelsCumulativePoint[] = []
-  if (shortDomainUsd > 0 && shortRows.length > 0) {
-    // Outermost (highest-price) row first for the short side.
-    const outermost = shortRows[0]
-    let cumulative =
-      shortDomainUsd - index.cumulativeShortUsdAbove(outermost.priceHigh)
+  // Outermost (highest-price) row first: the same visible-band domain rule as
+  // the long side, mirrored above spot.
+  const shortDomainUsd =
+    shortRows.length === 0
+      ? 0
+      : Math.max(
+          0,
+          bookShortUsd - index.cumulativeShortUsdAbove(shortRows[0].priceHigh),
+        )
+  if (shortDomainUsd > 0) {
+    let cumulative = shortDomainUsd
     for (let position = 0; position < shortRows.length; position += 1) {
       const row = shortRows[position]
       if (position > 0) {

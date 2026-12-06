@@ -108,6 +108,20 @@ export function sanitizeLiquidationLevelsSettings(
   }
 }
 
+/**
+ * Whether a hovered liquidation row can change any chart output.
+ *
+ * The paired-level marker is the only hover-dependent paint, and it needs both
+ * the cumulative line (its draw pass) and the symmetric read-out (which
+ * resolves the pair). With either toggle off a hover changes nothing on the
+ * chart, so the panel must not request a primitive repaint for it.
+ */
+export function liquidationLevelsPaintsPairedMarker(
+  settings: LiquidationLevelsSettings,
+): boolean {
+  return settings.showCumulativeLine && settings.showSymmetricReadout
+}
+
 export function liquidationLevelsSettingsEqual(
   a: LiquidationLevelsSettings,
   b: LiquidationLevelsSettings,
