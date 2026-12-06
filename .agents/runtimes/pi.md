@@ -176,6 +176,8 @@ Read-only. No token, key or secret is reproduced here. Commands ran in `/srv/0xd
 
 All three slots load the same project context and shared contract: `AGENTS.md`, `.agents/WORKFLOW.md`, `.agents/roles/coder.md`. Their role prompts contain only runtime wiring (worktree, identity, reporting line, branch rules) plus a pointer to the shared contract — not a second copy of the workflow. Orchestrator, Reviewer and the on-demand Principal Engineer remain separate roles. Coder 3 has no Reviewer or Orchestrator authority.
 
+A parked slot — detached at `origin/main` after its PR was pushed and its evidence recorded — is reusable for a new task. Parking and resume rules are shared in [Active and parked slots](../WORKFLOW.md#active-and-parked-slots); this adapter does not repeat them.
+
 ### Launcher and role loading
 
 - `/usr/local/bin/deck-role <role>` (755; installed 2026-11-03 03:26, model block edited 2026-11-14T03:44:07Z) maps `orchestrator|reviewer|principal-engineer` → `/srv/0xdeck` and `coder-1|coder-2|coder-3` → `/srv/0xdeck-wt1|wt2|wt3`; an unknown role exits 2.

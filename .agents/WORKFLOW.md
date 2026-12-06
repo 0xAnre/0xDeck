@@ -103,6 +103,20 @@ Any missing or failed check is a blocker: keep the preview, keep serving it, and
 - Never modify another agent's worktree or a branch owned by another task.
 - Task branches always target `main` unless the user explicitly approves a different approach.
 
+### Active and parked slots
+
+A slot is **active** while a Coder is implementing the task or addressing review findings in it. A slot is **parked** when its PR is pushed, its checks and evidence are recorded, no Coder or delegated agent is working in it, and only the user's test/merge decision is outstanding.
+
+Parking is how the existing "one active task/PR per slot" rule stays true while a PR waits for the user: the waiting PR keeps its branch on `origin`, not the slot.
+
+**Parking preconditions.** The worktree MUST be clean (nothing uncommitted or unpushed), the branch MUST be in sync with `origin`, no Coder or delegated agent may be attached, and the PR and its head SHA MUST be recorded on the Issue/PR.
+
+**Parking action.** Detach the worktree to the current `origin/main`. The branch stays on `origin`; the PR, its preview route and its immutable per-SHA artifacts stay exactly as they are. Parking is never cancellation, never a merge and never preview cleanup.
+
+**Resume.** Check the branch out again in a free slot when review findings or user feedback require changes. A branch is checked out in at most one worktree at a time — git refuses the same branch in two — so a parked PR that needs work waits for a free slot instead of a second checkout. If the branch changed `package.json` or `package-lock.json`, reinstall dependencies before the first build in the resumed slot.
+
+**Invariants.** Parking never changes task state, review state, preview retention, merge authority or the preview/verify contract. Evidence always names the head SHA, never the worktree.
+
 ## Post-merge housekeeping (before each new task)
 
 Before starting a new task, the Orchestrator performs post-merge housekeeping so that implementation begins from a clean, current base. The steps below are runtime-independent; the concrete commands and locations belong to a runtime-specific adapter.
