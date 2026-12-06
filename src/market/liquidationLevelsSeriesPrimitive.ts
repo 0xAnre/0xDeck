@@ -170,6 +170,12 @@ const LABEL_FONT_CSS = 10
 const LABEL_LINE_HEIGHT_CSS = 12
 /** Alpha of the second side on a row that holds both long and short. */
 const MIXED_ROW_SIDE_ALPHA = 0.5
+/**
+ * Opacity of the cumulative notional line, both sides (percent). It is a fixed
+ * background layer: the bars keep their own per-side opacity, and the selected
+ * row outline and paired-level tick keep the opaque pair.
+ */
+export const LIQUIDATION_LEVELS_CUMULATIVE_STROKE_OPACITY_PERCENT = 50
 
 /** Staleness used by a profile label when the connection itself is live. */
 export const PRICE_LEVEL_LABEL_STALE_AFTER_MS = 15_000
@@ -313,8 +319,20 @@ class LiquidationLevelsRenderer implements IPrimitivePaneRenderer {
         settings.shortColor,
         settings.shortOpacityPercent,
       )
+      // Opaque pair: selected-row outline and paired-level tick only.
       const longSolid = marketStyleColorWithOpacity(settings.longColor, 100)
       const shortSolid = marketStyleColorWithOpacity(settings.shortColor, 100)
+      // The cumulative strokes are their own 50 % pair in the same bar colours:
+      // they ignore the per-side bar opacity, and restyling the bars still
+      // restyles the line.
+      const longCumulative = marketStyleColorWithOpacity(
+        settings.longColor,
+        LIQUIDATION_LEVELS_CUMULATIVE_STROKE_OPACITY_PERCENT,
+      )
+      const shortCumulative = marketStyleColorWithOpacity(
+        settings.shortColor,
+        LIQUIDATION_LEVELS_CUMULATIVE_STROKE_OPACITY_PERCENT,
+      )
 
       for (const row of profile.rows) {
         // A row always covers its own price extent: floor the top and ceil the
@@ -394,8 +412,8 @@ class LiquidationLevelsRenderer implements IPrimitivePaneRenderer {
           }
           context.stroke()
         }
-        drawSide(cumulative.long, longSolid)
-        drawSide(cumulative.short, shortSolid)
+        drawSide(cumulative.long, longCumulative)
+        drawSide(cumulative.short, shortCumulative)
 
         // Transient paired-level tick at the axis. It is drawn only while the
         // paired level is inside the visible price band; an off-band pair is

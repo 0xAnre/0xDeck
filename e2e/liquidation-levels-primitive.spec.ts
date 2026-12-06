@@ -63,8 +63,8 @@ const CUMULATIVE_BOOK: Array<[string, number, number]> = [
   ['short-far', 300, -6],
 ]
 const SPOT = 116
-/** Cumulative line extent as a share of the plot width (the documented 60 %). */
-const ALLOWANCE = 0.6
+/** Cumulative line cap as a share of the plot width (the documented 1/15). */
+const ALLOWANCE = 1 / 15
 
 const isGreen = (stroke: LineStroke): boolean =>
   /22c55e|34,\s?197,\s?94/i.test(stroke.style)
@@ -205,8 +205,11 @@ test.describe('liquidation level primitive — cumulative line', () => {
     expect(Math.abs((short?.points[2].x ?? 0) - plotWidth)).toBeLessThanOrEqual(1)
     expect(Math.abs((short?.points[2].y ?? 0) - (spotY ?? 0))).toBeLessThanOrEqual(1)
 
-    // One CSS pixel stroke on both sides.
-    for (const stroke of strokes) expect(stroke.lineWidthCss).toBe(1)
+    // One CSS pixel stroke on both sides, at 50 % opacity.
+    for (const stroke of strokes) {
+      expect(stroke.lineWidthCss).toBe(1)
+      expect(stroke.style).toMatch(/^rgba\((34, 197, 94|239, 68, 68), 0\.5\)$/)
+    }
   })
 
   test('draws no line, no marker and requests nothing on hover when the line is off', async ({

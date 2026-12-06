@@ -30,16 +30,19 @@
  *    visible* level (the lowest visible price on the long side, the highest
  *    visible price on the short side), rebuilt on every paint from the same
  *    visible-band walk the rows come from. The outermost visible point of that
- *    side therefore always reaches the fixed width allowance, and the line
- *    rescales when the visible price band changes — the same contract as the
- *    histogram's visible-band `domain`, and what keeps the profile legible.
+ *    side therefore always reaches the fixed width cap, and the line rescales
+ *    when the visible price band changes — the same contract as the histogram's
+ *    visible-band `domain`, and what keeps the profile legible. A value at or
+ *    beyond that full scale clamps to the cap, so the line saturates there
+ *    instead of crossing it.
  *  - The book-wide prefix/suffix sums are still the baseline when spot is
  *    outside the visible band (the line must enter the band at the notional
  *    that sits between the band edge and spot) and the source of the read-out
  *    values.
- *  - The line's width is a fixed fraction of the plot width
- *    (`LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION`), independent of the
- *    histogram's `maxWidthPercent` and of the histogram's per-row `domain`.
+ *  - The line's maximum width is a fixed fraction of the plot width
+ *    (`LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION` = 1/15 ≈ 6.7 %),
+ *    independent of the histogram's `maxWidthPercent` and of the histogram's
+ *    per-row `domain`.
  *  - Symmetric read-out: for a read price `p` and spot `s`,
  *    `pct = |p - s| / s`, so the mirror is `s × (1 ± pct)`. Both sides report
  *    the same magnitude by construction. When no level sits exactly at the
@@ -56,10 +59,11 @@ export type LiquidationLevelsCumulativeSide = 'long' | 'short'
 
 /**
  * Cumulative line extent as a share of the candle pane plot width. Fixed (not a
- * setting) and independent of the histogram's `maxWidthPercent`: 60 % leaves
- * both a 25 % histogram and a full-width bar legible side by side.
+ * setting) and independent of the histogram's `maxWidthPercent`: 1/15 (≈6.7 %)
+ * keeps the line a background layer close to the right price axis, so it never
+ * sweeps across the chart or competes with candles and the histogram bars.
  */
-export const LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION = 0.6
+export const LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION = 1 / 15
 
 export interface LiquidationLevelsCumulativePoint {
   side: LiquidationLevelsCumulativeSide
@@ -99,7 +103,13 @@ function rowCentre(row: LiquidationLevelsProfileRow): number {
   return (row.priceHigh + row.priceLow) / 2
 }
 
-function clampFraction(value: number): number {
+/**
+ * Clamp one side's cumulative fraction to 0–1. The visible-band domain maps to
+ * 1, so a value at or beyond it saturates at the fixed width cap instead of
+ * crossing it; the renderer maps fraction 1 to the full allowance. This is the
+ * single saturation point — the renderer does not clamp a second time.
+ */
+export function clampLiquidationLevelsCumulativeFraction(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0
   return Math.min(1, value)
 }
@@ -185,7 +195,9 @@ export function buildLiquidationLevelsCumulativeSeries(params: {
         row: row.row,
         price: rowCentre(row),
         cumulativeUsd,
-        fraction: clampFraction(cumulativeUsd / longDomainUsd),
+        fraction: clampLiquidationLevelsCumulativeFraction(
+          cumulativeUsd / longDomainUsd,
+        ),
       })
     }
     long.reverse()
@@ -227,7 +239,9 @@ export function buildLiquidationLevelsCumulativeSeries(params: {
         row: row.row,
         price: rowCentre(row),
         cumulativeUsd,
-        fraction: clampFraction(cumulativeUsd / shortDomainUsd),
+        fraction: clampLiquidationLevelsCumulativeFraction(
+          cumulativeUsd / shortDomainUsd,
+        ),
       })
     }
     if (short.length > 0 && spotInsideBand) {

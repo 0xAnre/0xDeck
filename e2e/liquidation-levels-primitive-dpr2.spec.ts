@@ -89,7 +89,10 @@ test('paints the cumulative line one CSS pixel wide at a DPR-2 bitmap', async ({
     window.__liquidationLevelsHarness.lastFrameLineStrokes(),
   )
   expect(strokes.length).toBe(2)
-  const allowance = stats.plotWidthCss * 0.6
+  for (const stroke of strokes) {
+    expect(stroke.style).toMatch(/^rgba\((34, 197, 94|239, 68, 68), 0\.5\)$/)
+  }
+  const allowance = stats.plotWidthCss / 15
   for (const stroke of strokes) {
     // 1 CSS px stays 1 CSS px: the bitmap stroke is two device pixels wide.
     expect(stroke.lineWidthCss).toBe(1)

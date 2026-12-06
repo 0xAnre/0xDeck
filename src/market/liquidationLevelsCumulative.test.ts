@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 
 import {
   buildLiquidationLevelsCumulativeSeries,
+  clampLiquidationLevelsCumulativeFraction,
   formatLiquidationLevelsCumulativeUsd,
   formatLiquidationLevelsSymmetricPercent,
   liquidationLevelsCumulativeWidthPx,
@@ -678,5 +679,131 @@ describe('cumulative formatting', () => {
     assert.equal(formatLiquidationLevelsCumulativeUsd(1_250), '$1.3K')
     assert.equal(formatLiquidationLevelsSymmetricPercent(-0.034), '−3.4 %')
     assert.equal(formatLiquidationLevelsSymmetricPercent(0.034), '+3.4 %')
+  })
+})
+
+describe('cumulative width cap', () => {
+  const VIEWPORT_WIDTHS = [320, 800, 1_920]
+  const EPSILON = 1e-9
+  // A book that would previously have swept across most of the plot: five
+  // levels on each side of spot, with increasing notional outward.
+  const widePositions = [
+    position('long-105', 105, 2),
+    position('long-115', 115, 1),
+    position('long-125', 125, 3),
+    position('long-135', 135, 1),
+    position('long-145', 145, 2),
+    position('short-155', 155, -1),
+    position('short-165', 165, -3),
+    position('short-175', 175, -2),
+    position('short-185', 185, -1),
+    position('short-210', 210, -2),
+  ]
+
+  function wideSeries() {
+    return buildLiquidationLevelsCumulativeSeries({
+      profile: profileOf(widePositions),
+      index: indexOf(widePositions),
+      spot: 150,
+      topPrice: 220,
+      bottomPrice: 100,
+    })
+  }
+
+  it('caps both sides at plotWidth / 15 at every viewport width', () => {
+    const series = wideSeries()
+    assert.ok(series)
+    assert.equal(LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION, 1 / 15)
+    for (const plotWidth of VIEWPORT_WIDTHS) {
+      const width = liquidationLevelsCumulativeWidthPx(plotWidth)
+      assert.equal(width, plotWidth / 15)
+      assert.ok(Math.abs(width / plotWidth - 1 / 15) <= EPSILON)
+      const anchor = plotWidth
+      for (const points of [series.long, series.short]) {
+        assert.ok(points.length >= 2)
+        for (const point of points) {
+          const x = anchor - point.fraction * width
+          const reach = anchor - x
+          assert.ok(reach >= 0)
+          assert.ok(
+            reach <= plotWidth / 15 + EPSILON,
+            `reach ${reach} exceeds the cap at plot width ${plotWidth}`,
+          )
+          assert.ok(x >= 0, `x ${x} leaves the plot at width ${plotWidth}`)
+        }
+        // The visible-band domain still reaches the cap exactly: the cap trims
+        // the old wide sweep without shrinking the scale below it.
+        const outermostReach = Math.max(
+          ...points.map((point) => point.fraction * width),
+        )
+        assert.ok(Math.abs(outermostReach - width) <= EPSILON)
+      }
+    }
+  })
+
+  it('saturates beyond full scale into one straight end segment', () => {
+    const clamp = clampLiquidationLevelsCumulativeFraction
+    assert.equal(clamp(Number.NaN), 0)
+    assert.equal(clamp(Number.NEGATIVE_INFINITY), 0)
+    assert.equal(clamp(-2), 0)
+    assert.equal(clamp(0), 0)
+    assert.equal(clamp(0.4), 0.4)
+    assert.equal(clamp(1), 1)
+    assert.equal(clamp(1.5), 1)
+    assert.equal(clamp(8), 1)
+
+    const plotWidth = 800
+    const anchor = plotWidth
+    const width = liquidationLevelsCumulativeWidthPx(plotWidth)
+    // Fractions at and beyond full scale all map to the same x: the end
+    // segment stays vertical instead of folding back or producing a spike.
+    const xs = [0, 0.25, 1, 1.5, 3].map(
+      (fraction) => anchor - clamp(fraction) * width,
+    )
+    assert.deepEqual(xs, [
+      anchor,
+      anchor - 0.25 * width,
+      anchor - width,
+      anchor - width,
+      anchor - width,
+    ])
+    for (let index = 1; index < xs.length; index += 1) {
+      assert.ok(xs[index] <= xs[index - 1] + EPSILON)
+    }
+  })
+
+  it('is a fraction of the plot width, never of the data range', () => {
+    const wide = wideSeries()
+    const narrow = buildLiquidationLevelsCumulativeSeries({
+      profile: profileOf(widePositions, { topPrice: 190, bottomPrice: 110 }),
+      index: indexOf(widePositions),
+      spot: 150,
+      topPrice: 190,
+      bottomPrice: 110,
+    })
+    assert.ok(wide && narrow)
+    const reach = (
+      series: NonNullable<ReturnType<typeof wideSeries>>,
+      plotWidth: number,
+    ) =>
+      Math.max(
+        ...[...series.long, ...series.short].map(
+          (point) => point.fraction * liquidationLevelsCumulativeWidthPx(plotWidth),
+        ),
+      )
+
+    // The same visible extremes at two viewport widths keep the exact width
+    // ratio: the cap follows the plot, not the data range.
+    assert.ok(Math.abs(reach(wide, 320) - 320 / 15) <= EPSILON)
+    assert.ok(Math.abs(reach(wide, 800) - 800 / 15) <= EPSILON)
+    assert.ok(
+      Math.abs(reach(wide, 320) / reach(wide, 800) - 320 / 800) <= EPSILON,
+    )
+
+    // A data-range change at one fixed width keeps the same cap and cap x.
+    assert.ok(Math.abs(reach(narrow, 800) - 800 / 15) <= EPSILON)
+    const capX = 800 - liquidationLevelsCumulativeWidthPx(800)
+    assert.ok(Math.abs(800 - reach(wide, 800) - capX) <= EPSILON)
+    assert.ok(Math.abs(800 - reach(narrow, 800) - capX) <= EPSILON)
   })
 })
