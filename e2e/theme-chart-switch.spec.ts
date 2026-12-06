@@ -8,7 +8,8 @@ import { expect, test, type Page } from '@playwright/test'
  * `#FDF6E3` token; dark themes keep the previous transparent chart canvas. This spec proves the mounted chart is restyled in place:
  *
  * - an empty plot-canvas pixel is exactly the Cream chart target RGB (not the page/card colour);
- * - the price/time axis text pixels switch from light to dark and back with the theme;
+ * - the price/time axis text pixels switch between the theme's muted label gray and the dark
+ *   Cream label gray (#317), and the axis plates keep their full-text source;
  * - the same canvas elements survive the switch (no chart re-creation);
  * - candle palette pixels, persisted viewport and kline request count are unchanged;
  * - Black/Neutral restore the transparent dark-theme canvas and body colours;
@@ -326,12 +327,16 @@ test('switching themes repaints the mounted BTC chart canvas and chrome in place
   expect(baseline.containerTag).toBe('mounted-0')
   expect(baseline.canvasTags.length).toBeGreaterThan(0)
   expect(baseline.canvasTags.every((tag) => tag !== null)).toBe(true)
-  // Neutral is dark: the canvas stays transparent (card shows through), axis text is light.
+  // Neutral is dark: the canvas stays transparent (card shows through) and the axis label text
+  // is the theme's muted gray (#317), brighter than the backdrop but not full-strength white.
   expect(baseline.emptyPixel[3]).toBe(0)
   expect(baseline.priceAxis.opaque).toBeGreaterThan(1000)
+  // The price axis also paints the opaque current-price plate (full text, alpha stripped).
   expect(baseline.priceAxis.avg).toBeGreaterThan(180)
   expect(baseline.priceAxis.light).toBeGreaterThan(baseline.priceAxis.dark)
-  expect(baseline.timeAxis.avg).toBeGreaterThan(200)
+  // The time axis is label-only: every pixel stays below the previous near-white label colour.
+  expect(baseline.timeAxis.avg).toBeGreaterThan(140)
+  expect(baseline.timeAxis.avg).toBeLessThan(200)
   expect(baseline.upCandlePixels).toBeGreaterThan(1000)
   expect(baseline.downCandlePixels).toBeGreaterThan(1000)
   expect(neutralBody).not.toBe(CREAM_PAGE_RGB)
@@ -356,8 +361,11 @@ test('switching themes repaints the mounted BTC chart canvas and chrome in place
   expect(await bodyColor(page)).toBe(CREAM_PAGE_RGB)
   expect(cream.priceAxis.dark).toBeGreaterThan(50)
   expect(cream.timeAxis.dark).toBeGreaterThan(50)
+  // The price axis plate keeps the full text token; the time axis labels are the
+  // darker cream muted gray (#317), which is dimmer than the near-black body text.
   expect(cream.priceAxis.minLuminance).toBeLessThan(60)
-  expect(cream.timeAxis.minLuminance).toBeLessThan(60)
+  expect(cream.timeAxis.minLuminance).toBeGreaterThan(60)
+  expect(cream.timeAxis.minLuminance).toBeLessThan(110)
   // Candle palette pixels and rendered data are identical: no chart rebuild, no candle recolour.
   expect(cream.upCandlePixels).toBe(baseline.upCandlePixels)
   expect(cream.downCandlePixels).toBe(baseline.downCandlePixels)

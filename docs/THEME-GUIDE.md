@@ -44,7 +44,7 @@ A theme is either dark or light, and `THEME_APPEARANCES` in `src/themeStorage.ts
 | `--background` / `--foreground` | Page and primary text |
 | `--card` / `--card-foreground` | Panel surfaces |
 | `--popover` | Dropdowns, menus |
-| `--muted` / `--muted-foreground` | Secondary text |
+| `--muted` / `--muted-foreground` | Secondary text; `--muted-foreground` is also the BTC Perp chart's axis and value-scale label gray |
 | `--border` / `--input` / `--ring` | Borders and focus |
 | `--bid`, `--ask`, `--up`, `--down`, `--long`, `--short` | Market semantics |
 | `--chart-glow` | Chart placeholder gradient |

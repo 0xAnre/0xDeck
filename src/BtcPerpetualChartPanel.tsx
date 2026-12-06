@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CandlestickSeries,
-  ColorType,
   createChart,
   createSeriesMarkers,
   LineSeries,
@@ -28,7 +27,6 @@ import {
   type CandleColors,
 } from '@/market/candleColors'
 import { useCandleColors } from '@/market/useCandleColors'
-import { btcPerpetualCrosshairOptions } from '@/market/btcPerpetualCrosshairOptions'
 import { btcPerpetualCurrentPriceLineOptions } from '@/market/btcPerpetualCurrentPriceLineOptions'
 import {
   countPrependedCandles,
@@ -540,7 +538,10 @@ import {
   type HyperliquidMarkerColors,
 } from '@/market/hyperliquidMarkers'
 import { formatSeriesLabel } from '@/lib/formatTime'
-import { chartPaneLayoutOptions } from '@/market/chartPaneChrome'
+import {
+  CHART_LABEL_TEXT_FALLBACK_COLOR,
+  chartThemeChromeOptions,
+} from '@/market/chartThemeChrome'
 
 /**
  * A resolved `transparent` is an alpha-0 `rgba(...)`; every other resolved theme
@@ -552,7 +553,11 @@ function isTransparentResolvedColor(color: string): boolean {
   return match !== null && Number.parseFloat(match[1]) <= 0
 }
 
-/** Theme tokens drive chart chrome and the fixed RSI in-band contrast floor; indicator defaults come from the palette. */
+/**
+ * Theme tokens drive chart chrome and the fixed RSI in-band contrast floor;
+ * indicator defaults come from the palette. The label gray is the theme's existing
+ * `--muted-foreground` role, never a new token.
+ */
 function readThemeColors() {
   const style = getComputedStyle(document.documentElement)
   // Shared theme token: dark palettes keep the previous transparent canvas (card shows through);
@@ -560,7 +565,15 @@ function readThemeColors() {
   const background = resolveThemeCssColor(style.getPropertyValue('--chart-background'), 'transparent')
   return {
     background,
+    // Full-strength text (`--foreground`) stays the source for the current price line and the
+    // pane-separator hover highlight; it is no longer the axis/value label color.
     text: resolveThemeCssColor(style.getPropertyValue('--foreground'), '#d4d4d8'),
+    // Axis and value-scale label text: the existing muted role reads as chrome, not as a series
+    // color, and stays theme-derived instead of a per-theme hex.
+    labelText: resolveThemeCssColor(
+      style.getPropertyValue('--muted-foreground'),
+      CHART_LABEL_TEXT_FALLBACK_COLOR,
+    ),
     // Actual backdrop behind the pane for the fixed RSI in-band contrast floor: the
     // chart's own `--chart-background` when it paints an opaque colour (Cream), else the
     // card a transparent canvas shows through (every dark theme). It equals `--card` in
@@ -575,26 +588,6 @@ function readThemeColors() {
     ema: MARKET_STYLE_MULTI_LINE_SHADES,
     ema100: MARKET_STYLE_DUAL_LINE_SHADES[0],
     ema200: MARKET_STYLE_DUAL_LINE_SHADES[1],
-  }
-}
-
-/**
- * Theme-derived chart chrome only: text/background, pane separators and crosshair. It is shared by
- * chart creation and the in-session theme refresh so both always apply the same chrome options.
- * Series/candle/indicator colors are deliberately not part of this object.
- */
-function themeChartOptions(colors: ReturnType<typeof readThemeColors>) {
-  return {
-    layout: {
-      background: { type: ColorType.Solid, color: colors.background },
-      textColor: colors.text,
-      // Native pane separators paint the pane background, so no boundary line
-      // is drawn at an indicator pane edge (#303). The 1 px separator row and
-      // its resize hit area stay; `separatorHoverColor` keeps the hover
-      // highlight that the library shows while the boundary is hovered.
-      panes: chartPaneLayoutOptions(colors.background, colors.text),
-    },
-    crosshair: btcPerpetualCrosshairOptions(colors.text),
   }
 }
 
@@ -4431,7 +4424,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       // Read at creation, not when the effect mounted: a deferred first layout
       // must not create the chart with a palette the user already switched away from.
       const colors = readThemeColors()
-      const chromeOptions = themeChartOptions(colors)
+      const chromeOptions = chartThemeChromeOptions(colors)
 
       chart = createChart(container, {
         ...chromeOptions,
@@ -4443,7 +4436,8 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           vertLines: { visible: false },
           horzLines: { visible: false },
         },
-        rightPriceScale: { borderVisible: false },
+        // Merge, so the chrome label color is not replaced by this border override.
+        rightPriceScale: { ...chromeOptions.rightPriceScale, borderVisible: false },
         timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
         handleScroll: {
           mouseWheel: true,
@@ -4614,8 +4608,9 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * Re-apply theme-derived chrome when the palette changes while this chart is mounted.
    * `applyOptions` repaints the existing chart instance: no re-creation, no history refetch,
    * no viewport reset and no series/candle colour changes, except the RSI line's fixed in-band
-   * contrast floor, which is derived from the same theme tokens. Chart chrome (text,
-   * background, pane separators, crosshair) follows the theme.
+   * contrast floor, which is derived from the same theme tokens. Chart chrome (background, the
+   * axis/value label gray, pane separators, crosshair) follows the theme; the current price line
+   * stays on the full text token, and series plus label plate colours do not follow the theme.
    */
   useEffect(() => {
     const root = document.documentElement
@@ -4624,7 +4619,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       const chart = chartRef.current
       if (!chart) return
       const colors = readThemeColors()
-      chart.applyOptions(themeChartOptions(colors))
+      chart.applyOptions(chartThemeChromeOptions(colors))
       // Current-price line/label is series-level chrome derived from the same text token.
       // Only the price-line keys are applied; candle colors and every other series option stay.
       seriesRef.current?.candle.applyOptions(btcPerpetualCurrentPriceLineOptions(colors.text))
