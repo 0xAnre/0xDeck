@@ -20,7 +20,6 @@ import {
 } from './chartPaneSizing.ts'
 import {
   computeWilderRsi,
-  RSI_MID_LEVEL,
   sanitizeRsiSettings,
   type RsiPoint,
   type RsiSettings,
@@ -49,7 +48,7 @@ export const RSI_THRESHOLD_FILL_OPACITY_PERCENT = 25
 
 /**
  * Visible RSI range: a modest zoom into the middle of the 0–100 scale. The
- * values, thresholds and level price lines keep their true prices (70/50/30);
+ * values, thresholds and level price lines keep their true prices (70/30);
  * the range only decides how much pane height each unit gets. RSI readings
  * outside 5–95 are outside the visible area by design — no clamping or padding.
  */
@@ -60,7 +59,7 @@ const RSI_AUTOSCALE_INFO_PROVIDER = () => RSI_PRICE_RANGE
 
 /**
  * Empty space above/below the visible range. The library default (0.1 / 0.1)
- * would map only 80 % of the pane height to the scale and pack the 70/50/30
+ * would map only 80 % of the pane height to the scale and pack the 70/30
  * reference lines together; 0.02 / 0.02 maps 96 % of the pane onto the 5–95
  * range. At the 22 % default share (~233 px pane at a 1061 px plot) that is
  * ~49.8 px per 20-unit gap — more than the previous ~47.7 px — while the small
@@ -72,7 +71,7 @@ const RSI_PRICE_SCALE_MARGINS: PriceScaleMargins = { top: 0.02, bottom: 0.02 }
 /**
  * Default share of the chart's plot height (all panes together) the RSI pane
  * opens with: ~233 px of a ~1061 px plot area. The default is relative, so it
- * stays responsive to chart size; the vertical spacing between the 70/50/30
+ * stays responsive to chart size; the vertical spacing between the 70/30
  * lines comes from the visible range, not from this share.
  */
 export const RSI_PANE_HEIGHT_SHARE = 0.22
@@ -105,7 +104,6 @@ export { sumPaneStretchFactors }
 
 export type RsiLevelPriceLines = {
   overbought: IPriceLine
-  mid: IPriceLine
   oversold: IPriceLine
 }
 
@@ -207,7 +205,6 @@ function createLevelPriceLines(
   const color = rsiLevelColor()
   return {
     overbought: createLevelPriceLine(series, settings.overbought, color),
-    mid: createLevelPriceLine(series, RSI_MID_LEVEL, color),
     oversold: createLevelPriceLine(series, settings.oversold, color),
   }
 }
@@ -280,7 +277,7 @@ export function createRsiChartPane(
   }
 }
 
-/** Update the overbought/oversold reference lines (the mid line never moves). */
+/** Update the overbought/oversold reference lines. */
 export function applyRsiPaneSettings(
   bundle: RsiChartPaneBundle,
   settings: RsiSettings,

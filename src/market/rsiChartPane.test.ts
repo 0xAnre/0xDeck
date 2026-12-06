@@ -23,7 +23,7 @@ import {
   updateRsiPaneLiveData,
   type RsiChartPaneBundle,
 } from './rsiChartPane.ts'
-import { computeWilderRsi, RSI_MID_LEVEL, type RsiSettings } from './rsi.ts'
+import { computeWilderRsi, type RsiSettings } from './rsi.ts'
 import { resolveChartPaneRolePane } from './chartPaneRoles.ts'
 import {
   RSI_OVERBOUGHT_LINE_COLOR,
@@ -325,7 +325,7 @@ describe('createRsiChartPane', () => {
     }
   })
 
-  it('creates overbought, mid and oversold reference lines from the settings', () => {
+  it('creates only the overbought and oversold reference lines from the settings', () => {
     const harness = makeChart()
     createRsiChartPane(harness.chart, {
       period: 21,
@@ -333,10 +333,12 @@ describe('createRsiChartPane', () => {
       oversold: 20,
       thresholdGlow: true,
     })
-    assert.deepEqual(
-      harness.seriesBundle.createdPriceLines.map((line) => line.options.price),
-      [80, RSI_MID_LEVEL, 20],
-    )
+    const prices = harness.seriesBundle.createdPriceLines.map((line) => line.options.price)
+    assert.deepEqual(prices, [80, 20])
+    // The former middle (50) line is gone: nothing is drawn between the two
+    // thresholds any more.
+    assert.equal(harness.seriesBundle.createdPriceLines.length, 2)
+    assert.equal(prices.includes(50), false)
   })
 })
 
@@ -363,7 +365,7 @@ describe('applyRsiPaneSettings', () => {
       thresholdGlow: true,
     })
 
-    const [overbought, mid, oversold] = harness.seriesBundle.createdPriceLines
+    const [overbought, oversold] = harness.seriesBundle.createdPriceLines
     assert.deepEqual(bundle.settings, {
       period: 21,
       overbought: 85,
@@ -372,7 +374,8 @@ describe('applyRsiPaneSettings', () => {
     })
     assert.deepEqual(overbought.applyOptionsCalls, [{ price: 85, title: '85' }])
     assert.deepEqual(oversold.applyOptionsCalls, [{ price: 15, title: '15' }])
-    assert.deepEqual(mid.applyOptionsCalls, [])
+    // Only the two threshold lines exist, so no removed line is ever updated.
+    assert.equal(harness.seriesBundle.createdPriceLines.length, 2)
   })
 
   it('re-applies the new thresholds to both native baseline series', () => {

@@ -22,7 +22,7 @@ export const DEFAULT_RSI_OVERBOUGHT = 70
 
 export const DEFAULT_RSI_OVERSOLD = 30
 
-/** Neutral mid line drawn between the overbought/oversold levels. */
+/** Neutral RSI value reported for a window with no gains and no losses. */
 export const RSI_MID_LEVEL = 50
 
 /** The soft threshold fill is on unless the user turns it off. */
