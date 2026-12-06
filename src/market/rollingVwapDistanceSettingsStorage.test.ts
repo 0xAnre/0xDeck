@@ -51,11 +51,9 @@ describe('rollingVwapDistanceSettingsStorage', () => {
     )
   })
 
-  it('round-trips source, both levels, glow and line style per panel instance', () => {
+  it('round-trips the own window, both levels, glow and line style per panel instance', () => {
     saveWidgetRollingVwapDistanceSettings('panel-a', {
-      sourceInstanceId: 'rvwap-a',
-      standardWindowSource: false,
-      standardWindowSettings: createDefaultRollingVwapSettings(),
+      windowSettings: createDefaultRollingVwapSettings(),
       upperLevelPercent: 1.5,
       lowerLevelPercent: -0.5,
       thresholdGlow: false,
@@ -65,9 +63,7 @@ describe('rollingVwapDistanceSettingsStorage', () => {
       lineStyle: 'dotted',
     })
     saveWidgetRollingVwapDistanceSettings('panel-b', {
-      sourceInstanceId: null,
-      standardWindowSource: true,
-      standardWindowSettings: {
+      windowSettings: {
         ...createDefaultRollingVwapSettings(),
         fixedTimePeriod: { useFixedTimePeriod: true, days: 0, hours: 1, minutes: 30 },
         minBars: 25,
@@ -82,8 +78,7 @@ describe('rollingVwapDistanceSettingsStorage', () => {
     })
 
     const panelA = loadWidgetRollingVwapDistanceSettings('panel-a')
-    assert.equal(panelA.sourceInstanceId, 'rvwap-a')
-    assert.equal(panelA.standardWindowSource, false)
+    assert.deepEqual(panelA.windowSettings, createDefaultRollingVwapSettings())
     assert.equal(panelA.upperLevelPercent, 1.5)
     assert.equal(panelA.lowerLevelPercent, -0.5)
     assert.equal(panelA.thresholdGlow, false)
@@ -93,15 +88,13 @@ describe('rollingVwapDistanceSettingsStorage', () => {
     assert.equal(panelA.lineStyle, 'dotted')
 
     const panelB = loadWidgetRollingVwapDistanceSettings('panel-b')
-    assert.equal(panelB.sourceInstanceId, null)
-    assert.equal(panelB.standardWindowSource, true)
-    assert.deepEqual(panelB.standardWindowSettings.fixedTimePeriod, {
+    assert.deepEqual(panelB.windowSettings.fixedTimePeriod, {
       useFixedTimePeriod: true,
       days: 0,
       hours: 1,
       minutes: 30,
     })
-    assert.equal(panelB.standardWindowSettings.minBars, 25)
+    assert.equal(panelB.windowSettings.minBars, 25)
     assert.equal(panelB.upperLevelPercent, 2)
     assert.equal(panelB.lowerLevelPercent, 0)
     assert.equal(panelB.thresholdGlow, true)
@@ -112,7 +105,6 @@ describe('rollingVwapDistanceSettingsStorage', () => {
       WIDGET_ROLLING_VWAP_DISTANCE_SETTINGS_STORAGE_KEY,
       JSON.stringify({
         'panel-a': {
-          sourceInstanceId: 'rvwap-a',
           upperThresholdPercent: 1.5,
           lowerThresholdPercent: 0.5,
           lineColor: '#123456',
@@ -125,8 +117,10 @@ describe('rollingVwapDistanceSettingsStorage', () => {
     const migrated = loadWidgetRollingVwapDistanceSettings('panel-a')
     assert.equal(migrated.upperLevelPercent, 1.5)
     assert.equal(migrated.lowerLevelPercent, -0.5)
-    assert.equal(migrated.sourceInstanceId, 'rvwap-a')
     assert.equal(migrated.lineOpacity, 60)
+    // The retired source fields are gone from the loaded record.
+    assert.equal('sourceInstanceId' in migrated, false)
+    assert.equal('standardWindowSource' in migrated, false)
   })
 
   it('migrates a legacy single-threshold record on read', () => {
@@ -134,7 +128,6 @@ describe('rollingVwapDistanceSettingsStorage', () => {
       WIDGET_ROLLING_VWAP_DISTANCE_SETTINGS_STORAGE_KEY,
       JSON.stringify({
         'panel-a': {
-          sourceInstanceId: 'rvwap-a',
           thresholdPercent: 3.5,
           lineColor: '#123456',
           lineOpacity: 60,
@@ -147,9 +140,7 @@ describe('rollingVwapDistanceSettingsStorage', () => {
     assert.equal(migrated.upperLevelPercent, 3.5)
     assert.equal(migrated.lowerLevelPercent, -3.5)
     assert.equal(migrated.thresholdGlow, true)
-    assert.equal(migrated.standardWindowSource, false)
-    assert.deepEqual(migrated.standardWindowSettings, createDefaultRollingVwapSettings())
-    assert.equal(migrated.sourceInstanceId, 'rvwap-a')
+    assert.deepEqual(migrated.windowSettings, createDefaultRollingVwapSettings())
     assert.equal(migrated.lineOpacity, 60)
   })
 
@@ -159,6 +150,7 @@ describe('rollingVwapDistanceSettingsStorage', () => {
       JSON.stringify({
         'panel-a': {
           sourceInstanceId: '  ',
+          standardWindowSource: true,
           upperLevelPercent: -10,
           lowerLevelPercent: 'x',
           thresholdGlow: 'yes',
@@ -186,6 +178,62 @@ describe('rollingVwapDistanceSettingsStorage', () => {
     ) as Record<string, RollingVwapDistanceSettings>
     assert.ok(raw['panel-a'].upperLevelPercent >= 0)
     assert.ok(raw['panel-a'].lowerLevelPercent <= 0)
+  })
+
+  it('drops legacy source fields without a migration prompt', () => {
+    memory.set(
+      WIDGET_ROLLING_VWAP_DISTANCE_SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        'panel-a': {
+          sourceInstanceId: 'rvwap-gone',
+          standardWindowSource: false,
+          standardWindowSettings: {
+            ...createDefaultRollingVwapSettings(),
+            fixedTimePeriod: {
+              useFixedTimePeriod: true,
+              days: 0,
+              hours: 2,
+              minutes: 0,
+            },
+            minBars: 30,
+          },
+          upperLevelPercent: 2.5,
+          lowerLevelPercent: -1.5,
+          thresholdGlow: false,
+          lineColor: '#123456',
+          lineOpacity: 30,
+          lineWidth: 2,
+          lineStyle: 'dotted',
+        },
+      }),
+    )
+    const loaded = loadWidgetRollingVwapDistanceSettings('panel-a')
+    assert.equal('sourceInstanceId' in loaded, false)
+    assert.equal('standardWindowSource' in loaded, false)
+    assert.equal('standardWindowSettings' in loaded, false)
+    // A saved window, the levels, the glow and the line style all survive.
+    assert.deepEqual(loaded.windowSettings.fixedTimePeriod, {
+      useFixedTimePeriod: true,
+      days: 0,
+      hours: 2,
+      minutes: 0,
+    })
+    assert.equal(loaded.windowSettings.minBars, 30)
+    assert.equal(loaded.upperLevelPercent, 2.5)
+    assert.equal(loaded.lowerLevelPercent, -1.5)
+    assert.equal(loaded.thresholdGlow, false)
+    assert.equal(loaded.lineColor, '#123456')
+    assert.equal(loaded.lineOpacity, 30)
+    assert.equal(loaded.lineWidth, 2)
+    assert.equal(loaded.lineStyle, 'dotted')
+    // Saving it back writes no source field either.
+    saveWidgetRollingVwapDistanceSettings('panel-a', loaded)
+    const raw = JSON.parse(
+      memory.get(WIDGET_ROLLING_VWAP_DISTANCE_SETTINGS_STORAGE_KEY) ?? '{}',
+    ) as Record<string, Record<string, unknown>>
+    assert.equal('sourceInstanceId' in raw['panel-a'], false)
+    assert.equal('standardWindowSource' in raw['panel-a'], false)
+    assert.equal('standardWindowSettings' in raw['panel-a'], false)
   })
 
   it('returns defaults for corrupt storage', () => {

@@ -200,7 +200,8 @@ export function applyMarketIndicatorPresentationToBundle(
       // migrated into those settings and must never influence rendering.
       return
     case 'rolling-vwap-distance':
-      // Source, threshold and distance-line style live in their own record
+      // The pane's own Rolling VWAP window, both levels, the threshold glow and
+      // the distance-line style live in their own record
       // (`0xdeck-widget-rolling-vwap-distance-settings`), never in the shared
       // indicator presentation map.
       return

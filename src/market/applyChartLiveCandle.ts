@@ -144,7 +144,7 @@ export function applyChartLiveCandle(
     applyQuarterlyVwapLiveFromCandles(candles, bundle.quarterlyVwap)
     applyYearlyVwapLiveFromCandles(candles, bundle.yearlyVwap)
     applyRollingVwapInstancesLive(candles, bundle, rollingVwapInstances, rollingInterval)
-    applyRollingVwapDistanceLive(candles, bundle, rollingVwapInstances)
+    applyRollingVwapDistanceLive(candles, bundle)
     applyAnchoredVwapDrawingInstancesLive(candles, bundle, anchoredVwapInstances)
     return
   }
@@ -166,6 +166,6 @@ export function applyChartLiveCandle(
   }
 
   applyRollingVwapInstancesLive(candles, bundle, rollingVwapInstances, rollingInterval)
-  applyRollingVwapDistanceLive(candles, bundle, rollingVwapInstances)
+  applyRollingVwapDistanceLive(candles, bundle)
   applyAnchoredVwapDrawingInstancesLive(candles, bundle, anchoredVwapInstances)
 }

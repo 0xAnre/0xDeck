@@ -34,7 +34,7 @@ Granularity means "what the user can style independently", not the number of ren
 | Time-based VWAP band background | Background / fill | Color, Opacity (independent from the line record) | `src/market/sessionVwapBandFillStyle.ts`, `src/market/sessionVwapBandSeriesPrimitive.ts` | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` "Background" |
 | 3 EMA / 2 EMA | Line-type (group) | Color, Opacity, Width, Line/Dot for the group | `src/market/marketIndicatorSeriesColors.ts`, `src/market/marketStylePalette.ts` (`MARKET_STYLE_MULTI_LINE_SHADES`, `MARKET_STYLE_DUAL_LINE_SHADES`) | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` |
 | RSI line (+ period, overbought/oversold, threshold glow) | Line-type | Color, Opacity, Width, Line/Dot; range fields are non-style settings | `src/marketIndicatorPresentationStorage.ts`, `src/market/rsi.ts` | `src/widgetSettings/MarketIndicatorStyleDialog.tsx`, `src/market/rsiChartPane.ts` |
-| Rolling VWAP distance pane (distance line + two threshold-bounded fills) | Line-type | Distance line: Color, Opacity, Width, Line/Dot; the source, the upper/lower percentage levels, Threshold Glow and the standalone Rolling VWAP time window are non-style settings. The fills' above/below semantic colours and the two dashed level lines are fixed chrome (no picker). Levels themselves take their side's colour (RSI-style inclusive); a wash at a level has zero height | `src/market/rollingVwapDistance.ts`, `src/market/rollingVwapDistanceLineColors.ts`, `src/market/rollingVwapDistanceChartPane.ts`, `src/rollingVwapDistanceSettingsStorage.ts` | `src/market/RollingVwapDistanceSettingsDialog.tsx`, `src/market/RollingVwapTimeWindowFields.tsx` |
+| Rolling VWAP distance pane (distance line + two threshold-bounded fills) | Line-type | Distance line: Color, Opacity, Width, Line/Dot; the pane's own Rolling VWAP time window (Auto or a fixed days/hours/minutes period plus the minimum-bars floor), the upper/lower percentage levels and Threshold Glow are non-style settings. The fills' above/below semantic colours and the two dashed level lines are fixed chrome (no picker). Levels themselves take their side's colour (RSI-style inclusive); a wash at a level has zero height | `src/market/rollingVwapDistance.ts`, `src/market/rollingVwapDistanceLineColors.ts`, `src/market/rollingVwapDistanceChartPane.ts`, `src/rollingVwapDistanceSettingsStorage.ts` | `src/market/RollingVwapDistanceSettingsDialog.tsx`, `src/market/RollingVwapTimeWindowFields.tsx` |
 | Candles | Fixed / semantic | **Global Body / Border / Wick appearance only** — each part owns a rising/falling color pair, one visibility switch and one 0–100 opacity shared by that part's two directions; no width, line style, fill, per-direction opacity or per-panel/workspace/exchange override | `src/market/candleColors.ts` (defaults from `btcPerpetualCandleColors.ts`) | `src/AppearanceMenu.tsx` → `src/widgetSettings/CandleColorsDialog.tsx` |
 | Position markers | Fixed / semantic | **Size only** — user marker size `0.5×`–`3×` (step `0.25`, default `1×`); color, shape, position and visibility semantics fixed. The *source* (wallet exchange + address) is global header state, not a chart-object style | `src/market/positionMarkers.ts` (`POSITION_MARKER_SIZE_*`, `sanitizePositionMarkerSize`), `src/market/hyperliquidMarkers.ts`, `src/market/marketSemanticColors.ts`, `src/market/positionWallet.ts` + `src/PositionWalletControl.tsx` (wallet), `src/market/lighterFills.ts` (Lighter trades → the same fill pipeline) | `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx` (gear on the `HeaderIndicatorsMenu.tsx` row) |
 | Aggregated Liquidations bars | Fixed / semantic | None — fixed long/short pair; only source and pane position are settings | `src/market/aggregatedLiquidationsColors.ts`, `src/market/aggregatedLiquidationsSettings.ts` | `src/market/AggregatedLiquidationsSettingsDialog.tsx` |
@@ -184,7 +184,7 @@ Shared behavior below applies to every drawing tool and to interactable indicato
 | Line geometry, lock/hidden, stroke color/opacity/width/style | `src/lineInstancesStorage.ts` | `0xdeck-widget-line-instances` | `sanitizeLineInstances` (`src/market/lineInstances.ts`) | `src/market/lineSeriesPrimitive.ts`, `src/market/lineColors.ts` |
 | FRVP range/rows/value area/extend-right, per-level line styles, per-direction histogram styles, max bar width and row fill | `src/fixedRangeVolumeProfileInstancesStorage.ts` | `0xdeck-widget-fixed-range-vp-instances` | `sanitizeFixedRangeVolumeProfileInstances` + `sanitizeFrvpInstanceHistogramStyles` (`src/market/frvpHistogramStyles.ts`) | `src/market/fixedRangeVolumeProfileSeriesPrimitive.ts`, `src/market/fixedRangeVolumeProfileRenderGeometry.ts` |
 | Rolling VWAP instances (period, band type, standard-deviation multipliers, percentage distances, per-band outline and Background colors/opacities/widths/line styles, center-line width/style, enabled/locked) | `src/rollingVwapInstancesStorage.ts` | `0xdeck-widget-rolling-vwap-instances` | `sanitizeRollingVwapInstances` → `sanitizeRollingVwapSettings` (`src/market/rollingVwapSettings.ts`); missing/invalid `bandType` ⇒ `stdev`, missing/invalid `bandPercentages` ⇒ 0 per band, a missing/invalid per-band Background ⇒ that band takes the legacy `fillColor` / `fillOpacity` seed | `src/market/rollingVwapChartSeries.ts` (native centre), `src/market/rollingVwapBandSeriesPrimitive.ts` (six outlines + three fills) |
-| Rolling VWAP distance source (instance / Automatic / explicit Standard window), standalone Rolling VWAP window (`fixedTimePeriod`, `minBars`), signed upper+lower percentage levels, Threshold Glow, distance-line color/opacity/width/style | `src/rollingVwapDistanceSettingsStorage.ts` | `0xdeck-widget-rolling-vwap-distance-settings` | `sanitizeRollingVwapDistanceSettings` (`src/market/rollingVwapDistance.ts`; per field, non-finite/numeric-string level ⇒ that field's default, a pair not anchored at zero ⇒ the default `+1 %/-1 %`, earlier unsigned `upperThresholdPercent`/`lowerThresholdPercent` ⇒ `+upper`/`-lower` and single `thresholdPercent` ⇒ `+t`/`-t`, window fields through `sanitizeRollingVwapSettings`, 0 % opacity kept) | `src/market/rollingVwapDistanceChartPane.ts` |
+| Rolling VWAP distance pane: the pane's own Rolling VWAP window (`windowSettings` — `fixedTimePeriod`, `minBars`), signed upper+lower percentage levels, Threshold Glow, distance-line color/opacity/width/style | `src/rollingVwapDistanceSettingsStorage.ts` | `0xdeck-widget-rolling-vwap-distance-settings` | `sanitizeRollingVwapDistanceSettings` (`src/market/rollingVwapDistance.ts`; per field, non-finite/numeric-string level ⇒ that field's default, a pair not anchored at zero ⇒ the default `+1 %/-1 %`, earlier unsigned `upperThresholdPercent`/`lowerThresholdPercent` ⇒ `+upper`/`-lower` and single `thresholdPercent` ⇒ `+t`/`-t`, window fields through `sanitizeRollingVwapSettings`, the earlier `standardWindowSettings` name accepted as the window's legacy alias, the retired `sourceInstanceId`/`standardWindowSource` fields dropped, 0 % opacity kept) | `src/market/rollingVwapDistanceChartPane.ts` |
 | Anchored VWAP anchor, lock/hidden, line + band pair styles and fills | `src/anchoredVwapInstancesStorage.ts` | `0xdeck-widget-anchored-vwap-instances` | `sanitizeAnchoredVwapInstances` → `sanitizeAnchoredVwapDrawingSettings` (`src/market/anchoredVwapDrawingSettings.ts`) | `src/market/anchoredVwapDrawingChartSeries.ts`, `src/market/anchoredVwapBandFillSeriesPrimitive.ts` |
 | Indicator line styles, per-series time-based VWAP line styles + time-based VWAP band background | `src/marketIndicatorPresentationStorage.ts` | `0xdeck-widget-market-indicator-presentation` | `sanitizeMarketIndicatorPresentation` (flat fields + `series`) + `sanitizeLineChartStrokeStyle`, `sanitizeMarketStyleOpacityPercent` | `src/market/marketIndicatorPresentationApply.ts` |
 | RSI period / overbought / oversold / threshold glow | `src/marketRsiSettingsStorage.ts` | `0xdeck-widget-market-rsi-settings` | `sanitizeRsiSettings` (`src/market/rsi.ts`) | `src/market/rsiChartPane.ts` |
@@ -336,21 +336,20 @@ pipeline and every interaction stay exactly as they are.
 ## Rolling VWAP distance pane (#288, MUST)
 
 A separately selectable `rolling-vwap-distance` indicator renders the signed
-percentage distance between each candle close and the existing Rolling VWAP
-centre in its own native pane.
+percentage distance between each candle close and its own Rolling VWAP centre in
+its own native pane. It behaves like the normal Rolling VWAP indicator: it always
+computes its own centre from its own persisted window and has **no source
+selection** of any kind.
 
 - **Formula.** Signed `100 * (close - centre) / centre` per candle: positive
   while the price trades above the centre, negative while it trades below it
   and exactly zero on the centre. `centre` is the
-  Rolling VWAP centre of the same
-  `computeRollingVwap`/`computeRollingVwapPointsForSettings` calculation that
-  renders a native centre `LineSeries`, including the resolved window, fixed
-  period, `minBars` and volume weighting. When the source instance renders its
-  centre series the pane reads that already-computed data (no second
-  derivation); otherwise — the standalone window, or an instance with no
-  rendered centre — it derives the same values on demand with that shared
-  calculation and the resolved settings. It never re-implements the
-  rolling-window math and never substitutes a session-based or anchored VWAP. A
+  `computeRollingVwap`/`computeRollingVwapPointsForSettings` result for the
+  pane's own persisted window — resolved period, fixed days/hours/minutes,
+  `minBars` and volume weighting — the same calculation, settings record and
+  interval-compatibility table an overlay instance uses. The pane never reads a
+  Rolling VWAP overlay instance, never creates one, renders no second centre
+  series and never substitutes a session-based or anchored VWAP. A
   missing/zero/non-finite centre drops that point instead of drawing a synthetic
   zero.
 - **Pane and series order.** `chart.addPane()` → the upper `BaselineSeries`
@@ -372,24 +371,26 @@ centre in its own native pane.
   The pane registers the `rolling-vwap-distance` role
   (`chartPaneRoles.ts`) on its line series, so header gear, double click, single
   click selection, outside click and `Esc` use the shared paths.
-- **Source selection.** Three persisted choices, one active source each.
-  `sourceInstanceId` names one Rolling VWAP instance and that instance's own
-  `settings` drive the maths. `null` with `standardWindowSource: false` is the
-  documented Automatic default = first `enabled` Rolling VWAP instance in panel
-  order, else the first instance, else the pane's standalone window.
-  `standardWindowSource: true` (the explicit `Standard window` option, stored
-  with `sourceInstanceId: null`) always uses the pane's standalone window, even
-  while instances exist. The standalone window is derived on demand **only
-  while the pane is enabled** — no overlay series, no `bundle.rollingVwaps`
-  entry, no persisted instance and no instance-storage write. An explicit
-  instance selection is never silently switched: if it is deleted, the pane is
-  cleared and the panel shows the unavailable notice, never the standalone
-  window. The same explicit state applies when the selected instance's Rolling
-  VWAP window is not supported on the active interval (its own
-  `rollingVwapSettingsTimeframeCompatibility` reason is shown), and a standalone
-  window the active interval cannot support reports its own reason. Source
-  visibility (`enabled: false`) does not change the maths: an instance with no
-  rendered centre is derived from its own `settings`.
+- **No source selection.** The pane has exactly one centre: its own Rolling VWAP
+  for its own window. There is no source dropdown, no Automatic choice, no
+  explicit `Standard window` source, no persisted instance id and therefore no
+  "unavailable source" state or notice. Enabling or disabling, adding or deleting
+  a Rolling VWAP overlay instance changes nothing the pane draws, and the pane
+  never adds an overlay series, a `bundle.rollingVwaps` entry or a persisted
+  instance. A record written before this decision loads cleanly with its
+  `sourceInstanceId`/`standardWindowSource` fields dropped — no crash, no
+  migration prompt and no dangling selection.
+- **Own Rolling VWAP window.** The pane owns the same Rolling VWAP time window an
+  overlay instance owns — Auto or a fixed days/hours/minutes period plus the
+  minimum-bars floor — sanitized by the shared `sanitizeRollingVwapSettings` and
+  computed by the shared `computeRollingVwapPointsForSettings`. It is edited with
+  the shared `RollingVwapTimeWindowFields` component, the same controls, bounds
+  and defaults the overlay dialog renders, so matching settings produce exactly
+  the centre an overlay instance would render (unit-tested). The window is
+  checked against the shared interval-compatibility table: when the active
+  interval cannot support it the pane is cleared and the panel shows the explicit
+  reason ("its Rolling VWAP time period needs 4h chart timeframe"), never a
+  silently different window.
 - **Two signed percentage levels + fills.** Two independently editable,
   persisted signed percentage levels (upper `+1 %`, lower `-1 %` by default)
   mirror the RSI range around the zero anchor: at or above the nonnegative upper
@@ -411,40 +412,36 @@ centre in its own native pane.
   Changing a level moves that fill's `baseValue`, moves its level line and
   recolors the line's already-loaded points from the series' own data — no
   candle refetch, no viewport reset and no centre re-derivation.
-- **Standalone Rolling VWAP window.** The pane owns the same Rolling VWAP time
-  window an overlay instance owns — Auto or a fixed days/hours/minutes period
-  plus the minimum-bars floor — sanitized by the shared
-  `sanitizeRollingVwapSettings` and computed by the shared
-  `computeRollingVwapPointsForSettings`. It is edited with the shared
-  `RollingVwapTimeWindowFields` component, the same controls the overlay dialog
-  renders, and used by the standalone source: Automatic with no instance, or the
-  explicit `Standard window` source, which is selectable even while instances
-  exist. The instance source keeps following that instance's own settings. The
-  standalone window is checked against the shared interval-compatibility table;
-  when the active interval cannot support it the pane is cleared with the same
-  explicit notice instead of drawing a different window. Matching settings
-  produce exactly the centre an overlay instance would render (unit-tested).
 - **Persistence.** `0xdeck-widget-rolling-vwap-distance-settings` stores
-  `{ sourceInstanceId, standardWindowSource, standardWindowSettings,
-  upperLevelPercent, lowerLevelPercent, thresholdGlow, lineColor,
-  lineOpacity, lineWidth, lineStyle }` per panel instance; reads sanitize per
-  field (non-finite or numeric-string levels ⇒ that field's default, a pair not
-  anchored at zero (`upper < 0` or `lower > 0`) ⇒ the default `+1 % / -1 %`,
-  window fields through `sanitizeRollingVwapSettings`, 0 % opacity valid, glow
-  off only on an explicit `false`). Earlier unsigned records keep their
-  magnitudes: `upperThresholdPercent`/`lowerThresholdPercent` migrate to
-  `+upper`/`-lower`, and a single `thresholdPercent` to `+t`/`-t`. An explicit `standardWindowSource` clears the instance id so
-  one record never holds two sources. The dialog uses the shared `Dialog` +
-  `chartSettingsDialogLayout`, `ColorOpacityField`/`colorPickerPalette`,
-  `LineChartStrokeSelectFields` and `RollingVwapTimeWindowFields`, with draft →
-  `Save`.
+  `{ windowSettings, upperLevelPercent, lowerLevelPercent, thresholdGlow,
+  lineColor, lineOpacity, lineWidth, lineStyle }` per panel instance; reads
+  sanitize per field (non-finite or numeric-string levels ⇒ that field's default,
+  a pair not anchored at zero (`upper < 0` or `lower > 0`) ⇒ the default
+  `+1 % / -1 %`, window fields through `sanitizeRollingVwapSettings`, 0 %
+  opacity valid, glow off only on an explicit `false`). Earlier unsigned records
+  keep their magnitudes: `upperThresholdPercent`/`lowerThresholdPercent` migrate
+  to `+upper`/`-lower`, and a single `thresholdPercent` to `+t`/`-t`. The window
+  is read from `windowSettings`, with the earlier `standardWindowSettings` name
+  accepted as its legacy alias so a saved period and minimum-bars floor survive
+  the rename; the retired `sourceInstanceId`/`standardWindowSource` fields are
+  dropped. The dialog uses the shared `Dialog` + `chartSettingsDialogLayout`,
+  `ColorOpacityField`/`colorPickerPalette`, `LineChartStrokeSelectFields` and
+  `RollingVwapTimeWindowFields`, with draft → `Save`. It stays minimal — Time
+  period, Minimum window size, Levels (upper/lower), Threshold Glow, Distance
+  line, Cancel/Save — with no source block and no explanatory paragraphs.
+- **Settings dialog controls (MUST).** Time period (fixed-period switch plus
+  Days/Hours/Minutes), Minimum window size (Bars), the two signed levels (the
+  upper rejects negatives, the lower positives, and a repaired pair shows one
+  transient validation message), Threshold Glow and the distance line's
+  Color/Opacity/Width/Line-or-Dot. Every one of them changes the chart and
+  survives a reload.
 - **Cost.** Only while enabled: two extra native baseline fills + line, no
   primitive, no per-paint history walk in this repository, and no new chart
-  history/context request. With a rendered source instance the centre is read
-  from its existing series rather than computed a second time. The standalone source adds one
+  history or context request. The pane's own window costs one
   Rolling-VWAP-equivalent derivation per history apply and per live tick — the
-  same O(N log N) candle normalize plus O(N) window walk one instance costs — so
-  its cost matches one instance; with the pane disabled it does nothing.
+  same O(N log N) candle normalize plus O(N) window walk one overlay instance
+  costs (`applyRollingVwapLiveFromCandles` also derives per tick) — so its cost
+  matches one instance; with the pane disabled it does nothing.
 
 ## Live price-level profiles (#280, MUST)
 
@@ -631,7 +628,7 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 |----|-----|------------------|--------------------------|
 | P1 | History application derives and writes indicator/instance series even when the object is not rendered (inactive indicator, disabled/hidden instance) | `src/market/applyChartHistorySeries.ts:39-60` writes the candle, 5 EMA and 5 session VWAP levels (21 native `setData` calls) plus every Rolling and Anchored instance, and RSI when its pane exists | Panning back and restoring a deep viewport pay full-series derivation and native updates for objects the user cannot see; measured page and restore cost grows with loaded N — owned by the open history-application task (#264) |
 
-#288 adds no gap: the distance pane uses native series only, exposes the line style plus non-style source, level, glow and standalone-window settings, and reuses the shared Rolling VWAP centre calculation — the source instance's rendered series when present, otherwise an on-demand derivation of the same calculation for the resolved settings — instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object.
+#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object.
 
 ---
 

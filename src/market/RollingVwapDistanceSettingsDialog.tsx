@@ -10,30 +10,16 @@ import {
 } from '@/components/ui/dialog'
 import {
   Field,
-  FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
   sanitizeRollingVwapDistanceSettings,
   type RollingVwapDistanceSettings,
 } from '@/market/rollingVwapDistance'
 import { RollingVwapTimeWindowFields } from '@/market/RollingVwapTimeWindowFields'
-import {
-  rollingVwapInstanceDisplayLabel,
-  rollingVwapInstancePeriodLabel,
-  type RollingVwapInstance,
-} from '@/market/rollingVwapInstances'
 import { ColorOpacityField } from '@/widgetSettings/ColorOpacityField'
 import { LineChartStrokeSelectFields } from '@/widgetSettings/LineChartStrokeSelectFields'
 import {
@@ -41,24 +27,6 @@ import {
   CHART_SETTINGS_DIALOG_CONTENT_CLASS,
   CHART_SETTINGS_DIALOG_OVERLAY_CLASS,
 } from '@/widgetSettings/chartSettingsDialogLayout'
-import type { CandleInterval } from '@/market/types'
-
-/** Select value that writes `sourceInstanceId: null` (documented Automatic). */
-const AUTOMATIC_SOURCE_VALUE = '__automatic__'
-
-/** Select value for the explicit standalone window (`standardWindowSource`). */
-const STANDARD_WINDOW_SOURCE_VALUE = '__standard_window__'
-
-/**
- * One-line reminder of what Automatic resolves to. The pane draws nothing (and
- * says why) when a choice cannot resolve, so the dialog does not repeat the
- * resolution rules.
- */
-const AUTOMATIC_SOURCE_HINT =
-  'Automatic: first enabled instance, else standalone window.'
-
-/** One-line unavailable-source state, shown only while it is actually active. */
-const MISSING_SOURCE_HINT = 'Selected source is unavailable.'
 
 /** Transient validation message for a repaired (non-anchored) level pair. */
 const LEVEL_PAIR_RESET_MESSAGE = 'Levels must include 0%: reset to +1% / -1%.'
@@ -66,34 +34,17 @@ const LEVEL_PAIR_RESET_MESSAGE = 'Levels must include 0%: reset to +1% / -1%.'
 type RollingVwapDistanceSettingsDialogProps = {
   open: boolean
   settings: RollingVwapDistanceSettings
-  instances: readonly RollingVwapInstance[]
-  interval: CandleInterval
   returnFocusId: string
   onOpenChange: (open: boolean) => void
   onSave: (settings: RollingVwapDistanceSettings) => void
 }
 
-function instanceOptionLabel(
-  instance: RollingVwapInstance,
-  interval: CandleInterval,
-): string {
-  const suffix = instance.enabled ? '' : ' (hidden)'
-  return `${rollingVwapInstanceDisplayLabel(instance)} · ${rollingVwapInstancePeriodLabel(
-    instance,
-    interval,
-  )}${suffix}`
-}
-
 function RollingVwapDistanceSettingsDialogBody({
   savedSettings,
-  instances,
-  interval,
   onCancel,
   onSave,
 }: {
   savedSettings: RollingVwapDistanceSettings
-  instances: readonly RollingVwapInstance[]
-  interval: CandleInterval
   onCancel: () => void
   onSave: (settings: RollingVwapDistanceSettings) => void
 }) {
@@ -106,14 +57,6 @@ function RollingVwapDistanceSettingsDialogBody({
    * it is never rendered as standing prose.
    */
   const [levelPairReset, setLevelPairReset] = useState(false)
-  const selectedSourceId = draft.standardWindowSource ? null : draft.sourceInstanceId
-  const selectedSourceValue = draft.standardWindowSource
-    ? STANDARD_WINDOW_SOURCE_VALUE
-    : (selectedSourceId ?? AUTOMATIC_SOURCE_VALUE)
-  const selectedSourceMissing =
-    !draft.standardWindowSource &&
-    selectedSourceId !== null &&
-    !instances.some((instance) => instance.id === selectedSourceId)
 
   const handleSave = () => {
     onSave(sanitizeRollingVwapDistanceSettings(draft))
@@ -149,75 +92,18 @@ function RollingVwapDistanceSettingsDialogBody({
     <>
       <div className={`${CHART_SETTINGS_DIALOG_BODY_CLASS} text-xs`}>
         <FieldGroup>
-          <section className="space-y-2">
-            <p className="font-medium text-foreground">Source</p>
-            <Field>
-              <FieldLabel htmlFor="rolling-vwap-distance-source">Rolling VWAP</FieldLabel>
-              <Select
-                value={selectedSourceValue}
-                onValueChange={(value) => {
-                  updateDraft((current) => {
-                    if (value === STANDARD_WINDOW_SOURCE_VALUE) {
-                      return {
-                        ...current,
-                        sourceInstanceId: null,
-                        standardWindowSource: true,
-                      }
-                    }
-                    return {
-                      ...current,
-                      sourceInstanceId: value === AUTOMATIC_SOURCE_VALUE ? null : value,
-                      standardWindowSource: false,
-                    }
-                  })
-                }}
-              >
-                <SelectTrigger
-                  id="rolling-vwap-distance-source"
-                  className="w-full"
-                  size="default"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value={AUTOMATIC_SOURCE_VALUE}>Automatic</SelectItem>
-                    <SelectItem value={STANDARD_WINDOW_SOURCE_VALUE}>
-                      Standard window
-                    </SelectItem>
-                    {instances.map((instance) => (
-                      <SelectItem key={instance.id} value={instance.id}>
-                        {instanceOptionLabel(instance, interval)}
-                      </SelectItem>
-                    ))}
-                    {selectedSourceMissing && selectedSourceId !== null ? (
-                      <SelectItem value={selectedSourceId} disabled>
-                        Selected source unavailable
-                      </SelectItem>
-                    ) : null}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <FieldDescription>{AUTOMATIC_SOURCE_HINT}</FieldDescription>
-              {selectedSourceMissing ? (
-                <FieldDescription>{MISSING_SOURCE_HINT}</FieldDescription>
-              ) : null}
-            </Field>
-          </section>
-
-          <section className="space-y-2">
-            <p className="font-medium text-foreground">Standalone window</p>
-            <RollingVwapTimeWindowFields
-              idPrefix="rolling-vwap-distance"
-              value={draft.standardWindowSettings}
-              onChange={(window) =>
-                updateDraft((current) => ({
-                  ...current,
-                  standardWindowSettings: { ...current.standardWindowSettings, ...window },
-                }))
-              }
-            />
-          </section>
+          {/* The pane always computes its own Rolling VWAP, so its window is the
+              only period control: the shared overlay fields, no source block. */}
+          <RollingVwapTimeWindowFields
+            idPrefix="rolling-vwap-distance"
+            value={draft.windowSettings}
+            onChange={(window) =>
+              updateDraft((current) => ({
+                ...current,
+                windowSettings: { ...current.windowSettings, ...window },
+              }))
+            }
+          />
 
           <section className="space-y-2">
             <p className="font-medium text-foreground">Levels</p>
@@ -332,16 +218,18 @@ function RollingVwapDistanceSettingsDialogBody({
 }
 
 /**
- * Draft-based Rolling VWAP distance settings: source, the upper/lower
- * percentage levels, the threshold glow and the distance line edit a local
- * draft; `Save` commits through the panel's update path (storage + chart), and
- * `Cancel`, `X`, `Esc` and outside click discard it without writing storage.
+ * Draft-based Rolling VWAP distance settings: the pane's own Rolling VWAP time
+ * window and minimum-bars floor, the upper/lower percentage levels, the
+ * threshold glow and the distance line edit a local draft; `Save` commits
+ * through the panel's update path (storage + chart), and `Cancel`, `X`, `Esc`
+ * and outside click discard it without writing storage.
+ *
+ * There is no source control: the pane always computes its own Rolling VWAP, so
+ * the window above is its whole period configuration.
  */
 export function RollingVwapDistanceSettingsDialog({
   open,
   settings,
-  instances,
-  interval,
   returnFocusId,
   onOpenChange,
   onSave,
@@ -361,14 +249,12 @@ export function RollingVwapDistanceSettingsDialog({
           {/* Radix needs an accessible description; keeping it screen-reader
               only leaves the dialog free of standing prose. */}
           <DialogDescription className="sr-only">
-            Signed distance from the selected Rolling VWAP centre.
+            Signed distance from the pane&apos;s own Rolling VWAP centre.
           </DialogDescription>
         </DialogHeader>
         {open ? (
           <RollingVwapDistanceSettingsDialogBody
             savedSettings={settings}
-            instances={instances}
-            interval={interval}
             onCancel={() => onOpenChange(false)}
             onSave={onSave}
           />

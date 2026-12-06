@@ -98,7 +98,7 @@ export const MARKET_INDICATOR_DEFINITIONS: Record<MarketIndicatorId, MarketIndic
     contextLevel: null,
   },
   'rolling-vwap-distance': {
-    // Same interval availability as Rolling VWAP: the source instance's own
+    // Same interval availability as Rolling VWAP: the pane's own Rolling VWAP
     // window compatibility decides whether its centre (and therefore the
     // distance) is available on the active interval.
     label: 'Rolling VWAP Distance',

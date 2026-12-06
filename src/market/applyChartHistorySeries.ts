@@ -196,9 +196,10 @@ export function applyChartHistorySeries(
   bundle.candle.setData(candles.map(toCandlestickPoint))
   applyPlannedChartIndicatorSeries(bundle, candles, plan)
   applyRollingVwapInstancesHistory(bundle, candles, rollingVwapInstances)
-  // Reads the source instance's already-computed centre series: no second VWAP
-  // derivation, and no work at all while the pane is absent (indicator off).
-  applyRollingVwapDistanceHistory(bundle, candles, rollingVwapInstances)
+  // Derives the pane's own Rolling VWAP window from the loaded candles: it never
+  // reads or creates a Rolling VWAP instance, and does no work at all while the
+  // pane is absent (indicator off).
+  applyRollingVwapDistanceHistory(bundle, candles)
   applyAnchoredVwapDrawingInstancesHistory(bundle, candles, anchoredVwapInstances)
   if (bundle.rsi) {
     setRsiPaneHistoryData(bundle.rsi, candles)

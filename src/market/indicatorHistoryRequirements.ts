@@ -199,8 +199,8 @@ export function resolveIndicatorHistoryRequirements(
         break
       case 'rsi':
       case 'rolling-vwap-distance':
-        // Computed from the candles/source centre already loaded for the
-        // chart; neither fetches its own history.
+        // Computed from the candles already loaded for the chart; neither
+        // fetches its own history.
         break
       case 'aggregated-liquidations':
       case 'liquidation-levels':

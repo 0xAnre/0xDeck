@@ -2,17 +2,14 @@
  * Rolling VWAP distance indicator (BTC Perpetual).
  *
  * Pure model + math only: settings, the signed `100 × (close − centre) / centre`
- * distance, level classification, source resolution and menu wording. The
- * pane/series wire-up lives in `rollingVwapDistanceChartPane.ts`.
+ * distance, level classification and window wording. The pane/series wire-up
+ * lives in `rollingVwapDistanceChartPane.ts`.
  *
- * The centre is always the Rolling VWAP calculation: the source instance's
- * already-computed native centre `LineSeries` data when it is rendered, or —
- * only while the pane is enabled — `computeRollingVwapPointsForSettings` output
- * for the resolved settings (an unrendered instance's own settings, or the
- * pane's own standalone Rolling VWAP window, edited with the shared time-window
- * controls). This module never re-implements the rolling-window math, never
- * creates an overlay or a persisted instance for that fallback and never
- * substitutes a session/anchored VWAP.
+ * The centre is always the Rolling VWAP calculation for the pane's own persisted
+ * window — the same `computeRollingVwapPointsForSettings` an overlay instance
+ * runs, with the same period and minimum-bars settings. The pane never reads a
+ * Rolling VWAP overlay instance, never creates one and never substitutes a
+ * session/anchored VWAP.
  */
 
 import {
@@ -39,10 +36,6 @@ import {
   rollingVwapTimeframeCompatibilityReason,
   type RollingVwapTimeframeCompatibility,
 } from './rollingVwapMinimumTimeframe.ts'
-import {
-  rollingVwapInstanceDisplayLabel,
-  type RollingVwapInstance,
-} from './rollingVwapInstances.ts'
 import {
   createDefaultRollingVwapSettings,
   sanitizeRollingVwapSettings,
@@ -93,25 +86,15 @@ export type RollingVwapDistanceLevels = {
 
 export type RollingVwapDistanceSettings = {
   /**
-   * Persisted source choice. `null` means Automatic: the first enabled Rolling
-   * VWAP instance in panel order, else the first instance, else the standalone
-   * window below.
-   */
-  sourceInstanceId: string | null
-  /**
-   * Explicit `Standard window` source: always the standalone Rolling VWAP
-   * window below, even while Rolling VWAP instances exist. It is only honest
-   * with `sourceInstanceId: null`, so sanitizing clears the id when it is set.
-   */
-  standardWindowSource: boolean
-  /**
-   * The pane's own Rolling VWAP time window and minimum-bars floor, used by the
-   * standalone source (Automatic without an instance, or `Standard window`).
-   * A full `RollingVwapSettings` so the shared sanitizer and the shared
+   * The pane's own Rolling VWAP time window (Auto, or a fixed
+   * days/hours/minutes period) plus the minimum-bars floor, as the full
+   * `RollingVwapSettings` record an overlay instance persists. Keeping the same
+   * shape means the shared `sanitizeRollingVwapSettings` and the shared
    * `computeRollingVwapPointsForSettings` calculation apply unchanged; the
-   * distance dialog edits only its time-window fields.
+   * distance dialog edits only the time-window fields and the unused band
+   * fields travel through the record untouched.
    */
-  standardWindowSettings: RollingVwapSettings
+  windowSettings: RollingVwapSettings
   /**
    * Signed percentage distance at or above which the trace, fill and level line
    * take the semantic positive (green) side. Must be >= 0; it is the upper end of
@@ -143,9 +126,7 @@ export type RollingVwapDistancePoint = {
 
 export function createDefaultRollingVwapDistanceSettings(): RollingVwapDistanceSettings {
   return {
-    sourceInstanceId: null,
-    standardWindowSource: false,
-    standardWindowSettings: createDefaultRollingVwapSettings(),
+    windowSettings: createDefaultRollingVwapSettings(),
     upperLevelPercent: DEFAULT_ROLLING_VWAP_DISTANCE_UPPER_LEVEL_PERCENT,
     lowerLevelPercent: DEFAULT_ROLLING_VWAP_DISTANCE_LOWER_LEVEL_PERCENT,
     thresholdGlow: DEFAULT_ROLLING_VWAP_DISTANCE_THRESHOLD_GLOW,
@@ -191,20 +172,19 @@ function migratedSignedLevels(
   return null
 }
 
-/** A source id is a non-empty trimmed string; anything else means Automatic. */
-export function sanitizeRollingVwapDistanceSourceInstanceId(
-  value: unknown,
-): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
 /**
  * Per-field sanitizer: invalid values fall back to that field's default, so a
  * hand-edited or older record can never render an invalid style or a level pair
  * that is not anchored at zero (`lower <= 0 <= upper`). `0%` opacity is a valid
  * persisted value and is kept.
+ *
+ * The record holds exactly the fields this pane renders. The retired source
+ * fields (`sourceInstanceId`, `standardWindowSource`) are never read, so a
+ * payload written before the source concept was removed loads cleanly with them
+ * dropped — no crash, no migration prompt, no dangling selection. The window
+ * itself is preserved: `windowSettings` is read first and the earlier
+ * `standardWindowSettings` name is accepted as its legacy alias, so a saved time
+ * period and minimum-bars floor survive the rename.
  */
 export function sanitizeRollingVwapDistanceSettings(
   value: unknown,
@@ -229,16 +209,10 @@ export function sanitizeRollingVwapDistanceSettings(
   // level. Anything else falls back to the default signed pair instead of
   // rendering the semantic sides on the wrong side of the centre.
   const anchoredBand = upper >= 0 && lower <= 0
-  // An explicit standard window and an instance id cannot both be the source:
-  // the explicit standard window wins and the id is cleared, never kept as a
-  // hidden fallback.
-  const standardWindowSource = record.standardWindowSource === true
   return {
-    sourceInstanceId: standardWindowSource
-      ? null
-      : sanitizeRollingVwapDistanceSourceInstanceId(record.sourceInstanceId),
-    standardWindowSource,
-    standardWindowSettings: sanitizeRollingVwapSettings(record.standardWindowSettings),
+    windowSettings: sanitizeRollingVwapSettings(
+      record.windowSettings ?? record.standardWindowSettings,
+    ),
     upperLevelPercent: anchoredBand ? upper : defaults.upperLevelPercent,
     lowerLevelPercent: anchoredBand ? lower : defaults.lowerLevelPercent,
     thresholdGlow: record.thresholdGlow !== false,
@@ -319,165 +293,51 @@ export function rollingVwapDistanceReferenceLineColor(): string {
   return marketStyleColorWithOpacity(line.color, line.opacityPercent)
 }
 
-/** Which Rolling VWAP centre a resolved source uses. */
-export type RollingVwapDistanceSourceKind = 'instance' | 'standard-window'
-
 /**
- * The pane's standalone Rolling VWAP window, sanitized through the same
- * `sanitizeRollingVwapSettings` an overlay instance uses. Reading it never adds
- * an overlay, an instance or a `bundle.rollingVwaps` entry.
+ * The pane's own Rolling VWAP window checked against the shared interval
+ * compatibility table, exactly like an overlay instance: a fixed period the
+ * active chart timeframe cannot support is reported instead of drawn, so the
+ * pane never silently substitutes a different window.
  */
-export function createRollingVwapDistanceStandardWindowSettings(
-  value?: unknown,
-): RollingVwapSettings {
-  return sanitizeRollingVwapSettings(value)
-}
-
-/** A resolved, usable source: a Rolling VWAP instance or the standard window. */
-export type RollingVwapDistanceAvailableSource =
-  | {
-      available: true
-      /** True while the persisted source is Automatic (`sourceInstanceId: null`). */
-      automatic: boolean
-      sourceKind: 'instance'
-      instance: RollingVwapInstance
-      /** The instance's own settings; consulted only when deriving on demand. */
-      settings: RollingVwapSettings
-    }
-  | {
-      available: true
-      /** True only for the Automatic source (never the explicit standard one). */
-      automatic: boolean
-      /**
-       * The pane's own standalone Rolling VWAP window: Automatic with no
-       * Rolling VWAP instance, or the explicit `Standard window` source. It is
-       * derived on demand while the pane is enabled. No overlay series, no
-       * `bundle.rollingVwaps` entry and no persisted instance are created.
-       */
-      sourceKind: 'standard-window'
-      instance: null
-      settings: RollingVwapSettings
-    }
-
-export type RollingVwapDistanceSourceResolution =
-  | RollingVwapDistanceAvailableSource
-  | {
-      available: false
-      automatic: boolean
-      sourceKind: null
-      reason: 'source-missing' | 'interval-unsupported'
-      /** The resolved (or last selected) instance, when one exists. */
-      instance: RollingVwapInstance | null
-      compatibility: RollingVwapTimeframeCompatibility | null
-    }
-
-/**
- * Resolve the source without ever silently switching a user choice.
- *
- * - `Standard window` (explicit): always the pane's own Rolling VWAP window,
- *   even while instances exist. Nothing is added as an overlay.
- * - Automatic (`null`, no explicit standard source): first enabled instance in
- *   panel order, else the first instance; with no instance at all the pane's
- *   standalone Rolling VWAP window, derived on demand.
- * - Explicit id: that instance only, following its own settings. If it was
- *   deleted the result is `source-missing` (never a fallback to another
- *   instance or to the standalone window). A source whose Rolling VWAP window is
- *   unsupported on the interval is unavailable, including the standalone
- *   window, which uses the shared compatibility table.
- */
-export function resolveRollingVwapDistanceSource(
-  instances: readonly RollingVwapInstance[],
-  settings: Pick<RollingVwapDistanceSettings, 'sourceInstanceId'> &
-    Partial<
-      Pick<RollingVwapDistanceSettings, 'standardWindowSource' | 'standardWindowSettings'>
-    >,
+export function rollingVwapDistanceWindowCompatibility(
+  settings: Pick<RollingVwapDistanceSettings, 'windowSettings'>,
   interval: CandleInterval,
-): RollingVwapDistanceSourceResolution {
-  const selectedId = sanitizeRollingVwapDistanceSourceInstanceId(settings.sourceInstanceId)
-  const explicitStandard = settings.standardWindowSource === true
-  const automatic = !explicitStandard && selectedId === null
-
-  if (explicitStandard || (automatic && instances.length === 0)) {
-    // The standalone window is the same Rolling VWAP window an overlay could
-    // run, so it uses the same interval-compatibility table: a fixed period the
-    // active interval cannot support is reported instead of drawn.
-    const standardWindowSettings = createRollingVwapDistanceStandardWindowSettings(
-      settings.standardWindowSettings,
-    )
-    const compatibility = rollingVwapSettingsTimeframeCompatibility(
-      standardWindowSettings.fixedTimePeriod,
-      interval,
-    )
-    if (!compatibility.supported) {
-      return {
-        available: false,
-        automatic,
-        sourceKind: null,
-        reason: 'interval-unsupported',
-        instance: null,
-        compatibility,
-      }
-    }
-    return {
-      available: true,
-      automatic,
-      sourceKind: 'standard-window',
-      instance: null,
-      settings: standardWindowSettings,
-    }
-  }
-
-  const instance = automatic
-    ? (instances.find((item) => item.enabled) ?? instances[0])
-    : instances.find((item) => item.id === selectedId)
-
-  if (!instance) {
-    return {
-      available: false,
-      automatic,
-      sourceKind: null,
-      reason: 'source-missing',
-      instance: null,
-      compatibility: null,
-    }
-  }
-
-  const compatibility = rollingVwapSettingsTimeframeCompatibility(
-    instance.settings.fixedTimePeriod,
+): RollingVwapTimeframeCompatibility {
+  return rollingVwapSettingsTimeframeCompatibility(
+    settings.windowSettings.fixedTimePeriod,
     interval,
   )
-  if (!compatibility.supported) {
-    return {
-      available: false,
-      automatic,
-      sourceKind: null,
-      reason: 'interval-unsupported',
-      instance,
-      compatibility,
-    }
-  }
-
-  return {
-    available: true,
-    automatic,
-    sourceKind: 'instance',
-    instance,
-    settings: instance.settings,
-  }
 }
 
 /**
- * Model helper: true when two persisted records resolve a different standalone
- * Rolling VWAP window (Auto/fixed period fields or the minimum-bars floor).
- * The panel uses it to re-hydrate only when the window really changed.
+ * Explicit unsupported-window wording for the panel notice. It names the pane's
+ * own time period, never a source: the pane has one calculation and no
+ * selectable centre. The pane draws no data while it is shown.
+ */
+export function rollingVwapDistanceWindowNotice(
+  settings: Pick<RollingVwapDistanceSettings, 'windowSettings'>,
+  interval: CandleInterval,
+): string | null {
+  const compatibility = rollingVwapDistanceWindowCompatibility(settings, interval)
+  if (compatibility.supported) return null
+  const reason =
+    rollingVwapTimeframeCompatibilityReason(compatibility) ??
+    'is unavailable on this chart interval'
+  return `Rolling VWAP distance: its Rolling VWAP time period ${reason} — change it in the distance settings`
+}
+
+/**
+ * Model helper: true when two persisted records resolve a different Rolling VWAP
+ * window (Auto/fixed period fields or the minimum-bars floor). The panel uses it
+ * to re-hydrate only when the window really changed.
  */
 export function rollingVwapDistanceTimeWindowChanged(
-  previous: Pick<RollingVwapDistanceSettings, 'standardWindowSettings'> | null,
-  next: Pick<RollingVwapDistanceSettings, 'standardWindowSettings'>,
+  previous: Pick<RollingVwapDistanceSettings, 'windowSettings'> | null,
+  next: Pick<RollingVwapDistanceSettings, 'windowSettings'>,
 ): boolean {
   if (previous === null) return true
-  const before = previous.standardWindowSettings
-  const after = next.standardWindowSettings
+  const before = previous.windowSettings
+  const after = next.windowSettings
   return (
     before.minBars !== after.minBars ||
     before.fixedTimePeriod.useFixedTimePeriod !==
@@ -486,39 +346,4 @@ export function rollingVwapDistanceTimeWindowChanged(
     before.fixedTimePeriod.hours !== after.fixedTimePeriod.hours ||
     before.fixedTimePeriod.minutes !== after.fixedTimePeriod.minutes
   )
-}
-
-/**
- * Explicit unavailable-state wording for the panel notice. The pane draws no
- * data in every unavailable case (never a synthetic zero or flat line).
- */
-export function rollingVwapDistanceUnavailableNotice(
-  resolution: RollingVwapDistanceSourceResolution,
-): string | null {
-  if (resolution.available) return null
-  switch (resolution.reason) {
-    case 'source-missing':
-      return 'Rolling VWAP distance: its selected Rolling VWAP source is unavailable — choose a source in its settings'
-    case 'interval-unsupported': {
-      if (resolution.instance === null) {
-        const reason =
-          resolution.compatibility === null
-            ? 'is unavailable on this chart interval'
-            : (rollingVwapTimeframeCompatibilityReason(resolution.compatibility) ??
-              'is unavailable on this chart interval')
-        return `Rolling VWAP distance: its standalone Rolling VWAP window ${reason} — change it in the distance settings`
-      }
-      const label = rollingVwapInstanceDisplayLabel(resolution.instance)
-      const reason =
-        resolution.compatibility === null
-          ? 'is unavailable on this chart interval'
-          : (rollingVwapTimeframeCompatibilityReason(resolution.compatibility) ??
-            'is unavailable on this chart interval')
-      return `Rolling VWAP distance: source ${label} ${reason}`
-    }
-    default: {
-      const unreachable: never = resolution.reason
-      return unreachable
-    }
-  }
 }

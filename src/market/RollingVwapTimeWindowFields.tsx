@@ -8,8 +8,8 @@ import type { RollingVwapSettings } from '@/market/rollingVwapSettings'
  * period plus the minimum-bars floor.
  *
  * Shared verbatim by the Rolling VWAP overlay dialog and the Rolling VWAP
- * distance pane's standalone source, so both edit the same fields with the same
- * controls, bounds and defaults. Validation stays in
+ * distance pane (which owns its own window), so both edit the same fields with
+ * the same controls, bounds and defaults. Validation stays in
  * `sanitizeRollingVwapSettings` / `sanitizeRollingVwapFixedTimePeriod`; this
  * component only edits the draft.
  */
