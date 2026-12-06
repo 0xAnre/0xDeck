@@ -453,6 +453,8 @@ import {
   describeLiquidationEventMarksCoverage,
   loadLiquidationEventMarksWindow,
   mergeLiquidationEventMarkEvents,
+  oldestCandleTimeMs,
+  resolveLiquidationEventMarksWalkCoverage,
 } from '@/market/liquidationEventMarksData'
 import {
   liquidationEventMarksSettingsEqual,
@@ -3573,7 +3575,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     if (candleTimes.length === 0) return
 
     const generation = loadGenerationRef.current
-    const oldestTimeMs = Math.min(...candleTimes) * 1000
+    // A loop inside the helper, not `Math.min(...candleTimes)`: a spread throws
+    // `RangeError` once the loaded array passes the engine's argument limit.
+    const oldestTimeMs = oldestCandleTimeMs(candleTimes)
+    if (oldestTimeMs === null) return
     const socketOpened =
       liquidationEventMarksHistoryRevision !==
       liquidationEventMarksSocketRevisionRef.current
@@ -3620,9 +3625,15 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         if (controller.signal.aborted) return
         if (generation !== loadGenerationRef.current) return
         mergeLiquidationEventMarkEventsIntoBuffer(window.events)
-        liquidationEventMarksCoverageRef.current = window.truncated
-          ? null
-          : { interval, oldestTimeMs }
+        // A page-capped walk records the range it actually reached instead of
+        // being dropped: see the `liquidationsCoverage.ts` module comment.
+        liquidationEventMarksCoverageRef.current =
+          resolveLiquidationEventMarksWalkCoverage({
+            interval,
+            requestedOldestTimeMs: oldestTimeMs,
+            events: window.events,
+            truncated: window.truncated,
+          })
         setLiquidationEventMarksNotice({
           interval,
           message: describeLiquidationEventMarksCoverage(

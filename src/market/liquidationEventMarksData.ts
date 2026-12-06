@@ -31,6 +31,7 @@ import {
 } from './aggregatedLiquidationsHistory.ts'
 import { formatAggregatedLiquidationsCoverageTime } from './aggregatedLiquidationsBuckets.ts'
 import type { AggregatedLiquidationEvent } from './aggregatedLiquidations.ts'
+import type { LiquidationsWalkCoverage } from './liquidationsCoverage.ts'
 import type { CandleInterval } from './types.ts'
 
 /** Keyset page size used by the marks walk (the endpoint's documented maximum). */
@@ -142,6 +143,38 @@ export async function loadLiquidationEventMarksWindow(
     pages: history.pages,
     truncated: history.truncated,
     oldestTimeMs,
+  }
+}
+
+/**
+ * Coverage record left by a marks walk, complete or page-capped.
+ *
+ * A complete walk covered the requested window, so it records the requested
+ * oldest candle. A page-capped walk can only claim what it reached: the oldest
+ * **returned** event, with `truncated: true`. `shouldStartLiquidationsWalk`
+ * treats that record as terminal for the interval (see the
+ * `liquidationsCoverage.ts` module comment), so a pan inside the reached range
+ * or further back issues no new walk. A truncated walk that returned nothing
+ * keeps the requested time as a defensive value; the record is still terminal.
+ */
+export function resolveLiquidationEventMarksWalkCoverage(params: {
+  interval: CandleInterval
+  /** Oldest candle time the walk asked for, epoch milliseconds. */
+  requestedOldestTimeMs: number
+  events: readonly AggregatedLiquidationEvent[]
+  truncated: boolean
+}): LiquidationsWalkCoverage {
+  const { interval, requestedOldestTimeMs, events, truncated } = params
+  if (!truncated) return { interval, oldestTimeMs: requestedOldestTimeMs }
+  let oldest: number | null = null
+  for (const event of events) {
+    if (!Number.isFinite(event.tradeTime)) continue
+    if (oldest === null || event.tradeTime < oldest) oldest = event.tradeTime
+  }
+  return {
+    interval,
+    oldestTimeMs: oldest ?? requestedOldestTimeMs,
+    truncated: true,
   }
 }
 

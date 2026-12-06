@@ -54,6 +54,50 @@ describe('shouldStartLiquidationsWalk', () => {
     )
   })
 
+  it('never re-walks a page-capped record, inside it or further back', () => {
+    const coverage = {
+      interval: '15m' as const,
+      oldestTimeMs: 1_000,
+      truncated: true,
+    }
+    // Inside / equal to the reached coverage.
+    assert.equal(
+      shouldStartLiquidationsWalk({
+        coverage,
+        interval: '15m',
+        requestedOldestTimeMs: 2_000,
+      }),
+      false,
+    )
+    assert.equal(
+      shouldStartLiquidationsWalk({
+        coverage,
+        interval: '15m',
+        requestedOldestTimeMs: 1_000,
+      }),
+      false,
+    )
+    // Older than the reached coverage: the walk stopped at the page budget, so
+    // repeating it reads the same newest pages and cannot reach further back.
+    assert.equal(
+      shouldStartLiquidationsWalk({
+        coverage,
+        interval: '15m',
+        requestedOldestTimeMs: 1_000 - HOUR_MS,
+      }),
+      false,
+    )
+    // A different interval still starts its own walk.
+    assert.equal(
+      shouldStartLiquidationsWalk({
+        coverage,
+        interval: '30m',
+        requestedOldestTimeMs: 1_000 - HOUR_MS,
+      }),
+      true,
+    )
+  })
+
   it('walks after an interval change even with full coverage', () => {
     assert.equal(
       shouldStartLiquidationsWalk({

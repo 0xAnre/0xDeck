@@ -11,9 +11,14 @@ import {
   loadLiquidationEventMarksWindow,
   mergeLiquidationEventMarkEvents,
   oldestCandleTimeMs,
+  resolveLiquidationEventMarksWalkCoverage,
 } from './liquidationEventMarksData.ts'
 import type { AggregatedLiquidationEvent } from './aggregatedLiquidations.ts'
 import type { AggregatedLiquidationsHistory } from './aggregatedLiquidationsHistory.ts'
+import {
+  shouldStartLiquidationsWalk,
+  type LiquidationsWalkCoverage,
+} from './liquidationsCoverage.ts'
 
 const T0 = 1_700_000_000
 const MINUTE = 60
@@ -143,6 +148,70 @@ describe('liquidation event marks window paging', () => {
         ' older candles in the loaded range show no marks' +
         ' (12-page history limit (up to 12,000 events)).',
     )
+  })
+
+  it('issues no walk for a pan at or inside a page-capped walk’s reached range', async () => {
+    const candleTimes = Array.from(
+      { length: 240 },
+      (_, index) => T0 + index * 5 * MINUTE,
+    )
+    const oldestReturned = event(900_000, T0 + 60 * 5 * MINUTE, 'oldest-returned')
+    const newestReturned = event(900_000, T0 + 239 * 5 * MINUTE, 'newest-returned')
+    let requests = 0
+    let coverage: LiquidationsWalkCoverage | null = null
+
+    // The panel's walk effect, panel-free: decide, then walk only if needed.
+    const pan = async (
+      times: readonly number[],
+      interval: '5m' | '15m' = '5m',
+    ) => {
+      const requestedOldestTimeMs = oldestCandleTimeMs(times)
+      assert.ok(requestedOldestTimeMs !== null)
+      if (
+        !shouldStartLiquidationsWalk({
+          coverage,
+          interval,
+          requestedOldestTimeMs,
+        })
+      ) {
+        return
+      }
+      requests += 1
+      const window = await loadLiquidationEventMarksWindow({
+        candleTimes: times,
+        interval,
+        loadHistory: async () =>
+          history([newestReturned, oldestReturned], 12, true),
+      })
+      coverage = resolveLiquidationEventMarksWalkCoverage({
+        interval,
+        requestedOldestTimeMs,
+        events: window.events,
+        truncated: window.truncated,
+      })
+    }
+
+    await pan(candleTimes)
+    assert.equal(requests, 1)
+    // The record keeps the range the walk actually reached, not the request.
+    assert.deepEqual(coverage, {
+      interval: '5m',
+      oldestTimeMs: oldestReturned.tradeTime,
+      truncated: true,
+    })
+
+    // Every pan the old code re-walked 12 pages for: a newer window, the same
+    // window, a window that still starts inside the reached coverage, and a
+    // window that reaches older than it.
+    await pan(candleTimes.slice(200))
+    await pan(candleTimes)
+    await pan(candleTimes.slice(80))
+    await pan([T0 - 60 * MINUTE, ...candleTimes])
+    assert.equal(requests, 1)
+
+    // The budget is per interval, so an interval change still walks once.
+    await pan(candleTimes, '15m')
+    assert.equal(requests, 2)
   })
 
   it('computes the oldest candle time in epoch milliseconds', () => {
