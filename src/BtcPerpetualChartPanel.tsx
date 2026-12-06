@@ -94,6 +94,21 @@ import {
   createYearlyVwapLineSeries,
 } from '@/market/yearlyVwapChartSeries'
 import { RollingVwapSettingsDialog } from '@/market/RollingVwapSettingsDialog'
+import { RollingVwapDistanceSettingsDialog } from '@/market/RollingVwapDistanceSettingsDialog'
+import {
+  rollingVwapDistanceTimeWindowChanged,
+  rollingVwapDistanceWindowNotice,
+  sanitizeRollingVwapDistanceSettings,
+  type RollingVwapDistanceSettings,
+} from '@/market/rollingVwapDistance'
+import {
+  applyRollingVwapDistanceHistory,
+  applyRollingVwapDistanceSettings,
+  createRollingVwapDistanceChartPane,
+  moveRollingVwapDistancePaneAbove,
+  removeRollingVwapDistancePane,
+  rollingVwapDistancePaneHeightShare,
+} from '@/market/rollingVwapDistanceChartPane'
 import { FixedRangeVolumeProfileSettingsDialog } from '@/widgetSettings/FixedRangeVolumeProfileSettingsDialog'
 import {
   applyRollingVwapInstanceHistory,
@@ -319,6 +334,10 @@ import {
   loadWidgetRsiSettings,
   saveWidgetRsiSettings,
 } from '@/marketRsiSettingsStorage'
+import {
+  loadWidgetRollingVwapDistanceSettings,
+  saveWidgetRollingVwapDistanceSettings,
+} from '@/rollingVwapDistanceSettingsStorage'
 import {
   isIndicatorSupportedOnExchange,
   isIndicatorSupportedOnInterval,
@@ -627,6 +646,62 @@ function publishCandleSeriesColorOptions(
   container.dataset.candleWickVisible = String(options.wickVisible)
 }
 
+/**
+ * Mirror the Rolling VWAP distance pane's actual series state onto the chart
+ * container for browser tests (the chart body is canvas-only). Reports both
+ * levels, the glow state, the pane's own Rolling VWAP window and the live line
+ * data, never a preference — and no source field, because the pane always
+ * computes its own centre. No visual or pointer behaviour.
+ */
+function publishRollingVwapDistancePaneAttributes(
+  container: HTMLElement,
+  bundle: ChartSeriesBundle | null,
+) {
+  const pane = bundle?.rollingVwapDistance ?? null
+  container.dataset.rollingVwapDistanceEnabled = String(pane !== null)
+  if (!pane) {
+    delete container.dataset.rollingVwapDistanceUpperLevel
+    delete container.dataset.rollingVwapDistanceLowerLevel
+    delete container.dataset.rollingVwapDistanceThresholdGlow
+    delete container.dataset.rollingVwapDistanceWindowFixed
+    delete container.dataset.rollingVwapDistanceWindowDays
+    delete container.dataset.rollingVwapDistanceWindowHours
+    delete container.dataset.rollingVwapDistanceWindowMinutes
+    delete container.dataset.rollingVwapDistanceWindowMinBars
+    delete container.dataset.rollingVwapDistancePoints
+    delete container.dataset.rollingVwapDistanceLastPercent
+    return
+  }
+  const lineData = pane.line.data()
+  const last = lineData[lineData.length - 1]
+  container.dataset.rollingVwapDistanceUpperLevel = String(
+    pane.settings.upperLevelPercent,
+  )
+  container.dataset.rollingVwapDistanceLowerLevel = String(
+    pane.settings.lowerLevelPercent,
+  )
+  container.dataset.rollingVwapDistanceThresholdGlow = String(
+    pane.settings.thresholdGlow,
+  )
+  // The pane's own Rolling VWAP window, the one its centre is derived from
+  // (mirrored for browser tests: non-visual, exactly like the levels above).
+  const window = pane.settings.windowSettings
+  container.dataset.rollingVwapDistanceWindowFixed = String(
+    window.fixedTimePeriod.useFixedTimePeriod,
+  )
+  container.dataset.rollingVwapDistanceWindowDays = String(window.fixedTimePeriod.days)
+  container.dataset.rollingVwapDistanceWindowHours = String(window.fixedTimePeriod.hours)
+  container.dataset.rollingVwapDistanceWindowMinutes = String(
+    window.fixedTimePeriod.minutes,
+  )
+  container.dataset.rollingVwapDistanceWindowMinBars = String(window.minBars)
+  container.dataset.rollingVwapDistancePoints = String(lineData.length)
+  container.dataset.rollingVwapDistanceLastPercent =
+    last && 'value' in last && typeof last.value === 'number'
+      ? last.value.toFixed(6)
+      : ''
+}
+
 function streamStatusLabel(state: WidgetStreamConnectionState): string | null {
   switch (state) {
     case 'connecting':
@@ -683,6 +758,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const [rsiSettings, setRsiSettings] = useState<RsiSettings>(() =>
     loadWidgetRsiSettings(panelId),
   )
+  const [rollingVwapDistanceSettings, setRollingVwapDistanceSettings] =
+    useState<RollingVwapDistanceSettings>(() =>
+      loadWidgetRollingVwapDistanceSettings(panelId),
+    )
+  const [rollingVwapDistanceSettingsOpen, setRollingVwapDistanceSettingsOpen] =
+    useState(false)
   const [marketIndicatorPresentation, setMarketIndicatorPresentation] =
     useState<MarketIndicatorPresentation>({})
   const [editingMarketIndicatorSeriesColors, setEditingMarketIndicatorSeriesColors] = useState<
@@ -911,6 +992,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * back to the default share.
    */
   const rsiPaneHeightShareRef = useRef<number | null>(null)
+  const rollingVwapDistanceSettingsRef = useRef<RollingVwapDistanceSettings>(
+    rollingVwapDistanceSettings,
+  )
+  /**
+   * Plot-height share of the distance pane when it was last removed, so
+   * toggling the indicator off and on again restores the user's layout.
+   */
+  const rollingVwapDistancePaneHeightShareRef = useRef<number | null>(null)
   const historyReadyRef = useRef(false)
   const infiniteHistoryRef = useRef(createInfiniteHistoryState())
   const indicatorHistoryAbortRef = useRef<AbortController | null>(null)
@@ -1077,6 +1166,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   useEffect(() => {
     candleColorsRef.current = candleColors
   }, [candleColors])
+
+  useEffect(() => {
+    rollingVwapDistanceSettingsRef.current = rollingVwapDistanceSettings
+  }, [rollingVwapDistanceSettings])
 
   /**
    * Apply the global candle Body/Border/Wick appearance in place. This effect
@@ -1624,6 +1717,15 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   const openChartObjectSettings = useCallback((target: ChartObjectSettingsTarget) => {
     setChartObjectSettingsTarget(target)
+    if (
+      target.kind === 'market-indicator' &&
+      target.indicatorId === 'rolling-vwap-distance'
+    ) {
+      // Source/threshold/line live in their own record, so this indicator uses
+      // its own draft+Save dialog instead of the shared presentation dialog.
+      setRollingVwapDistanceSettingsOpen(true)
+      return
+    }
     if (target.kind === 'aggregated-liquidations') {
       setLiquidationsSettingsOpen(true)
       return
@@ -2237,6 +2339,60 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     [panelId],
   )
 
+  /**
+   * Create or remove the Rolling VWAP distance pane to match the indicator
+   * selection. The pane is created through its own `IPaneApi` reference, so
+   * removing it never relies on a fixed pane index and leaves candles, RSI and
+   * every other overlay untouched. Hydration only runs while the pane exists
+   * (opt-in): a disabled indicator derives nothing.
+   */
+  const syncRollingVwapDistancePane = useCallback(
+    (chart: IChartApi, bundle: ChartSeriesBundle) => {
+      const shouldShow =
+        activeIndicatorsRef.current.includes('rolling-vwap-distance') &&
+        isIndicatorSupportedOnInterval(
+          'rolling-vwap-distance',
+          activeIntervalRef.current,
+        )
+      if (!shouldShow) {
+        if (bundle.rollingVwapDistance) {
+          rollingVwapDistancePaneHeightShareRef.current =
+            rollingVwapDistancePaneHeightShare(chart, bundle.rollingVwapDistance) ??
+            rollingVwapDistancePaneHeightShareRef.current
+          removeRollingVwapDistancePane(chart, bundle.rollingVwapDistance)
+          bundle.rollingVwapDistance = null
+        }
+        return
+      }
+      if (!bundle.rollingVwapDistance) {
+        bundle.rollingVwapDistance = createRollingVwapDistanceChartPane(
+          chart,
+          rollingVwapDistanceSettingsRef.current,
+          rollingVwapDistancePaneHeightShareRef.current,
+        )
+      } else {
+        applyRollingVwapDistanceSettings(
+          bundle.rollingVwapDistance,
+          rollingVwapDistanceSettingsRef.current,
+        )
+      }
+      // A new pane is appended after every existing pane, which would leave the
+      // `Position: Bottom` liquidations pane above it. Keep `Bottom` last.
+      const liquidationOverlay = liquidationOverlayRef.current
+      if (
+        bundle.rollingVwapDistance &&
+        liquidationOverlay?.getPosition() === 'bottom'
+      ) {
+        moveRollingVwapDistancePaneAbove(
+          bundle.rollingVwapDistance,
+          liquidationOverlay.getPaneIndex(),
+        )
+      }
+      applyRollingVwapDistanceHistory(bundle, candlesRef.current)
+    },
+    [],
+  )
+
   const handleRsiSettingsChange = useCallback(
     (next: RsiSettings) => {
       const sanitized = sanitizeRsiSettings(next)
@@ -2247,6 +2403,28 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       if (!bundle?.rsi) return
       applyRsiPaneSettings(bundle.rsi, sanitized)
       setRsiPaneHistoryData(bundle.rsi, candlesRef.current)
+    },
+    [panelId],
+  )
+
+  const handleRollingVwapDistanceSettingsSave = useCallback(
+    (next: RollingVwapDistanceSettings) => {
+      const sanitized = sanitizeRollingVwapDistanceSettings(next)
+      const previous = rollingVwapDistanceSettingsRef.current
+      rollingVwapDistanceSettingsRef.current = sanitized
+      setRollingVwapDistanceSettings(sanitized)
+      saveWidgetRollingVwapDistanceSettings(panelId, sanitized)
+      const bundle = seriesRef.current
+      if (!bundle?.rollingVwapDistance) return
+      // Threshold/glow/line changes move the fills' baseValues, the level lines
+      // and the line's point colors over the already-loaded points; they never
+      // refetch candles, reset the viewport or re-derive a Rolling VWAP centre.
+      applyRollingVwapDistanceSettings(bundle.rollingVwapDistance, sanitized)
+      // Only the pane's own Rolling VWAP window changes the centre, so only a
+      // window edit needs the distances derived again.
+      if (rollingVwapDistanceTimeWindowChanged(previous, sanitized)) {
+        applyRollingVwapDistanceHistory(bundle, candlesRef.current)
+      }
     },
     [panelId],
   )
@@ -3143,7 +3321,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     }
     applyEmaIndicatorSeriesVisibility(bundle, activeIndicators)
     syncAllVwapVisibility(bundle)
-    if (chart) syncRsiPane(chart, bundle)
+    if (chart) {
+      syncRsiPane(chart, bundle)
+      syncRollingVwapDistancePane(chart, bundle)
+    }
     syncWidgetMarketIndicatorPresentations(panelId, bundle)
   }, [
     activeIndicators,
@@ -3153,6 +3334,22 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     rollingVwapInstances,
     syncAllVwapVisibility,
     syncRsiPane,
+    syncRollingVwapDistancePane,
+  ])
+
+  // Runs after the pane-sync effect above, so the mirrored attributes reflect
+  // the bundle state of this render (including a pane the sync just removed).
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+    publishRollingVwapDistancePaneAttributes(container, seriesRef.current)
+  }, [
+    activeIndicators,
+    candleRangeRevision,
+    chartReady,
+    interval,
+    rollingVwapDistanceSettings,
+    rollingVwapInstances,
   ])
 
   useEffect(() => {
@@ -3919,6 +4116,17 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         isIndicatorSupportedOnInterval('rsi', activeIntervalRef.current)
           ? createRsiChartPane(chart!, rsiSettingsRef.current)
           : null
+      const rollingVwapDistance =
+        activeIndicatorsRef.current.includes('rolling-vwap-distance') &&
+        isIndicatorSupportedOnInterval(
+          'rolling-vwap-distance',
+          activeIntervalRef.current,
+        )
+          ? createRollingVwapDistanceChartPane(
+              chart!,
+              rollingVwapDistanceSettingsRef.current,
+            )
+          : null
 
       chartRef.current = chart
       seriesRef.current = {
@@ -3934,6 +4142,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         rollingVwaps,
         anchoredVwaps,
         rsi,
+        rollingVwapDistance,
       }
       syncWidgetMarketIndicatorPresentations(panelId, seriesRef.current)
       attachInfiniteHistoryListener(chart)
@@ -4547,8 +4756,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       }),
     )
     .filter((notice): notice is string => notice !== null)
+  // The pane computes its own Rolling VWAP, so the only notice it can raise is
+  // its own time period not fitting the active chart interval.
+  const rollingVwapDistanceNotice = activeIndicators.includes('rolling-vwap-distance')
+    ? rollingVwapDistanceWindowNotice(rollingVwapDistanceSettings, interval)
+    : null
   const historyNotices = [
     ...indicatorHistoryNotices,
+    ...(rollingVwapDistanceNotice === null ? [] : [rollingVwapDistanceNotice]),
     ...frvpAvailabilityNotices,
     ...(liquidationLevelsNotice === null ? [] : [liquidationLevelsNotice]),
     ...tpslNotices,
@@ -4810,6 +5025,16 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           }
         }}
         onSave={handleAnchoredVwapSettingsSave}
+      />
+      <RollingVwapDistanceSettingsDialog
+        open={rollingVwapDistanceSettingsOpen}
+        settings={rollingVwapDistanceSettings}
+        returnFocusId={`${panelId}-indicators`}
+        onOpenChange={(open) => {
+          setRollingVwapDistanceSettingsOpen(open)
+          if (!open) setChartObjectSettingsTarget(null)
+        }}
+        onSave={handleRollingVwapDistanceSettingsSave}
       />
       <RollingVwapSettingsDialog
         open={rollingVwapSettingsOpen}

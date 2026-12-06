@@ -9,6 +9,7 @@ export const MARKET_INDICATOR_IDS = [
   'quarterly-vwap',
   'yearly-vwap',
   'rolling-vwap',
+  'rolling-vwap-distance',
   'rsi',
   'aggregated-liquidations',
   'liquidation-levels',
@@ -93,6 +94,14 @@ export const MARKET_INDICATOR_DEFINITIONS: Record<MarketIndicatorId, MarketIndic
   },
   'rolling-vwap': {
     label: 'Rolling VWAP',
+    supportedIntervals: ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'],
+    contextLevel: null,
+  },
+  'rolling-vwap-distance': {
+    // Same interval availability as Rolling VWAP: the pane's own Rolling VWAP
+    // window compatibility decides whether its centre (and therefore the
+    // distance) is available on the active interval.
+    label: 'Rolling VWAP Distance',
     supportedIntervals: ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'],
     contextLevel: null,
   },
