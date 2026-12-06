@@ -28,6 +28,11 @@ import type {
 } from 'lightweight-charts'
 import type { LiquidationLevelsIndex } from './liquidationLevelsIndex.ts'
 import {
+  buildLiquidationLevelsCumulativeSeries,
+  liquidationLevelsCumulativeWidthPx,
+  type LiquidationLevelsCumulativeSeries,
+} from './liquidationLevelsCumulative.ts'
+import {
   buildLiquidationLevelsProfile,
   liquidationLevelsMaxBarWidthPx,
   LIQUIDATION_LEVELS_ROW_HEIGHT_CSS,
@@ -127,6 +132,21 @@ export interface LiquidationLevelsPrimitiveContext {
   enabled: boolean
   settings: LiquidationLevelsSettings
   index: LiquidationLevelsIndex
+  /**
+   * The liquidation profile opts into the cumulative line; the trigger-order
+   * profiles leave it off so their rendering stays exactly as before.
+   */
+  cumulative?: boolean
+  /**
+   * Latest applied candle close, read at paint time. "Spot" for the cumulative
+   * line is this value; there is no separate mark-price feed.
+   */
+  spotPrice?: () => number | null
+  /**
+   * Paired level price for the transient hover marker, or null when the hovered
+   * row has no pair. Only the liquidation profile supplies it.
+   */
+  pairedLevelPrice?: () => number | null
   /** Draw the transient selection halo (single click on the profile). */
   selected: boolean
   /** Short status line drawn at the top of the bar column. */
@@ -228,6 +248,10 @@ export function priceLevelStatusLabel(params: {
 interface LiquidationLevelsDrawModel {
   profile: LiquidationLevelsProfile
   plotWidth: number
+  topPrice: number
+  bottomPrice: number
+  cumulative: LiquidationLevelsCumulativeSeries | null
+  pairedLevelPrice: number | null
   settings: LiquidationLevelsSettings
   selected: boolean
   label: LiquidationLevelsStatusLabel
@@ -242,7 +266,18 @@ class LiquidationLevelsRenderer implements IPrimitivePaneRenderer {
   }
 
   draw(target: CanvasRenderingTarget2D): void {
-    const { profile, plotWidth, settings, selected, label, labelRow } = this._model
+    const {
+      profile,
+      plotWidth,
+      topPrice,
+      bottomPrice,
+      cumulative,
+      pairedLevelPrice,
+      settings,
+      selected,
+      label,
+      labelRow,
+    } = this._model
     if (plotWidth <= 0) return
     target.useBitmapCoordinateSpace((scope) => {
       const { context, horizontalPixelRatio, verticalPixelRatio, bitmapSize } = scope
@@ -259,6 +294,13 @@ class LiquidationLevelsRenderer implements IPrimitivePaneRenderer {
       const anchorCss = plotWidthCss
       const anchor = Math.round(anchorCss * horizontalPixelRatio)
       const rowHeightCss = profile.rowHeight
+      const paneHeightCss = rowHeightCss * profile.rowCount
+      const priceSpan = topPrice - bottomPrice
+      /** Price → pane CSS y; the line and marker share the same mapping. */
+      const priceToYCss = (price: number) =>
+        priceSpan > 0 && paneHeightCss > 0
+          ? ((topPrice - price) / priceSpan) * paneHeightCss
+          : null
       const rowTopBitmap = (row: number) =>
         Math.floor(row * rowHeightCss * verticalPixelRatio)
       const rowBottomBitmap = (row: number) =>
@@ -325,9 +367,67 @@ class LiquidationLevelsRenderer implements IPrimitivePaneRenderer {
         }
       }
 
+      // Cumulative line: same pane, same bitmap pass, anchored to the right
+      // price axis. Its own fixed-width scale is independent of the histogram's
+      // max width and row matrix, so restyling the bars never moves this line.
+      if (cumulative !== null) {
+        const cumulativeWidthCss = liquidationLevelsCumulativeWidthPx(plotWidthCss)
+        const lineWidth = Math.max(1, Math.round(horizontalPixelRatio))
+        const drawSide = (
+          points: LiquidationLevelsCumulativeSeries['long'],
+          color: string,
+        ) => {
+          if (points.length < 2 || cumulativeWidthCss <= 0) return
+          context.beginPath()
+          context.strokeStyle = color
+          context.lineWidth = lineWidth
+          context.lineJoin = 'round'
+          context.lineCap = 'round'
+          for (let index = 0; index < points.length; index += 1) {
+            const point = points[index]
+            const x = anchor - point.fraction * cumulativeWidthCss * horizontalPixelRatio
+            const yCss = priceToYCss(point.price)
+            if (yCss === null) return
+            const y = yCss * verticalPixelRatio
+            if (index === 0) context.moveTo(x, y)
+            else context.lineTo(x, y)
+          }
+          context.stroke()
+        }
+        drawSide(cumulative.long, longSolid)
+        drawSide(cumulative.short, shortSolid)
+
+        // Transient paired-level tick at the axis. It is drawn only while the
+        // paired level is inside the visible price band; an off-band pair is
+        // still named in the DOM read-out but has no chart mark.
+        if (
+          pairedLevelPrice !== null &&
+          settings.showSymmetricReadout &&
+          pairedLevelPrice >= bottomPrice &&
+          pairedLevelPrice <= topPrice
+        ) {
+          const yCss = priceToYCss(pairedLevelPrice)
+          if (yCss !== null) {
+            if (yCss >= 0 && yCss <= paneHeightCss) {
+              context.strokeStyle =
+                pairedLevelPrice <= cumulative.spot ? longSolid : shortSolid
+              context.lineWidth = lineWidth
+              context.beginPath()
+              context.moveTo(
+                anchor - Math.round(10 * horizontalPixelRatio),
+                Math.round(yCss * verticalPixelRatio),
+              )
+              context.lineTo(anchor, Math.round(yCss * verticalPixelRatio))
+              context.stroke()
+            }
+          }
+        }
+      }
+
       // The status/source label is painted even when the visible price window
       // holds no positions: an empty window must still read as a live profile
-      // with nothing at this price, never as an indicator that is off.
+      // with nothing at this price, never as an indicator that is off. It is
+      // painted last, so the cumulative line never covers the label.
       {
         const labelColor =
           label.tone === 'live'
@@ -389,9 +489,34 @@ class LiquidationLevelsPaneView implements IPrimitivePaneView {
       this._model = null
       return
     }
+    const cumulativeEnabled =
+      context.cumulative === true &&
+      context.settings.showCumulativeLine &&
+      context.spotPrice !== undefined
+    const spot = cumulativeEnabled ? (context.spotPrice?.() ?? null) : null
+    const cumulative =
+      spot === null
+        ? null
+        : buildLiquidationLevelsCumulativeSeries({
+            profile: resolved.profile,
+            index: context.index,
+            spot,
+            topPrice: resolved.topPrice,
+            bottomPrice: resolved.bottomPrice,
+          })
+    const pairedLevelPrice =
+      cumulative !== null &&
+      context.settings.showSymmetricReadout &&
+      context.pairedLevelPrice !== undefined
+        ? (context.pairedLevelPrice() ?? null)
+        : null
     this._model = {
       profile: resolved.profile,
       plotWidth: resolved.plotWidth,
+      topPrice: resolved.topPrice,
+      bottomPrice: resolved.bottomPrice,
+      cumulative,
+      pairedLevelPrice,
       settings: context.settings,
       selected: context.selected,
       label: context.label(),

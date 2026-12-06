@@ -10,11 +10,13 @@ import {
 } from '@/components/ui/dialog'
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import {
   DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
   LIQUIDATION_LEVELS_MAX_WIDTH_PERCENT,
@@ -55,9 +57,12 @@ type PriceLevelsSettingsDialogProps = {
  * A profile is a bar object: each side owns one shared Color + Opacity pair and
  * one bar-extent control, following the chart-object capability matrix. There is
  * deliberately no Width, Line/Dot, Lock or line-style control — the profiles
- * have no stroke and no movable geometry. All edits stay in a local draft;
- * `Cancel`, `X`, `Esc` and outside click discard it, and only `Save` commits
- * through the panel's settings → storage path for that profile.
+ * have no stroke and no movable geometry. The liquidation kind additionally
+ * owns two visibility toggles for its cumulative line and symmetric read-out;
+ * the trigger-order kinds keep their existing controls unchanged. All edits
+ * stay in a local draft; `Cancel`, `X`, `Esc` and outside click discard it, and
+ * only `Save` commits through the panel's settings → storage path for that
+ * profile.
  */
 function PriceLevelsSettingsDialogBody({
   kind,
@@ -126,6 +131,50 @@ function PriceLevelsSettingsDialogBody({
                   `${DEFAULT_LIQUIDATION_LEVELS_SETTINGS.longOpacityPercent}% opacity.`}
             </FieldDescription>
           </FieldGroup>
+
+          {!tpsl && (
+            <FieldGroup className="gap-3 border-t border-border pt-3">
+              <p className="text-sm font-medium">Cumulative line</p>
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor={`${slug}-show-cumulative-line`}>
+                    Show cumulative line
+                  </FieldLabel>
+                  <FieldDescription>
+                    Long notional below spot and short notional above spot, in
+                    USD, on their own fixed-width scale from the right axis.
+                    Zero at spot (the latest candle close).
+                  </FieldDescription>
+                </FieldContent>
+                <Switch
+                  id={`${slug}-show-cumulative-line`}
+                  checked={draft.showCumulativeLine}
+                  onCheckedChange={(showCumulativeLine) =>
+                    setDraft((current) => ({ ...current, showCumulativeLine }))
+                  }
+                />
+              </Field>
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor={`${slug}-show-symmetric-readout`}>
+                    Show symmetric read-out
+                  </FieldLabel>
+                  <FieldDescription>
+                    On hover, pair the level at the same percentage distance on
+                    the opposite side and show both cumulative values. The
+                    paired level is ticked at the axis while it is in view.
+                  </FieldDescription>
+                </FieldContent>
+                <Switch
+                  id={`${slug}-show-symmetric-readout`}
+                  checked={draft.showSymmetricReadout}
+                  onCheckedChange={(showSymmetricReadout) =>
+                    setDraft((current) => ({ ...current, showSymmetricReadout }))
+                  }
+                />
+              </Field>
+            </FieldGroup>
+          )}
 
           <Field>
             <FieldLabel htmlFor={`${slug}-max-width`}>
@@ -205,7 +254,7 @@ export function PriceLevelsSettingsDialog({
         </DialogHeader>
         {open ? (
           <PriceLevelsSettingsDialogBody
-            key={`${kind}|${settings.longColor}|${settings.longOpacityPercent}|${settings.shortColor}|${settings.shortOpacityPercent}|${settings.maxWidthPercent}`}
+            key={`${kind}|${settings.longColor}|${settings.longOpacityPercent}|${settings.shortColor}|${settings.shortOpacityPercent}|${settings.maxWidthPercent}|${settings.showCumulativeLine}|${settings.showSymmetricReadout}`}
             kind={kind}
             settings={settings}
             onCancel={() => onOpenChange(false)}

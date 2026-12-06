@@ -28,6 +28,36 @@ export interface LiquidationLevelsTotals {
 export interface LiquidationLevelsIndex {
   /** Positions currently in the book. */
   size(): number
+  /**
+   * Long notional, in USD (`|size| × liquidation price`), at prices strictly
+   * below `price`. Built with the same lazy price-domain rebuild as the sorted
+   * array, so the cumulative line answers its book-wide baseline in O(log n)
+   * instead of walking the book.
+   */
+  cumulativeLongUsdBelow(price: number): number
+  /**
+   * Short notional, in USD (`|size| × liquidation price`), at prices strictly
+   * above `price`. Exact-price positions are excluded (the spot boundary owns
+   * neither side), so a level exactly at spot contributes to neither line.
+   */
+  cumulativeShortUsdAbove(price: number): number
+  /**
+   * Nearest long position below `spot` to `target`, or null. Distance ties go
+   * to the lower price, then to the lexicographically smaller user id, so the
+   * symmetric read-out's fallback is deterministic. O(log n).
+   */
+  nearestLongBelowSpot(
+    target: number,
+    spot: number,
+  ): LiquidationLevelPosition | null
+  /**
+   * Nearest short position above `spot` to `target`, or null. Same distance
+   * tie-break as {@link nearestLongBelowSpot}. O(log n).
+   */
+  nearestShortAboveSpot(
+    target: number,
+    spot: number,
+  ): LiquidationLevelPosition | null
   /** Absolute size per side across the whole book, counted on rebuild. */
   totals(): LiquidationLevelsTotals
   /** Positions inside `[min, max]`, ascending by price. */
@@ -54,6 +84,13 @@ export function createLiquidationLevelsIndex(): LiquidationLevelsIndex {
   let sorted: LiquidationLevelPosition[] = []
   let dirty = false
   let totalsCache: LiquidationLevelsTotals = { count: 0, long: 0, short: 0 }
+  /** Prefix of long USD notional; entry `i` covers sorted `[0, i)`. */
+  let longPrefixUsd: number[] = [0]
+  /** Suffix of short USD notional; entry `i` covers sorted `[i, n)`. */
+  let shortSuffixUsd: number[] = [0]
+  /** Side-filtered ascending arrays for the nearest-level query. */
+  let longSide: LiquidationLevelPosition[] = []
+  let shortSide: LiquidationLevelPosition[] = []
   let revision = 0
 
   function ensureSorted(): void {
@@ -69,18 +106,122 @@ export function createLiquidationLevelsIndex(): LiquidationLevelsIndex {
       else short -= position.size
     }
     totalsCache = { count: values.length, long, short }
+
+    // Cumulative-line baselines: USD notional at the position's liquidation
+    // price, so the line is a notional value, not a BTC amount. A non-positive
+    // price cannot be a liquidation price; it contributes no USD value while
+    // the position still paints as a bar. Exact-price boundaries stay strict:
+    // a level exactly at spot belongs to neither side of the cumulative line.
+    const usd = (position: LiquidationLevelPosition) =>
+      position.price > 0 ? Math.abs(position.size) * position.price : 0
+    longPrefixUsd = new Array(values.length + 1)
+    longPrefixUsd[0] = 0
+    for (let index = 0; index < values.length; index += 1) {
+      const position = values[index]
+      longPrefixUsd[index + 1] =
+        longPrefixUsd[index] + (position.size > 0 ? usd(position) : 0)
+    }
+    shortSuffixUsd = new Array(values.length + 1)
+    shortSuffixUsd[values.length] = 0
+    for (let index = values.length - 1; index >= 0; index -= 1) {
+      const position = values[index]
+      shortSuffixUsd[index] =
+        shortSuffixUsd[index + 1] + (position.size < 0 ? usd(position) : 0)
+    }
+    longSide = values.filter((position) => position.size > 0)
+    shortSide = values.filter((position) => position.size < 0)
   }
 
   /** First index whose price is >= `price`. */
   function lowerBound(price: number): number {
+    return lowerBoundIn(sorted, price, 0, sorted.length)
+  }
+
+  /** First index whose price is > `price`. */
+  function upperBound(price: number): number {
     let low = 0
     let high = sorted.length
     while (low < high) {
       const middle = (low + high) >>> 1
-      if (sorted[middle].price < price) low = middle + 1
+      if (sorted[middle].price <= price) low = middle + 1
       else high = middle
     }
     return low
+  }
+
+  /** First index in `[start, end)` whose price is >= `price`. */
+  function lowerBoundIn(
+    values: readonly LiquidationLevelPosition[],
+    price: number,
+    start: number,
+    end: number,
+  ): number {
+    let low = start
+    let high = end
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (values[middle].price < price) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
+
+  /** First index in `[start, end)` whose price is > `price`. */
+  function upperBoundIn(
+    values: readonly LiquidationLevelPosition[],
+    price: number,
+    start: number,
+    end: number,
+  ): number {
+    let low = start
+    let high = end
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (values[middle].price <= price) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
+
+  /** Deterministic nearest level in one side array slice. */
+  function nearestIn(
+    values: readonly LiquidationLevelPosition[],
+    target: number,
+    start: number,
+    end: number,
+  ): LiquidationLevelPosition | null {
+    if (end <= start) return null
+    const insertion = lowerBoundIn(values, target, start, end)
+    let best: LiquidationLevelPosition | null = null
+    const consider = (candidate: LiquidationLevelPosition | undefined) => {
+      if (!candidate) return
+      if (best === null) {
+        best = candidate
+        return
+      }
+      const distance = Math.abs(candidate.price - target)
+      const bestDistance = Math.abs(best.price - target)
+      // The mirror price is derived from a percentage, so two mathematically
+      // equal distances can differ by a few float ulps; compare within a
+      // scale-relative tolerance instead of turning that noise into a side
+      // choice. A real tie still prefers the lower price, then the user id.
+      const tolerance = 1e-9 * Math.max(1, Math.abs(target))
+      if (Math.abs(distance - bestDistance) <= tolerance) {
+        if (
+          candidate.price < best.price ||
+          (candidate.price === best.price && candidate.user < best.user)
+        ) {
+          best = candidate
+        }
+      } else if (distance < bestDistance) {
+        best = candidate
+      }
+    }
+    // Lower price first: an equal-distance tie keeps the lower-priced level.
+    // Never read past `end`: the slice is a spot-bounded side, not the array.
+    if (insertion - 1 >= start) consider(values[insertion - 1])
+    if (insertion < end) consider(values[insertion])
+    return best
   }
 
   function nextBook(next: LiquidationLevelBook | null): void {
@@ -92,6 +233,29 @@ export function createLiquidationLevelsIndex(): LiquidationLevelsIndex {
   return {
     size() {
       return book?.positions.size ?? 0
+    },
+    cumulativeLongUsdBelow(price) {
+      if (Number.isNaN(price)) return 0
+      ensureSorted()
+      return longPrefixUsd[lowerBound(price)]
+    },
+    cumulativeShortUsdAbove(price) {
+      if (Number.isNaN(price)) return 0
+      ensureSorted()
+      return shortSuffixUsd[upperBound(price)]
+    },
+    nearestLongBelowSpot(target, spot) {
+      if (!Number.isFinite(target) || !Number.isFinite(spot)) return null
+      ensureSorted()
+      const limit = lowerBoundIn(longSide, spot, 0, longSide.length)
+      return nearestIn(longSide, target, 0, limit)
+    },
+    nearestShortAboveSpot(target, spot) {
+      if (!Number.isFinite(target) || !Number.isFinite(spot)) return null
+      ensureSorted()
+      // Strictly above spot: a level exactly at the spot boundary is excluded.
+      const start = upperBoundIn(shortSide, spot, 0, shortSide.length)
+      return nearestIn(shortSide, target, start, shortSide.length)
     },
     totals() {
       ensureSorted()
@@ -146,6 +310,10 @@ export function createLiquidationLevelsIndex(): LiquidationLevelsIndex {
       sorted = []
       dirty = false
       totalsCache = { count: 0, long: 0, short: 0 }
+      longPrefixUsd = [0]
+      shortSuffixUsd = [0]
+      longSide = []
+      shortSide = []
       revision += 1
     },
   }

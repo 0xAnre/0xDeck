@@ -138,3 +138,84 @@ describe('liquidation levels price index', () => {
     assert.deepEqual(first, second)
   })
 })
+
+describe('cumulative USD baselines and nearest side levels', () => {
+  it('sums USD notional strictly on each side of a price', () => {
+    const index = createLiquidationLevelsIndex()
+    index.applyOutcome(
+      snapshot([
+        ['long-101', 101, 2],
+        ['long-103', 103, 4],
+        ['short-103', 103, -1],
+        ['short-105', 105, -2],
+      ]),
+    )
+    // A level exactly at the boundary belongs to neither strict side.
+    assert.equal(index.cumulativeLongUsdBelow(103), 2 * 101)
+    assert.equal(index.cumulativeLongUsdBelow(104), 2 * 101 + 4 * 103)
+    assert.equal(index.cumulativeShortUsdAbove(103), 2 * 105)
+    assert.equal(index.cumulativeShortUsdAbove(102), 1 * 103 + 2 * 105)
+    assert.equal(index.cumulativeLongUsdBelow(0), 0)
+    assert.equal(index.cumulativeShortUsdAbove(1_000), 0)
+    // NaN is rejected instead of poisoning the line with NaN.
+    assert.equal(index.cumulativeLongUsdBelow(Number.NaN), 0)
+    assert.equal(index.cumulativeShortUsdAbove(Number.NaN), 0)
+  })
+
+  it('uses the accumulated values after a lazy rebuild only', () => {
+    const index = createLiquidationLevelsIndex()
+    index.applyOutcome(snapshot([['a', 100, 2]]))
+    assert.equal(index.cumulativeLongUsdBelow(101), 200)
+    index.applyOutcome({
+      status: 'delta',
+      book: book([['a', 100, 2], ['b', 102, -3]]),
+      added: 1,
+      replaced: 0,
+      removed: 0,
+      skipped: 0,
+    })
+    assert.equal(index.cumulativeLongUsdBelow(101), 200)
+    assert.equal(index.cumulativeShortUsdAbove(101), 3 * 102)
+    index.applyOutcome({ status: 'reset', reason: 'gap', detail: 'gap' })
+    assert.equal(index.cumulativeLongUsdBelow(101), 0)
+    assert.equal(index.cumulativeShortUsdAbove(101), 0)
+  })
+
+  it('finds the nearest level on a side and prefers the lower price on a tie', () => {
+    const index = createLiquidationLevelsIndex()
+    index.applyOutcome(
+      snapshot([
+        ['long-low', 90, 1],
+        ['long-high', 96, 1],
+        ['long-above-spot', 120, 1],
+        ['short-low', 104, -1],
+        ['short-high', 106, -1],
+        ['short-at-spot', 100, -1],
+      ]),
+    )
+    // Exact mirror: distance 0 wins.
+    assert.equal(index.nearestLongBelowSpot(90, 100)?.user, 'long-low')
+    // Tie between 90 and 96 around 93: the lower price wins.
+    assert.equal(index.nearestLongBelowSpot(93, 100)?.user, 'long-low')
+    // A long above spot is never an available below-side level.
+    assert.equal(index.nearestLongBelowSpot(119, 100)?.user, 'long-high')
+    // Same for a short exactly at spot: strictly above is required.
+    assert.equal(index.nearestShortAboveSpot(100, 100)?.user, 'short-low')
+    assert.equal(index.nearestShortAboveSpot(105, 100)?.user, 'short-low')
+    assert.equal(index.nearestShortAboveSpot(106, 100)?.user, 'short-high')
+    // No side levels means no pair, never an out-of-side substitution.
+    assert.equal(index.nearestShortAboveSpot(100, 110), null)
+    assert.equal(index.nearestLongBelowSpot(100, 80), null)
+  })
+
+  it('breaks a same-price tie by the stable user id', () => {
+    const index = createLiquidationLevelsIndex()
+    index.applyOutcome(
+      snapshot([
+        ['user-b', 100, -1],
+        ['user-a', 100, -1],
+      ]),
+    )
+    assert.equal(index.nearestShortAboveSpot(110, 90)?.user, 'user-a')
+  })
+})

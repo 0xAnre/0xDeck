@@ -386,6 +386,12 @@ import {
   hitTestLiquidationLevelsProfile,
 } from '@/market/liquidationLevelsProfileGeometry'
 import {
+  formatLiquidationLevelsCumulativeUsd,
+  formatLiquidationLevelsSymmetricPercent,
+  resolveLiquidationLevelsSymmetricReadout,
+  type LiquidationLevelsSymmetricReadout,
+} from '@/market/liquidationLevelsCumulative'
+import {
   attachLiquidationLevelsSeriesPrimitive,
   priceLevelStatusLabel,
   resolveLiquidationLevelsPaneProfile,
@@ -564,6 +570,33 @@ type HoveredPriceLevel = {
    * position they close. Null for the liquidation profile.
    */
   tpslDetail: TpslRowDetail | null
+  /**
+   * Symmetric percentage pairing for the liquidation kind only. Null when the
+   * read-out toggle is off, spot is unavailable or the row sits exactly at
+   * spot; TPSL rows never carry it.
+   */
+  symmetric: LiquidationLevelsSymmetricReadout | null
+}
+
+/** Stable comparison so a crosshair move inside one row never re-renders. */
+function symmetricReadoutEqual(
+  a: LiquidationLevelsSymmetricReadout | null,
+  b: LiquidationLevelsSymmetricReadout | null,
+): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  const sideEqual = (
+    left: LiquidationLevelsSymmetricReadout['read'] | null,
+    right: LiquidationLevelsSymmetricReadout['read'] | null,
+  ) =>
+    left === right ||
+    (left !== null &&
+      right !== null &&
+      left.side === right.side &&
+      left.price === right.price &&
+      left.signedPercent === right.signedPercent &&
+      left.cumulativeUsd === right.cumulativeUsd)
+  return sideEqual(a.read, b.read) && sideEqual(a.pair, b.pair)
 }
 
 /** Price index of one profile kind (liquidation or a TPSL channel). */
@@ -854,6 +887,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     tpslLevelsFeed.status(),
   )
   const [hoveredPriceLevel, setHoveredPriceLevel] = useState<HoveredPriceLevel | null>(null)
+  /** Latest liquidation hover read by the primitive at paint time. */
+  const hoveredPriceLevelRef = useRef<HoveredPriceLevel | null>(null)
+  /** Last liquidation row whose marker was requested, for one paint per change. */
+  const lastHoveredLiquidationRef = useRef<HoveredPriceLevel | null>(null)
 
   const priceLevelEnabled: Record<PriceLevelKind, boolean> = {
     liquidation: activeIndicators.includes('liquidation-levels'),
@@ -2889,6 +2926,18 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         enabled: priceLevelSupportedRef.current[kind],
         settings: priceLevelSettingsRef.current[kind],
         index: priceLevelIndexFor(kind),
+        // Only the liquidation kind draws the cumulative line and its marker;
+        // the trigger-order profiles keep their existing rendering.
+        cumulative: kind === 'liquidation',
+        spotPrice: () => {
+          const candles = candlesRef.current
+          const latest = candles.length > 0 ? candles[candles.length - 1] : null
+          return latest === null || !Number.isFinite(latest.close) ? null : latest.close
+        },
+        pairedLevelPrice:
+          kind === 'liquidation'
+            ? () => hoveredPriceLevelRef.current?.symmetric?.pair?.price ?? null
+            : undefined,
         selected: overlayIndicatorSelectionRef.current?.kind === kindTarget.kind,
         label: () => priceLevelLabel(kind),
         labelRow: PRICE_LEVEL_PAINT_ORDER.indexOf(kind),
@@ -3009,6 +3058,22 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     priceLevelsDialogKind !== null && priceLevelSupported[priceLevelsDialogKind]
       ? priceLevelsDialogKind
       : null
+
+  /**
+   * One chart request per hovered liquidation row change (the same interaction
+   * contract as the read-out DOM update). Moving between trigger-order rows
+   * never invalidates the liquidation primitive.
+   */
+  useEffect(() => {
+    hoveredPriceLevelRef.current = visibleHoveredPriceLevel
+    const nextLiquidation =
+      visibleHoveredPriceLevel?.kind === 'liquidation'
+        ? visibleHoveredPriceLevel
+        : null
+    if (nextLiquidation === lastHoveredLiquidationRef.current) return
+    lastHoveredLiquidationRef.current = nextLiquidation
+    priceLevelAttachmentsRef.current.liquidation?.update()
+  }, [visibleHoveredPriceLevel])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -3726,6 +3791,20 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         } else {
           lastAppliedAt = liquidationLevelsFeed.status().lastAppliedAt
         }
+        let symmetric: LiquidationLevelsSymmetricReadout | null = null
+        if (!isTpslKind(kind) && settings.showSymmetricReadout) {
+          const candles = candlesRef.current
+          const spot =
+            candles.length > 0 ? candles[candles.length - 1].close : null
+          if (spot !== null) {
+            symmetric = resolveLiquidationLevelsSymmetricReadout({
+              index,
+              spot,
+              readPriceLow: band.min,
+              readPriceHigh: band.max,
+            })
+          }
+        }
         return {
           kind,
           priceHigh: band.max,
@@ -3735,6 +3814,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           count: row.count,
           lastAppliedAt,
           tpslDetail,
+          symmetric,
         }
       }
       return null
@@ -3752,6 +3832,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           current.short === next.short &&
           current.count === next.count &&
           current.lastAppliedAt === next.lastAppliedAt &&
+          symmetricReadoutEqual(current.symmetric, next.symmetric) &&
           (current.tpslDetail === null) === (next.tpslDetail === null) &&
           (current.tpslDetail === null ||
             next.tpslDetail === null ||
@@ -4696,6 +4777,61 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
               isTpslKind(visibleHoveredPriceLevel.kind) ? 'order' : 'position'
             }${visibleHoveredPriceLevel.count === 1 ? '' : 's'}`}
           </span>
+          {visibleHoveredPriceLevel.kind === 'liquidation' &&
+            visibleHoveredPriceLevel.symmetric !== null && (
+              <>
+                <span>
+                  <span
+                    className={
+                      visibleHoveredPriceLevel.symmetric.read.side === 'long'
+                        ? 'text-up'
+                        : 'text-down'
+                    }
+                  >
+                    {formatLiquidationLevelsSymmetricPercent(
+                      visibleHoveredPriceLevel.symmetric.read.signedPercent,
+                    )}{' '}
+                    →{' '}
+                    {formatLiquidationLevelsCumulativeUsd(
+                      visibleHoveredPriceLevel.symmetric.read.cumulativeUsd,
+                    )}
+                  </span>{' '}
+                  · at $
+                  {visibleHoveredPriceLevel.symmetric.read.price.toLocaleString(
+                    undefined,
+                    { maximumFractionDigits: 2 },
+                  )}
+                </span>
+                {visibleHoveredPriceLevel.symmetric.pair !== null ? (
+                  <span>
+                    <span
+                      className={
+                        visibleHoveredPriceLevel.symmetric.pair.side === 'long'
+                          ? 'text-up'
+                          : 'text-down'
+                      }
+                    >
+                      {formatLiquidationLevelsSymmetricPercent(
+                        visibleHoveredPriceLevel.symmetric.pair.signedPercent,
+                      )}{' '}
+                      →{' '}
+                      {formatLiquidationLevelsCumulativeUsd(
+                        visibleHoveredPriceLevel.symmetric.pair.cumulativeUsd,
+                      )}
+                    </span>{' '}
+                    · at $
+                    {visibleHoveredPriceLevel.symmetric.pair.price.toLocaleString(
+                      undefined,
+                      { maximumFractionDigits: 2 },
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">
+                    No opposite-side level for the mirror
+                  </span>
+                )}
+              </>
+            )}
           {visibleHoveredPriceLevel.tpslDetail !== null &&
             tpslRowDetailLines(visibleHoveredPriceLevel.tpslDetail).map((line) => (
               <span key={line} className="text-muted-foreground">
