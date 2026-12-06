@@ -252,6 +252,33 @@ describe('mergeAggregatedLiquidationEvents', () => {
       ['e2', 'e3', 'e4'],
     )
   })
+
+  it('handles a 70 000-candle range without a spread RangeError', () => {
+    // The former `Math.min(...candleTimes)` / `Math.max(...candleTimes)` threw
+    // `RangeError: Maximum call stack size exceeded` past the engine's argument
+    // limit (~65k on V8). 70 000 1m candles is a reachable loaded window.
+    const candleTimes = Array.from(
+      { length: 70_000 },
+      (_, index) => BASE_SECONDS + index * 60,
+    )
+    const lastSeconds = candleTimes[candleTimes.length - 1]
+    const events = [
+      parsed('before', (BASE_SECONDS - 1) * 1000),
+      parsed('inside-first', BASE_TIME_MS),
+      parsed('inside-last', lastSeconds * 1000 + 59_000),
+      parsed('after', (lastSeconds + 60) * 1000),
+    ]
+
+    const merged = mergeAggregatedLiquidationEvents(events, [], {
+      candleTimes,
+      interval: '1m',
+    })
+
+    assert.deepEqual(
+      merged.map((event) => event.id),
+      ['inside-first', 'inside-last'],
+    )
+  })
 })
 
 describe('liquidationHistoryCursorAdvances', () => {
