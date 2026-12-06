@@ -69,9 +69,13 @@ Granularity means "what the user can style independently", not the number of ren
 candles states that source on **every** chart and on **three** surfaces: the menu row (and its gear
 label), the indicator's dialog/notice/hover text, and the **pane label painted on the chart itself**
 — so the source is readable while the Indicators menu is closed and the chart body never reads as
-the chart's own exchange. The chart exchange never disables or hides the row; only the interval can.
-The data path stays exactly as scoped by the indicator, with no cross-exchange fetch and no
-synthetic values.
+the chart's own exchange. For every indicator in the table below, the chart exchange never disables
+or hides the row; only the interval can. That sentence is the rule for these indicators, not a
+licence to enable a one-exchange source on the other chart: an object whose own section scopes it to
+a single exchange keeps its source suffix in the menu row and is disabled on the other exchange by
+that section — today only [Liquidation Event Marks](#liquidation-event-marks-292-must) (#292,
+`· Binance only`), whose section is authoritative for its availability. The data path stays exactly
+as scoped by the indicator, with no cross-exchange fetch and no synthetic values.
 
 | Indicator | Availability | Menu / gear label (both charts) | On-chart pane label (both charts) | Data path |
 |-----------|--------------|--------------------------------|-----------------------------------|-----------|
@@ -661,7 +665,10 @@ event is independent, and two events in one candle produce two marks.
   existing `binance.usdm.btcusdt.liquidations` relay. No synthetic, interpolated or fallback marks
   ever. The object is Binance-only: the indicators menu shows `Liquidation Event Marks · Binance
   only` and disables it on Hyperliquid; on that exchange the panel opens no socket and starts no
-  walk.
+  walk. This section owns that single-exchange availability and is the one case the data-source
+  labelling rule in [the capability matrix](#capability-matrix-by-object-type-must) exempts from
+  "the chart exchange never disables or hides the row"; the labelling itself still applies, so the
+  menu row keeps the `· Binance only` source suffix and no cross-exchange fetch is added.
 - **Placement.** The execution price is clamped into the containing candle's own `low…high` band,
   so a mark is always on the body or the wick and never outside its candle. The candle is resolved
   from the event's `T` trade time and the chart interval. A mark whose candle is outside the loaded
@@ -713,8 +720,9 @@ event is independent, and two events in one candle produce two marks.
   overlaps its mark, another mark's rect, any candle body, an already-placed label or the plot edge;
   when every slot collides the **label** is dropped, never the mark. Labels are suppressed below a
   6 px bar spacing because a 10 px label cannot be read over narrower candles; hover still covers
-  every mark. Label text uses the chart's theme text colour at 90 % opacity, not a fixed light gray
-  (so the `cream` theme stays legible); collision width is a 6 px-per-character estimate.
+  every mark. Label text uses the chart's `layout.textColor` at 90 % opacity — the colour the chart
+  chrome takes from the active theme, never a fixed light gray — so the `cream` theme stays legible;
+  collision width is a 6 px-per-character estimate.
 - **History and page budget.** History is paged newest-first through the existing keyset endpoint
   (`before` / `before_id`, limit ≤ 1 000) while the walk covers the oldest loaded candle, bounded by
   **12 pages × 1 000 = 12 000 events** (`LIQUIDATION_EVENT_MARKS_HISTORY_MAX_PAGES` /
