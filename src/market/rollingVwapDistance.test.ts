@@ -13,6 +13,7 @@ import {
   rollingVwapDistanceThresholdState,
   rollingVwapDistanceTimeWindowChanged,
   rollingVwapDistanceValue,
+  rollingVwapDistanceWindowLabel,
   rollingVwapDistanceWindowNotice,
   sanitizeRollingVwapDistanceSettings,
   type RollingVwapDistanceSettings,
@@ -34,7 +35,7 @@ import {
 } from './marketSemanticColors.ts'
 import { MARKET_STYLE_DEFAULTS, MARKET_STYLE_OPACITY_PERCENT, marketStyleColorWithOpacity } from './marketStylePalette.ts'
 import { marketStyleRoleDefault } from './marketStylePalette.ts'
-import type { MarketCandle } from './types.ts'
+import type { CandleInterval, MarketCandle } from './types.ts'
 
 function makeCandles(
   count: number,
@@ -584,5 +585,83 @@ describe('rollingVwapDistance own Rolling VWAP window', () => {
         true,
       )
     }
+  })
+})
+
+describe('rollingVwapDistance window badge label', () => {
+  function fixedSettings(days: number, hours: number, minutes: number) {
+    return sanitizeRollingVwapDistanceSettings({
+      windowSettings: {
+        ...createDefaultRollingVwapSettings(),
+        fixedTimePeriod: { useFixedTimePeriod: true, days, hours, minutes },
+      },
+    })
+  }
+
+  const BADGE_INTERVALS: CandleInterval[] = ['1m', '5m', '15m', '1h', '4h', '1d']
+
+  it('labels every fixed time period with compact chart wording', () => {
+    // The requested badge wording: minutes as `15m`/`30m`, whole hours, days
+    // and weeks with an uppercase unit, and one stable space-separated form for
+    // a value that is not a round period.
+    const cases: [{ days: number; hours: number; minutes: number }, string][] = [
+      [{ days: 0, hours: 0, minutes: 15 }, '15m'],
+      [{ days: 0, hours: 0, minutes: 30 }, '30m'],
+      [{ days: 0, hours: 1, minutes: 0 }, '1H'],
+      [{ days: 0, hours: 4, minutes: 0 }, '4H'],
+      [{ days: 1, hours: 0, minutes: 0 }, '1D'],
+      [{ days: 7, hours: 0, minutes: 0 }, '1W'],
+      [{ days: 30, hours: 10, minutes: 30 }, '1M'],
+      [{ days: 0, hours: 1, minutes: 30 }, '1H 30m'],
+      [{ days: 1, hours: 2, minutes: 30 }, '1D 2H 30m'],
+      // A zero-length fixed period still reads as a period, never as nothing.
+      [{ days: 0, hours: 0, minutes: 0 }, '0m'],
+    ]
+    for (const [period, expected] of cases) {
+      const settings = fixedSettings(period.days, period.hours, period.minutes)
+      // A fixed period is interval-independent: the same badge on every chart.
+      for (const interval of BADGE_INTERVALS) {
+        assert.equal(rollingVwapDistanceWindowLabel(settings, interval), expected, interval)
+      }
+      assert.equal(rollingVwapDistanceWindowLabel(settings, null), expected)
+    }
+  })
+
+  it('resolves an automatic window for the active interval, and names it without one', () => {
+    const settings = createDefaultRollingVwapDistanceSettings()
+    assert.equal(settings.windowSettings.fixedTimePeriod.useFixedTimePeriod, false)
+    const expected: [CandleInterval, string][] = [
+      ['1m', '1H'],
+      ['5m', '4H'],
+      ['15m', '1D'],
+      ['1h', '1D'],
+      ['4h', '3D'],
+      ['1d', '1M'],
+      ['1w', '90D'],
+    ]
+    for (const [interval, label] of expected) {
+      assert.equal(rollingVwapDistanceWindowLabel(settings, interval), label, interval)
+    }
+    // No interval known yet: the automatic window is named, never guessed.
+    assert.equal(rollingVwapDistanceWindowLabel(settings, null), 'Auto')
+  })
+
+  it('reads the persisted Time period, so a reload labels the saved window', () => {
+    // Exactly what a stored record round-trips through: the dialog saves a
+    // window, the sanitizer reads it back, the badge names it.
+    const stored = JSON.parse(
+      JSON.stringify({ windowSettings: fixedSettings(0, 1, 30).windowSettings }),
+    )
+    assert.equal(
+      rollingVwapDistanceWindowLabel(sanitizeRollingVwapDistanceSettings(stored), '1m'),
+      '1H 30m',
+    )
+    const storedFourHours = JSON.parse(
+      JSON.stringify({ windowSettings: fixedSettings(0, 4, 0).windowSettings }),
+    )
+    assert.equal(
+      rollingVwapDistanceWindowLabel(sanitizeRollingVwapDistanceSettings(storedFourHours), '1d'),
+      '4H',
+    )
   })
 })

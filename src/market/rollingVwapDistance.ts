@@ -32,6 +32,10 @@ import {
   marketStyleColorWithOpacity,
 } from './marketStylePalette.ts'
 import {
+  fixedTimePeriodWindowMs,
+  rollingVwapAutoWindowMs,
+} from './rollingVwap.ts'
+import {
   rollingVwapSettingsTimeframeCompatibility,
   rollingVwapTimeframeCompatibilityReason,
   type RollingVwapTimeframeCompatibility,
@@ -307,6 +311,61 @@ export function rollingVwapDistanceWindowCompatibility(
     settings.windowSettings.fixedTimePeriod,
     interval,
   )
+}
+
+/**
+ * Compact label for a window length: `15m`, `30m`, `1H`, `4H`, `1D`, `1W`,
+ * the Pine month marker `1M`, and one stable space-separated form for a value
+ * that is not a round period (`1D 2H 30m`). Minutes use `m` rather than the
+ * overlay label's `min`, matching the chart's timeframe wording; every other
+ * unit is the same as the overlay instance's badge.
+ */
+function formatRollingVwapDistanceWindowLabel(timeInMs: number): string {
+  const s = Math.trunc(timeInMs / 1000)
+  const m = Math.trunc(s / 60)
+  const h = Math.trunc(m / 60)
+  const tm = Math.floor(m % 60)
+  const th = Math.floor(h % 24)
+  const d = Math.floor(h / 24)
+
+  // The same round-window markers the shared Rolling VWAP labeler uses.
+  if (d === 30 && th === 10 && tm === 30) return '1M'
+  if (d === 7 && th === 0 && tm === 0) return '1W'
+
+  const dStr = d > 0 ? `${d}D` : ''
+  const hStr = th > 0 ? `${th}H` : ''
+  const mStr = tm > 0 ? `${tm}m` : ''
+  const hasHours = hStr !== ''
+  const hasMins = mStr !== ''
+  const gapAfterDays = hasHours || hasMins ? ' ' : ''
+  const gapAfterHours = hasMins ? ' ' : ''
+  // Trim the placeholder gaps of leading empty units (`15m`, not `  15m`).
+  const label = (dStr + gapAfterDays + hStr + gapAfterHours + mStr).trim()
+  return label.length > 0 ? label : '0m'
+}
+
+/**
+ * Right-axis window badge for the pane: the Rolling VWAP window that produced
+ * its distances, derived from the pane's own persisted **Time period** —
+ * `15m`, `30m`, `1H`, `4H`, `1D`, `1W`, `1M`, or `1D 2H 30m` for a non-round
+ * value. It is informational only and takes part in no calculation.
+ *
+ * An automatic window resolves against the active chart interval, so a fixed
+ * period is labelled without one while an automatic window needs `interval`.
+ * `interval: null` names a fixed period immediately and reports `Auto` for an
+ * automatic one until an apply supplies the interval.
+ */
+export function rollingVwapDistanceWindowLabel(
+  settings: Pick<RollingVwapDistanceSettings, 'windowSettings'>,
+  interval: CandleInterval | null,
+): string {
+  const period = settings.windowSettings.fixedTimePeriod
+  if (!period.useFixedTimePeriod) {
+    return interval === null
+      ? 'Auto'
+      : formatRollingVwapDistanceWindowLabel(rollingVwapAutoWindowMs(interval))
+  }
+  return formatRollingVwapDistanceWindowLabel(fixedTimePeriodWindowMs(period))
 }
 
 /**

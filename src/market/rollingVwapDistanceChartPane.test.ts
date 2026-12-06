@@ -14,11 +14,13 @@ import {
   applyRollingVwapDistanceHistory,
   applyRollingVwapDistanceLive,
   applyRollingVwapDistanceSettings,
+  clearRollingVwapDistanceData,
   createRollingVwapDistanceChartPane,
   deriveRollingVwapDistanceCenters,
   moveRollingVwapDistancePaneAbove,
   removeRollingVwapDistancePane,
   setRollingVwapDistanceData,
+  updateRollingVwapDistanceLiveData,
   ROLLING_VWAP_DISTANCE_PANE_HEIGHT_SHARE,
   type RollingVwapDistanceCenterDerivation,
 } from './rollingVwapDistanceChartPane.ts'
@@ -1232,5 +1234,168 @@ describe('rollingVwapDistanceChartPane own Rolling VWAP window', () => {
         ) < 1e-9,
       )
     }
+  })
+})
+
+describe('rollingVwapDistance window badge (right-axis title)', () => {
+  function fixedWindowSettings(
+    days: number,
+    hours: number,
+    minutes: number,
+  ): RollingVwapDistanceSettings {
+    return {
+      ...createDefaultRollingVwapDistanceSettings(),
+      windowSettings: {
+        ...createDefaultRollingVwapSettings(),
+        fixedTimePeriod: { useFixedTimePeriod: true, days, hours, minutes },
+      },
+    }
+  }
+
+  function withInterval(candles: readonly MarketCandle[], interval: MarketCandle['interval']) {
+    return candles.map((candle) => ({ ...candle, interval }))
+  }
+
+  it('paints the pane window on the last-value badge and leaves the rest of the badge alone', () => {
+    const fourHours = makeChart()
+    const fixed = createRollingVwapDistanceChartPane(
+      fourHours.chart,
+      fixedWindowSettings(0, 4, 0),
+    )
+    // A fixed period is known at creation, without an interval.
+    assert.equal(fixed.line.options.title, '4H')
+    // Informational: the last-value badge itself keeps its percent format and
+    // the level rows stay badge-free.
+    assert.equal(fixed.line.options.lastValueVisible, true)
+    assert.equal(fixed.line.options.priceLineVisible, false)
+    assert.equal(
+      (fixed.line.options.priceFormat as { formatter: (price: number) => string }).formatter(
+        0.849722,
+      ),
+      '0.85%',
+    )
+    for (const level of [fixed.referenceLines.upper, fixed.referenceLines.lower]) {
+      assert.equal(level.options().axisLabelVisible, false)
+    }
+
+    // An automatic window needs the active interval: named, never guessed, until
+    // one is reported.
+    const automatic = makeChart()
+    const auto = createRollingVwapDistanceChartPane(automatic.chart, distanceSettings())
+    assert.equal(auto.line.options.title, 'Auto')
+  })
+
+  it('relabels on a Time period change without data, derivation or geometry work', () => {
+    const harness = makeChart()
+    const bundle = standaloneBundle(harness.chart)
+    const candles = varyingCandles(60)
+    const counting = countingDerivation()
+    applyRollingVwapDistanceHistory(bundle, candles, { deriveCenters: counting.deriveCenters })
+    const pane = bundle.rollingVwapDistance!
+    // Automatic on 1m candles: the shared auto window for that interval.
+    assert.equal(pane.line.options.title, '1H')
+
+    const derivations = counting.derivations()
+    const aboveSetDataCalls = pane.fills.above.setDataCalls.length
+    const belowSetDataCalls = pane.fills.below.setDataCalls.length
+    const lineUpdateCalls = pane.line.updateCalls.length
+    const lineApplyOptionsCalls = pane.line.applyOptionsCalls.length
+    const lineSetDataCalls = pane.line.setDataCalls.length
+    const pointsBefore = pane.line.data()
+    const stretchFactor = harness.pane.stretchFactor
+
+    applyRollingVwapDistanceSettings(pane, fixedWindowSettings(1, 0, 0))
+
+    assert.equal(pane.line.options.title, '1D')
+    assert.equal(pane.windowLabel, '1D')
+    // Exactly one line presentation write for the change, and the badge rides in
+    // it: no second series update and no data rewrite for the label.
+    assert.equal(pane.line.applyOptionsCalls.length, lineApplyOptionsCalls + 1)
+    assert.equal(pane.line.applyOptionsCalls[lineApplyOptionsCalls].title, '1D')
+    assert.equal(pane.line.updateCalls.length, lineUpdateCalls)
+    // A window-only change is a pure relabel of already-loaded points: the
+    // levels did not move, so no point is recolored and no data is re-sent.
+    assert.equal(pane.line.setDataCalls.length, lineSetDataCalls)
+    assert.equal(pane.line.data().length, pointsBefore.length)
+    // The fills keep their loaded data: a window badge never touches them.
+    assert.equal(pane.fills.above.setDataCalls.length, aboveSetDataCalls)
+    assert.equal(pane.fills.below.setDataCalls.length, belowSetDataCalls)
+    // Back to Auto: the remembered 1m interval resolves the window immediately,
+    // still without any data or derivation work for the label.
+    applyRollingVwapDistanceSettings(pane, distanceSettings())
+    assert.equal(pane.line.options.title, '1H')
+    assert.equal(pane.line.applyOptionsCalls.length, lineApplyOptionsCalls + 2)
+    assert.equal(pane.line.setDataCalls.length, lineSetDataCalls)
+    // No centre derivation, no pane resize.
+    assert.equal(counting.derivations(), derivations)
+    assert.equal(harness.pane.stretchFactor, stretchFactor)
+  })
+
+  it('writes no data at all when an empty pane relabels', () => {
+    const harness = makeChart()
+    const pane = createRollingVwapDistanceChartPane(harness.chart, distanceSettings())
+
+    applyRollingVwapDistanceSettings(pane, fixedWindowSettings(0, 0, 15))
+
+    assert.equal(pane.line.options.title, '15m')
+    assert.equal(pane.hasData, false)
+    assert.equal(pane.line.setDataCalls.length, 0)
+    assert.equal(pane.line.updateCalls.length, 0)
+    assert.equal(pane.fills.above.setDataCalls.length, 0)
+    assert.equal(pane.fills.below.setDataCalls.length, 0)
+  })
+
+  it('refreshes an automatic window when the interval changes, and only then', () => {
+    const harness = makeChart()
+    const bundle = standaloneBundle(harness.chart)
+    const pane = bundle.rollingVwapDistance!
+
+    applyRollingVwapDistanceHistory(bundle, varyingCandles(60))
+    assert.equal(pane.line.options.title, '1H')
+    const afterFirstApply = pane.line.applyOptionsCalls.length
+
+    // Same interval again: nothing to relabel.
+    applyRollingVwapDistanceHistory(bundle, varyingCandles(60))
+    assert.equal(pane.line.applyOptionsCalls.length, afterFirstApply)
+
+    // The interval change arrives with the candles and relabels in the same pass.
+    applyRollingVwapDistanceHistory(bundle, withInterval(varyingCandles(60), '1d'))
+    assert.equal(pane.line.options.title, '1M')
+    assert.equal(pane.line.applyOptionsCalls.length, afterFirstApply + 1)
+    assert.deepEqual(pane.line.applyOptionsCalls[afterFirstApply], { title: '1M' })
+    assert.equal(pane.line.applyOptionsCalls[afterFirstApply].color, undefined)
+    // The badge update carries no data write from the relabel itself.
+    assert.equal(pane.line.data().length, 60)
+  })
+
+  it('keeps naming the persisted window while that window is unsupported', () => {
+    const harness = makeChart()
+    const bundle = standaloneBundle(harness.chart, { windowSettings: unsupportedWindow() })
+    const pane = bundle.rollingVwapDistance!
+    // 365 days: the interval table rejects it on 1m, and the shared formatter
+    // still names exactly the persisted window.
+    assert.equal(pane.line.options.title, '365D')
+
+    const result = applyRollingVwapDistanceHistory(bundle, varyingCandles(40))
+    assert.equal(result.points, 0)
+    assert.equal(pane.hasData, false)
+    assert.equal(pane.line.options.title, '365D')
+    assert.equal(pane.windowLabel, '365D')
+  })
+
+  it('never relabels from a data pass, a clear or a live tick', () => {
+    const harness = makeChart()
+    const bundle = standaloneBundle(harness.chart)
+    const pane = bundle.rollingVwapDistance!
+    applyRollingVwapDistanceHistory(bundle, varyingCandles(30))
+    const afterHistory = pane.line.applyOptionsCalls.length
+    assert.equal(pane.line.options.title, '1H')
+
+    setRollingVwapDistanceData(pane, [{ time: 1_700_000_000, value: 0.5 }])
+    updateRollingVwapDistanceLiveData(pane, { time: 1_700_000_060, value: 0.6 })
+    clearRollingVwapDistanceData(pane)
+
+    assert.equal(pane.line.applyOptionsCalls.length, afterHistory)
+    assert.equal(pane.line.options.title, '1H')
   })
 })

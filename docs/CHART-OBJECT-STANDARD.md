@@ -34,7 +34,7 @@ Granularity means "what the user can style independently", not the number of ren
 | Time-based VWAP band background | Background / fill | Color, Opacity (independent from the line record) | `src/market/sessionVwapBandFillStyle.ts`, `src/market/sessionVwapBandSeriesPrimitive.ts` | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` "Background" |
 | 3 EMA / 2 EMA | Line-type (group) | Color, Opacity, Width, Line/Dot for the group | `src/market/marketIndicatorSeriesColors.ts`, `src/market/marketStylePalette.ts` (`MARKET_STYLE_MULTI_LINE_SHADES`, `MARKET_STYLE_DUAL_LINE_SHADES`) | `src/widgetSettings/MarketIndicatorStyleDialog.tsx` |
 | RSI line (+ period, overbought/oversold, threshold glow) | Line-type | Color, Opacity, Width, Line/Dot; range fields are non-style settings | `src/marketIndicatorPresentationStorage.ts`, `src/market/rsi.ts` | `src/widgetSettings/MarketIndicatorStyleDialog.tsx`, `src/market/rsiChartPane.ts` |
-| Rolling VWAP distance pane (distance line + two threshold-bounded fills) | Line-type | Distance line: Color, Opacity, Width, Line/Dot; the pane's own Rolling VWAP time window (Auto or a fixed days/hours/minutes period plus the minimum-bars floor), the upper/lower percentage levels and Threshold Glow are non-style settings. The fills' above/below semantic colours and the two dashed level lines are fixed chrome (no picker). Levels themselves take their side's colour (RSI-style inclusive); a wash at a level has zero height | `src/market/rollingVwapDistance.ts`, `src/market/rollingVwapDistanceLineColors.ts`, `src/market/rollingVwapDistanceChartPane.ts`, `src/rollingVwapDistanceSettingsStorage.ts` | `src/market/RollingVwapDistanceSettingsDialog.tsx`, `src/market/RollingVwapTimeWindowFields.tsx` |
+| Rolling VWAP distance pane (distance line + two threshold-bounded fills) | Line-type | Distance line: Color, Opacity, Width, Line/Dot; the pane's own Rolling VWAP time window (Auto or a fixed days/hours/minutes period plus the minimum-bars floor), the upper/lower percentage levels and Threshold Glow are non-style settings. The fills' above/below semantic colours and the two dashed level lines are fixed chrome (no picker). Levels themselves take their side's colour (RSI-style inclusive); a wash at a level has zero height. The line's right-axis last-value badge also names the pane's own window (`15m`, `4H`, `1D`, …), informational only with no control | `src/market/rollingVwapDistance.ts`, `src/market/rollingVwapDistanceLineColors.ts`, `src/market/rollingVwapDistanceChartPane.ts`, `src/rollingVwapDistanceSettingsStorage.ts` | `src/market/RollingVwapDistanceSettingsDialog.tsx`, `src/market/RollingVwapTimeWindowFields.tsx` |
 | Candles | Fixed / semantic | **Global Body / Border / Wick appearance only** — each part owns a rising/falling color pair, one visibility switch and one 0–100 opacity shared by that part's two directions; no width, line style, fill, per-direction opacity or per-panel/workspace/exchange override | `src/market/candleColors.ts` (defaults from `btcPerpetualCandleColors.ts`) | `src/AppearanceMenu.tsx` → `src/widgetSettings/CandleColorsDialog.tsx` |
 | Position markers | Fixed / semantic | **Size only** — user marker size `0.5×`–`3×` (step `0.25`, default `1×`); color, shape, position and visibility semantics fixed. The *source* (wallet exchange + address) is global header state, not a chart-object style | `src/market/positionMarkers.ts` (`POSITION_MARKER_SIZE_*`, `sanitizePositionMarkerSize`), `src/market/hyperliquidMarkers.ts`, `src/market/marketSemanticColors.ts`, `src/market/positionWallet.ts` + `src/PositionWalletControl.tsx` (wallet), `src/market/lighterFills.ts` (Lighter trades → the same fill pipeline) | `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx` (gear on the `HeaderIndicatorsMenu.tsx` row) |
 | Aggregated Liquidations bars | Fixed / semantic | None — fixed long/short pair; only source and pane position are settings | `src/market/aggregatedLiquidationsColors.ts`, `src/market/aggregatedLiquidationsSettings.ts` | `src/market/AggregatedLiquidationsSettingsDialog.tsx` |
@@ -361,7 +361,9 @@ selection** of any kind.
   stop fading to 0 % towards the pane edge, and transparent stops on the other
   side so only the side that exceeds its own level can paint. Two dashed
   `IPriceLine`s mark the levels with `axisLabelVisible: false`, so only the
-  distance line's last-value badge remains on the right axis. The line's
+  distance line's last-value badge remains on the right axis; that badge also
+  carries the window label as the line's series `title` (see **Window badge**).
+  The line's
   `autoscaleInfoProvider` merges both signed levels and the 0 % anchor into
   the data range (the RSI mechanism, widening rather than replacing the base
   implementation), so a level outside the visible distances still draws its
@@ -391,6 +393,22 @@ selection** of any kind.
   interval cannot support it the pane is cleared and the panel shows the explicit
   reason ("its Rolling VWAP time period needs 4h chart timeframe"), never a
   silently different window.
+- **Window badge (informational, MUST stay presentation-only).** The distance
+  line's series `title` is the pane's own resolved window, derived from the
+  persisted Time period through `rollingVwapDistanceWindowLabel`: `15m`, `30m`,
+  `1H`, `4H`, `1D`, `1W`, the Pine month marker `1M`, and one stable
+  space-separated form for a non-round value (`1D 2H 30m`). An automatic window
+  resolves against the active chart interval (`1H` on `1m`, `4H` on `5m`, …) and
+  reads `Auto` only until the first interval is known. Lightweight Charts paints
+  the title on the same right-axis plate as the percent last value, so there is
+  no second badge and no overlap with it; the level rows keep
+  `axisLabelVisible: false`, so they cannot collide with the badge either, and
+  there is no DOM overlay outside the chart. A settings edit writes the title in
+  the same `applyOptions` call as the line's presentation, and an interval
+  change rewrites it only when the text actually changes. It has no hover or
+  click target, no colour/size control, does not change the distance math,
+  levels, threshold wash, reference rows or percent last-value format, and does
+  no history, derivation, data or viewport work of its own.
 - **Two signed percentage levels + fills.** Two independently editable,
   persisted signed percentage levels (upper `+1 %`, lower `-1 %` by default)
   mirror the RSI range around the zero anchor: at or above the nonnegative upper
@@ -407,7 +425,8 @@ selection** of any kind.
   band between the levels is never painted. Colors are fixed/semantic (no
   picker) at the same 25 % opacity RSI uses, the two dashed level lines are
   palette-secondary chrome with `axisLabelVisible: false`, so the distance
-  line's last-value badge is the pane's only right-axis badge. Threshold Glow
+  line's last-value badge (with its window title, see **Window badge**) is the
+  pane's only right-axis badge. Threshold Glow
   (default on) is the visibility toggle for both washes, like RSI's glow.
   Changing a level moves that fill's `baseValue`, moves its level line and
   recolors the line's already-loaded points from the series' own data — no

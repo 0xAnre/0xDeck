@@ -27,6 +27,7 @@ import {
   rollingVwapDistanceReferenceLineColor,
   rollingVwapDistanceValue,
   rollingVwapDistanceWindowCompatibility,
+  rollingVwapDistanceWindowLabel,
   sanitizeRollingVwapDistanceSettings,
   type RollingVwapCenterPoint,
   type RollingVwapDistancePoint,
@@ -51,6 +52,12 @@ import type { CandleInterval, MarketCandle } from './types.ts'
  * The pane is created with `chart.addPane()` and removed through
  * `chart.removeSeries` (its last series drops the pane), so nothing here depends
  * on pane indices.
+ *
+ * The distance line's series `title` carries the pane's own Rolling VWAP window
+ * (`15m`, `4H`, `1D`, …), which lightweight-charts paints on the price scale
+ * next to its last-value badge — the same mechanism an overlay instance's centre
+ * uses. It names the window that produced the distance and takes part in no
+ * calculation.
  *
  * Each fill is a native `BaselineSeries` whose `baseValue` is its own persisted
  * level. The distance is signed, so the upper (nonnegative) level bounds the
@@ -89,6 +96,16 @@ export type RollingVwapDistanceChartPaneBundle = {
   line: ISeriesApi<'Line'>
   referenceLines: RollingVwapDistanceLevelPriceLines
   settings: RollingVwapDistanceSettings
+  /**
+   * Active chart interval the right-axis window badge resolves an automatic
+   * window against. `null` until an apply reports one.
+   */
+  interval: CandleInterval | null
+  /**
+   * Window badge text currently painted on the line's `title`. A label change
+   * is written once; an unchanged one never touches the series.
+   */
+  windowLabel: string
   /**
    * True while the fills/line hold at least one point. Lets the unsupported
    * window path skip a redundant `setData([])` on every live tick once the
@@ -202,6 +219,9 @@ export function createRollingVwapDistanceChartPane(
   rememberedShare: number | null = null,
 ): RollingVwapDistanceChartPaneBundle {
   const sanitized = sanitizeRollingVwapDistanceSettings(settings)
+  // Fixed period: labelled immediately. Automatic: `Auto` until the first
+  // history pass reports the active interval.
+  const windowLabel = rollingVwapDistanceWindowLabel(sanitized, null)
   // Measure the other panes before adding this one: `chart.addPane()` appends a
   // pane with the library default factor, which must not count as "other".
   const otherPanesStretch = sumPaneStretchFactors(chart)
@@ -239,6 +259,11 @@ export function createRollingVwapDistanceChartPane(
     lineStyle: lineChartStrokeStyleToChartLineStyle(sanitized.lineStyle),
     priceLineVisible: false,
     lastValueVisible: true,
+    // The window badge: lightweight-charts paints a series `title` on the price
+    // scale next to the last-value label, the same mechanism an overlay
+    // instance's centre uses. It names the pane's own Rolling VWAP window and is
+    // presentation only, so it never touches the distance calculation.
+    title: windowLabel,
     crosshairMarkerVisible: false,
     pointMarkersVisible: false,
     priceFormat: DISTANCE_PRICE_FORMAT,
@@ -257,6 +282,8 @@ export function createRollingVwapDistanceChartPane(
       lower: createLevelPriceLine(line, sanitized.lowerLevelPercent, 'Lower'),
     },
     settings: sanitized,
+    interval: null,
+    windowLabel,
     hasData: false,
   }
 }
@@ -283,17 +310,51 @@ export function recolorRollingVwapDistanceLine(
 }
 
 /**
+ * Resolve the right-axis window badge for the pane's own persisted window and
+ * remember the interval it was resolved against.
+ *
+ * The badge is the line's series `title`, which lightweight-charts paints on
+ * the price scale next to the last-value label — the same mechanism an overlay
+ * instance's centre uses. An automatic window resolves per interval, so the
+ * data path passes the active interval; the settings path passes `null` and this
+ * keeps the last known one. One place resolves the text, so both paths agree.
+ *
+ * Presentation only: it writes no data, derives no centre and changes no
+ * viewport. The history path paints only when the text really changed; the
+ * settings path carries the text in its own presentation write.
+ */
+function syncRollingVwapDistanceWindowLabel(
+  bundle: RollingVwapDistanceChartPaneBundle,
+  interval: CandleInterval | null,
+): string {
+  if (interval !== null) bundle.interval = interval
+  const windowLabel = rollingVwapDistanceWindowLabel(bundle.settings, bundle.interval)
+  bundle.windowLabel = windowLabel
+  return windowLabel
+}
+
+/**
  * Apply line + threshold presentation in place. A threshold change only moves
  * each native baseline's `baseValue`, moves its level line and recolors the
  * line's in-memory points; the fill data itself stays exactly as it is, so no
  * centre derivation, candle refetch or viewport reset is needed.
+ *
+ * The window badge rides along in the same `applyOptions` call, so a Time period
+ * change relabels the pane immediately without a second series update. A
+ * window-only change does not need the point colors recalculated; only a level
+ * edit re-sends the line's own points, because the levels are the only input to
+ * the per-point colors.
  */
 export function applyRollingVwapDistanceSettings(
   bundle: RollingVwapDistanceChartPaneBundle,
   settings: RollingVwapDistanceSettings,
 ): void {
   const sanitized = sanitizeRollingVwapDistanceSettings(settings)
+  const levelsChanged =
+    bundle.settings.upperLevelPercent !== sanitized.upperLevelPercent ||
+    bundle.settings.lowerLevelPercent !== sanitized.lowerLevelPercent
   bundle.settings = sanitized
+  const windowLabel = syncRollingVwapDistanceWindowLabel(bundle, null)
   bundle.fills.above.applyOptions({
     baseValue: { type: 'price', price: sanitized.upperLevelPercent },
     visible: sanitized.thresholdGlow,
@@ -306,6 +367,8 @@ export function applyRollingVwapDistanceSettings(
     color: distanceLineColor(sanitized),
     lineWidth: sanitized.lineWidth,
     lineStyle: lineChartStrokeStyleToChartLineStyle(sanitized.lineStyle),
+    // The pane's own Rolling VWAP window, for the right-axis badge.
+    title: windowLabel,
     // A new provider (not a mutated one) re-runs the pane autoscale with the
     // new levels, so both reference rows stay reachable in the same frame.
     autoscaleInfoProvider: createLevelAutoscaleInfoProvider(sanitized),
@@ -318,7 +381,7 @@ export function applyRollingVwapDistanceSettings(
     price: sanitized.lowerLevelPercent,
     title: 'Lower',
   })
-  if (bundle.hasData) recolorRollingVwapDistanceLine(bundle)
+  if (bundle.hasData && levelsChanged) recolorRollingVwapDistanceLine(bundle)
 }
 
 function toDistancePoint(point: RollingVwapDistancePoint) {
@@ -421,6 +484,14 @@ export function applyRollingVwapDistanceHistory(
   if (!pane) return { points: 0 }
 
   const interval = candles.length > 0 ? candles[candles.length - 1].interval : null
+  // The badge names the pane's own window for this interval (an automatic window
+  // resolves per interval), so an interval change relabels it here — without a
+  // reload and without touching the data it is about to write.
+  const previousWindowLabel = pane.windowLabel
+  const windowLabel = syncRollingVwapDistanceWindowLabel(pane, interval)
+  if (windowLabel !== previousWindowLabel) {
+    pane.line.applyOptions({ title: windowLabel })
+  }
   if (interval === null) {
     clearRollingVwapDistanceData(pane)
     return { points: 0 }
