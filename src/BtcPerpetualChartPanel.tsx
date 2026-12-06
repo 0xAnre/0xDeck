@@ -374,9 +374,12 @@ import {
   createAggregatedLiquidationsChartOverlay,
   type AggregatedLiquidationsChartOverlay,
 } from '@/market/aggregatedLiquidationsChartSeries'
+import { aggregatedLiquidationsPaneLabel } from '@/market/aggregatedLiquidationsPaneLabel'
 import {
   type AggregatedLiquidationsSettings,
+  type AggregatedLiquidationsSource,
 } from '@/market/aggregatedLiquidationsSettings'
+import { PANE_STATUS_LABEL_REFRESH_MS } from '@/market/paneStatusLabel'
 import { AggregatedLiquidationsSettingsDialog } from '@/market/AggregatedLiquidationsSettingsDialog'
 import { LiquidationEventMarksSettingsDialog } from '@/market/LiquidationEventMarksSettingsDialog'
 import { PriceLevelsSettingsDialog } from '@/market/PriceLevelsSettingsDialog'
@@ -673,7 +676,6 @@ function priceLevelLabel(kind: PriceLevelKind): LiquidationLevelsStatusLabel {
   })
 }
 
-
 const NO_ACCOUNT_FILLS: AccountFill[] = []
 const NO_HOVERED_ACCOUNT_FILLS: BucketedHyperliquidFill[] = []
 
@@ -930,6 +932,18 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   } | null>(null)
   const [liquidationBucketsRevision, setLiquidationBucketsRevision] = useState(0)
   /**
+  /**
+   * Wall-clock time of the bucket window the pane is drawing for the current
+   * interval/exchange, `null` while none has applied yet. Pure state read — the
+   * pane label's timestamp is taken when the label is built, never in render.
+   */
+  const liquidationLabelLastAppliedAt =
+    liquidationBuckets !== null &&
+    liquidationBuckets.interval === interval &&
+    liquidationBuckets.exchange === exchange
+      ? liquidationBuckets.loadedAt
+      : null
+  /**
    * Liquidation event marks (#292): a separate, independently hydrated event
    * buffer, so the candle-pane overlay never inherits the Aggregated
    * Liquidations pane's buckets path or its lifecycle.
@@ -986,11 +1000,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     dispose: () => void
   } | null>(null)
 
-  // Aggregated Liquidations is Binance USD-M data (`MARKET_INDICATOR_EXCHANGE_ONLY`)
-  // and is therefore unavailable on a Hyperliquid chart: no pane, no request.
-  const liquidationsEnabled =
-    activeIndicators.includes('aggregated-liquidations') &&
-    isIndicatorSupportedOnExchange('aggregated-liquidations', exchange)
+  // Aggregated Liquidations reads the Binance USD-M bucket store on either
+  // candle exchange (Issue #306): enabling it never depends on the chart's
+  // exchange, and the menu row labels the source `· Binance data`.
+  const liquidationsEnabled = activeIndicators.includes('aggregated-liquidations')
 
   /**
    * The liquidation event marks are Binance USD-M execution data, so the
@@ -1008,10 +1021,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   /**
    * Live price-level profiles (Liquidation / Stop Loss / Take Profit): three
-   * Hyperliquid-only opt-in indicators that share one render, index, settings
-   * and interaction scaffold. Each owns its settings record and (for the two
-   * trigger-order kinds) one channel of the shared TPSL socket. Visual state
-   * only; no book or order data enters React state.
+   * opt-in indicators that share one render, index, settings and interaction
+   * scaffold. Their data is the MarketLens Hyperliquid L4 feed on either candle
+   * exchange (Issue #306), labelled `· Hyperliquid data` in the menu. Each owns
+   * its settings record and (for the two trigger-order kinds) one channel of the
+   * shared TPSL socket. Visual state only; no book or order data enters React
+   * state.
    */
   const [priceLevelSettings, setPriceLevelSettings] = useState<
     Record<PriceLevelKind, LiquidationLevelsSettings>
@@ -1039,17 +1054,9 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     'stop-loss': activeIndicators.includes('stop-loss-levels'),
     'take-profit': activeIndicators.includes('take-profit-levels'),
   }
-  const priceLevelSupported: Record<PriceLevelKind, boolean> = {
-    liquidation:
-      priceLevelEnabled.liquidation &&
-      isIndicatorSupportedOnExchange('liquidation-levels', exchange),
-    'stop-loss':
-      priceLevelEnabled['stop-loss'] &&
-      isIndicatorSupportedOnExchange('stop-loss-levels', exchange),
-    'take-profit':
-      priceLevelEnabled['take-profit'] &&
-      isIndicatorSupportedOnExchange('take-profit-levels', exchange),
-  }
+  // Availability is exchange-independent: an enabled profile always paints from
+  // the MarketLens feed, on a Binance or a Hyperliquid chart alike.
+  const priceLevelSupported: Record<PriceLevelKind, boolean> = priceLevelEnabled
   const liquidationLevelSupported = priceLevelSupported.liquidation
   const stopLossLevelSupported = priceLevelSupported['stop-loss']
   const takeProfitLevelSupported = priceLevelSupported['take-profit']
@@ -1165,6 +1172,18 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   )
   const liquidationOverlayRef = useRef<AggregatedLiquidationsChartOverlay | null>(null)
   const liquidationSettingsRef = useRef(liquidationSettings)
+  /**
+   * Inputs of the pane label, not a composed label: the overlay composes
+   * `aggregatedLiquidationsPaneLabel` on **every paint** from these, so the age
+   * (`LIVE <n>s ago`) and `STALE` follow the paint clock instead of freezing at
+   * the age the last render happened to have (PR #309 review M1). The overlay
+   * outlives every bucket/status render (recreating it would rebuild the pane),
+   * so it reads this ref.
+   */
+  const liquidationLabelSourceRef = useRef<{
+    source: AggregatedLiquidationsSource
+    lastAppliedAt: number | null
+  }>({ source: liquidationSettings.source, lastAppliedAt: null })
   const priceLevelSupportedRef = useRef<Record<PriceLevelKind, boolean>>({
     liquidation: false,
     'stop-loss': false,
@@ -1415,7 +1434,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       isOverlayIndicatorSelectionRendered(current, {
         activeIndicators,
         interval,
-        exchange,
         loadedVwapLevel: loaded?.interval === interval ? loaded.level : null,
         loadedVwapInterval: loaded?.interval ?? null,
         rollingVwapInstances,
@@ -1423,7 +1441,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         ? current
         : null,
     )
-  }, [activeIndicators, exchange, interval, rollingVwapInstances])
+  }, [activeIndicators, interval, rollingVwapInstances])
 
   /**
    * Temporary selection feedback: the selected overlay lines are stroked wider
@@ -3081,7 +3099,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           priceLevels: PRICE_LEVEL_HIT_ORDER.map((kind) => ({
             kind,
             enabled: priceLevelSupportedRef.current[kind],
-            exchange: activeExchangeRef.current,
             settings: priceLevelSettingsRef.current[kind],
             index: priceLevelIndexFor(kind),
           })),
@@ -3242,9 +3259,22 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * profile. Data notifications arrive once per applied file (never per
    * position) and only request one repaint; status notifications drive the
    * honest stale/reconnect state and are the only feed-driven React updates.
+   *
+   * The subscription deliberately does not depend on `chartReady`: the L4 feed
+   * is exchange- and interval-independent, while `chartReady` flips to false
+   * whenever the chart reloads for a new exchange or interval. Tying the
+   * subscription to it closed and reopened the shared sockets on every switch
+   * (Issue #306 review). Data notifications are no-ops while no primitive is
+   * attached and repaint again once the chart is ready.
+   *
+   * Accepted residual (PR #309 review F3): an enabled profile therefore holds
+   * its L4 socket even when the candle load fails and the chart never becomes
+   * ready. One book-carrying socket per page with nothing to draw is the cheaper
+   * failure — re-gating on `chartReady` would reopen it on every retry — and the
+   * panel's notice still explains the failed chart load.
    */
   useEffect(() => {
-    if (!chartReady || !liquidationLevelSupported) return
+    if (!liquidationLevelSupported) return
     const unsubscribeData = subscribeLiquidationLevelsData(() => {
       priceLevelAttachmentsRef.current.liquidation?.update()
     })
@@ -3264,17 +3294,19 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       unsubscribeData()
       unsubscribeStatus()
     }
-  }, [chartReady, liquidationLevelSupported])
+  }, [liquidationLevelSupported])
 
   /**
    * TPSL feed: one socket serves both trigger-order profiles across every
    * panel. The subscription set is deliberately independent of *which* sibling
    * is enabled (status + both channels while any of them is on), so toggling
    * stop loss or take profit never reconnects the sibling's socket; turning
-   * both off is what closes it.
+   * both off is what closes it. It likewise ignores `chartReady`, so an
+   * exchange or interval switch does not drop the socket, and it carries the
+   * same accepted residual as the liquidation feed above (PR #309 review F3).
    */
   useEffect(() => {
-    if (!chartReady || !tpslSupported) return
+    if (!tpslSupported) return
     const unsubscribeStatus = tpslLevelsFeed.subscribeStatus((status) => {
       setTpslFeedState((current) => (current === status ? current : status))
       for (const kind of ['stop-loss', 'take-profit'] as const) {
@@ -3290,7 +3322,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       for (const unsubscribe of unsubscribeData) unsubscribe()
       unsubscribeStatus()
     }
-  }, [chartReady, tpslSupported])
+  }, [tpslSupported])
 
   useEffect(() => {
     priceLevelSettingsRef.current = priceLevelSettings
@@ -3319,8 +3351,8 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   /**
    * A hover or settings surface may not outlive its profile: hiding a kind
-   * (toggle off, unsupported exchange) hides its readout and closes its dialog
-   * without writing state during a render-synchronisation effect.
+   * (toggle off) hides its readout and closes its dialog without writing state
+   * during a render-synchronisation effect.
    */
   const visibleHoveredPriceLevel =
     hoveredPriceLevel !== null && priceLevelSupported[hoveredPriceLevel.kind]
@@ -3709,6 +3741,8 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           from: request.from,
           to: request.to,
           buckets: response.buckets,
+          // Presentation only: it feeds the pane label's `LIVE`/`STALE` age.
+          loadedAt: Date.now(),
         })
         setLiquidationCoverageNotice({
           interval,
@@ -3752,6 +3786,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     const overlay = createAggregatedLiquidationsChartOverlay(
       chart,
       liquidationSettingsRef.current.position,
+      // Composed per paint and never stored: the age and `STALE` are a function
+      // of the moment the pane is drawn, not of the last React render.
+      () =>
+        aggregatedLiquidationsPaneLabel({
+          source: liquidationLabelSourceRef.current.source,
+          lastAppliedAt: liquidationLabelSourceRef.current.lastAppliedAt,
+          nowMs: Date.now(),
+        }),
     )
     liquidationOverlayRef.current = overlay
 
@@ -3761,6 +3803,36 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         liquidationOverlayRef.current = null
       }
     }
+  }, [chartReady, liquidationsEnabled])
+
+  /**
+   * The Aggregated Liquidations pane label (title · data source · feed status)
+   * reads the pane's own `source` **setting** and its applied bucket window,
+   * never the candle exchange, so a Hyperliquid chart states
+   * `AGG LIQ · BINANCE` with the Indicators menu closed (Issue #306). Only the
+   * inputs are kept current here; the overlay composes the label per paint, so
+   * the age is never older than the frame.
+   */
+  useEffect(() => {
+    liquidationLabelSourceRef.current = {
+      source: liquidationSettings.source,
+      lastAppliedAt: liquidationLabelLastAppliedAt,
+    }
+  }, [liquidationLabelLastAppliedAt, liquidationSettings.source])
+
+  /**
+   * Repaint the pane label once per second while it is shown. The label states
+   * the age of the last applied bucket read, and a failing read changes no data,
+   * so nothing else would repaint the pane: without this tick the age would stop
+   * at whatever the last render happened to show and `STALE` would be
+   * unreachable. One label line per paint, no geometry work.
+   */
+  useEffect(() => {
+    if (!chartReady || !liquidationsEnabled) return
+    const timer = window.setInterval(() => {
+      liquidationOverlayRef.current?.update()
+    }, PANE_STATUS_LABEL_REFRESH_MS)
+    return () => window.clearInterval(timer)
   }, [chartReady, liquidationsEnabled])
 
   useEffect(() => {
@@ -5055,7 +5127,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       : null
   const liquidationLevelsNotice = describeLiquidationLevelsStatus({
     enabled: priceLevelEnabled.liquidation,
-    exchange,
     status: liquidationLevelsFeedState,
   })
   const tpslNotices = (['stop-loss', 'take-profit'] as const)
@@ -5063,7 +5134,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       describeTpslPriceLevelStatus({
         kind,
         enabled: priceLevelEnabled[kind],
-        exchange,
         status: tpslFeedState,
       }),
     )

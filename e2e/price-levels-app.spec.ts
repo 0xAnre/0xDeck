@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { capturePaneCanvasText, panePaints } from './paneCanvasText'
 
 /**
  * Browser coverage for the three live price-level profiles on the real BTC Perp
@@ -26,6 +27,24 @@ const TAKE_PROFIT_SETTINGS_KEY = '0xdeck-widget-take-profit-levels-settings'
 const LIQUIDATION_LABEL = 'Liquidation Levels'
 const STOP_LOSS_LABEL = 'Stop Loss Levels'
 const TAKE_PROFIT_LABEL = 'Take Profit Levels'
+/** The profiles read the MarketLens Hyperliquid L4 feed on both charts (#306). */
+const HYPERLIQUID_SOURCE = ' · Hyperliquid data'
+
+/**
+ * On-chart pane label of one profile: `<title> · HYPERLIQUID · LIVE <n>s ago`.
+ * The pane text is canvas-only, so the canvas capture is what proves the label
+ * (and the source) is really painted on the chart with the menu closed.
+ */
+function paneLabelPattern(title: string): RegExp {
+  return new RegExp(`^${title} · HYPERLIQUID · (LIVE \\d+s ago|SYNCING)$`)
+}
+
+/** Title text of one profile's on-chart label (its short kind prefix). */
+const PANE_LABEL_TITLES: Record<string, string> = {
+  [LIQUIDATION_LABEL]: 'LEV LIQ',
+  [STOP_LOSS_LABEL]: 'SL',
+  [TAKE_PROFIT_LABEL]: 'TP',
+}
 
 type Seed = {
   panels: string[]
@@ -151,9 +170,14 @@ function indicatorRow(page: Page, label: string): Locator {
     .locator('xpath=../..')
 }
 
+/** Menu row text of a profile: it always states the MarketLens source. */
+function menuLabel(label: string): string {
+  return `${label}${HYPERLIQUID_SOURCE}`
+}
+
 async function toggleIndicator(page: Page, panelId: string, label: string) {
   await openIndicators(page, panelId)
-  const row = indicatorRow(page, label)
+  const row = indicatorRow(page, menuLabel(label))
   await expect(row).toBeVisible()
   await row.getByRole('menuitem', { name: /Show object|Hide object/ }).click()
   await page.keyboard.press('Escape')
@@ -346,8 +370,8 @@ test.describe('live price-level profiles on the Perp chart', () => {
     await toggleIndicator(page, PANEL_A, STOP_LOSS_LABEL)
     await waitForProfileLive(page, PANEL_A, STOP_LOSS_LABEL)
     await openIndicators(page, PANEL_A)
-    await indicatorRow(page, TAKE_PROFIT_LABEL)
-      .getByRole('menuitem', { name: `${TAKE_PROFIT_LABEL} settings` })
+    await indicatorRow(page, menuLabel(TAKE_PROFIT_LABEL))
+      .getByRole('menuitem', { name: `${menuLabel(TAKE_PROFIT_LABEL)} settings` })
       .click()
     const dialog = page.getByRole('dialog', { name: `${TAKE_PROFIT_LABEL} settings` })
     await expect(dialog).toBeVisible()
@@ -434,7 +458,7 @@ test.describe('live price-level profiles on the Perp chart', () => {
     expect(await profileAttribute(page, PANEL_B, TAKE_PROFIT_LABEL, 'phase')).toBe('live')
   })
 
-  test('an exchange switch clears the diagnostics and closes the sockets', async ({
+  test('an exchange switch keeps every profile live on the L4 feed', async ({
     page,
   }) => {
     await seedWorkspace(page, {
@@ -452,6 +476,8 @@ test.describe('live price-level profiles on the Perp chart', () => {
       opened.push({ kind, url })
       socket.on('close', () => closed.push(url))
     })
+    const openedCount = (kind: 'liquidation' | 'tpsl') =>
+      opened.filter((entry) => entry.kind === kind).length
 
     const switchExchange = async (exchange: 'Binance' | 'Hyperliquid') => {
       await page.locator(`#${PANEL_A}-exchange`).click()
@@ -464,76 +490,125 @@ test.describe('live price-level profiles on the Perp chart', () => {
       await toggleIndicator(page, PANEL_A, label)
       await waitForProfileLive(page, PANEL_A, label)
     }
-    expect(opened.filter((entry) => entry.kind === 'liquidation')).toHaveLength(1)
-    expect(opened.filter((entry) => entry.kind === 'tpsl')).toHaveLength(1)
+    // One socket per endpoint, opened exactly once.
+    expect(openedCount('liquidation')).toBe(1)
+    expect(openedCount('tpsl')).toBe(1)
+    expect(closed).toHaveLength(0)
 
-    // Hyperliquid -> Binance: every profile becomes unsupported, so the
-    // diagnostics must disappear and both sockets must actually close.
+    // Hyperliquid -> Binance (Issue #306): the profiles are available on both
+    // charts, so every one keeps painting from the same MarketLens L4 feed and
+    // the menu row keeps stating the Hyperliquid source.
     await switchExchange('Binance')
     for (const label of [LIQUIDATION_LABEL, STOP_LOSS_LABEL, TAKE_PROFIT_LABEL]) {
-      await expect
-        .poll(() => profileAttribute(page, PANEL_A, label, 'phase'), { timeout: 30_000 })
-        .toBeNull()
-      expect(await profileAttribute(page, PANEL_A, label, 'seq')).toBeNull()
+      await waitForProfileLive(page, PANEL_A, label)
+      await waitForProfileCount(page, PANEL_A, label)
     }
-    await expect.poll(() => closed.length, { timeout: 30_000 }).toBe(2)
-    await expect(page.getByRole('status').first()).toContainText('Hyperliquid BTC only')
-    // No phantom socket while unsupported.
-    expect(opened).toHaveLength(2)
+    await openIndicators(page, PANEL_A)
+    for (const label of [LIQUIDATION_LABEL, STOP_LOSS_LABEL, TAKE_PROFIT_LABEL]) {
+      await expect(indicatorRow(page, menuLabel(label))).toBeVisible()
+    }
+    await page.keyboard.press('Escape')
+    // The exchange switch leaves the L4 subscription untouched: the two original
+    // sockets are still the only ones, neither was closed, and no replacement was
+    // dialled (the profiles above already repainted from them).
+    expect(openedCount('liquidation')).toBe(1)
+    expect(openedCount('tpsl')).toBe(1)
+    expect(closed).toHaveLength(0)
 
-    // Binance -> Hyperliquid: fresh sockets, fresh snapshots, honest readiness
-    // (phase never claims live before the channel's own snapshot is applied).
+    // Binance -> Hyperliquid: still live, still the same two L4 feeds.
     await switchExchange('Hyperliquid')
     for (const label of [LIQUIDATION_LABEL, STOP_LOSS_LABEL, TAKE_PROFIT_LABEL]) {
       await waitForProfileLive(page, PANEL_A, label)
       await waitForProfileCount(page, PANEL_A, label)
     }
-    expect(opened.filter((entry) => entry.kind === 'liquidation')).toHaveLength(2)
-    expect(opened.filter((entry) => entry.kind === 'tpsl')).toHaveLength(2)
+    // ... and the switch back did not restart them either.
+    expect(openedCount('liquidation')).toBe(1)
+    expect(openedCount('tpsl')).toBe(1)
+    expect(closed).toHaveLength(0)
   })
 
-  test('is explicitly unavailable on Binance for all three profiles', async ({ page }) => {
+  test('works on a Binance chart, labelled with its Hyperliquid source', async ({
+    page,
+  }) => {
     await seedWorkspace(page, {
       panels: [PANEL_A],
       exchanges: { [PANEL_A]: 'binance' },
     })
     await mockMarket(page)
+    const paneCanvas = await capturePaneCanvasText(page)
 
-    let marketlensSockets = 0
+    const marketlensSockets: string[] = []
+    const binanceLiquidationRequests: string[] = []
     page.on('websocket', (socket) => {
-      if (socket.url().includes('marketlens.app')) marketlensSockets += 1
+      if (socket.url().includes('marketlens.app')) marketlensSockets.push(socket.url())
+    })
+    page.on('request', (request) => {
+      const url = request.url()
+      if (!url.includes('/api/market/binance/')) return
+      if (!url.includes('/liquidations')) return
+      binanceLiquidationRequests.push(url)
     })
 
     await page.goto('/')
     await waitForChart(page, PANEL_A)
 
+    // Every profile row is enabled on a Binance chart and states the L4 source.
     await openIndicators(page, PANEL_A)
     for (const label of [LIQUIDATION_LABEL, STOP_LOSS_LABEL, TAKE_PROFIT_LABEL]) {
-      const row = indicatorRow(page, `${label} · Hyperliquid only`)
+      const row = indicatorRow(page, menuLabel(label))
       await expect(row).toBeVisible()
-      await expect(row.getByRole('menuitem', { name: /Show object|Hide object/ })).toBeDisabled()
+      await expect(
+        row.getByRole('menuitem', { name: /Show object|Hide object/ }),
+      ).toBeEnabled()
     }
     await page.keyboard.press('Escape')
-    expect(marketlensSockets).toBe(0)
+    expect(marketlensSockets).toHaveLength(0)
 
-    // A panel that still has the profiles selected says so instead of drawing
-    // another venue's data.
-    await page.evaluate((key) => {
-      window.localStorage.setItem(
-        key,
-        JSON.stringify({
-          'btc-perpetual-chart-liq280a': [
-            'liquidation-levels',
-            'stop-loss-levels',
-            'take-profit-levels',
-          ],
-        }),
-      )
-    }, INDICATORS_KEY)
+    for (const label of [LIQUIDATION_LABEL, STOP_LOSS_LABEL, TAKE_PROFIT_LABEL]) {
+      await toggleIndicator(page, PANEL_A, label)
+      await waitForProfileLive(page, PANEL_A, label)
+      await waitForProfileCount(page, PANEL_A, label)
+    }
+
+    // Two MarketLens L4 sockets (liquidation + tpsl); the Binance liquidation
+    // store is never read for a level profile.
+    expect(marketlensSockets.filter((url) => url.includes('/liquidations/'))).toHaveLength(1)
+    expect(marketlensSockets.filter((url) => url.includes('/tpsl/'))).toHaveLength(1)
+    expect(binanceLiquidationRequests).toHaveLength(0)
+
+    // The chart body states the source with the Indicators menu closed: all
+    // three profiles paint `<title> · HYPERLIQUID · LIVE …` in the candle pane
+    // on a chart whose header says Binance (PR #309 review F1).
+    for (const title of ['LEV LIQ', 'SL', 'TP']) {
+      await expect
+        .poll(() => panePaints(paneCanvas, paneLabelPattern(title)), { timeout: 30_000 })
+        .toBe(true)
+    }
+    // No profile label claims the chart's own exchange.
+    const paintedProfileLabels = (await paneCanvas.texts()).filter((text) =>
+      /^(LEV LIQ|SL|TP) · .* · /.test(text),
+    )
+    expect(paintedProfileLabels.length).toBeGreaterThanOrEqual(3)
+    for (const text of paintedProfileLabels) {
+      expect(text).not.toContain('· BINANCE ·')
+    }
+    // Printed so a local run (and the PR) carries the text actually painted.
+    console.log(`[price levels] pane labels=${JSON.stringify(paintedProfileLabels)}`)
+
+    // Indicators and live L4 profiles survive a reload on a Binance chart,
+    // and so does the on-chart source.
     await page.reload()
     await waitForChart(page, PANEL_A)
-    const status = page.getByRole('status').first()
-    await expect(status).toContainText('Hyperliquid BTC only')
-    expect(marketlensSockets).toBe(0)
+    for (const label of [LIQUIDATION_LABEL, STOP_LOSS_LABEL, TAKE_PROFIT_LABEL]) {
+      await waitForProfileLive(page, PANEL_A, label)
+      await waitForProfileCount(page, PANEL_A, label)
+      // A fresh document starts an empty canvas recording.
+      await expect
+        .poll(() => panePaints(paneCanvas, paneLabelPattern(PANE_LABEL_TITLES[label]!)), {
+          timeout: 30_000,
+        })
+        .toBe(true)
+    }
+    expect(binanceLiquidationRequests).toHaveLength(0)
   })
 })

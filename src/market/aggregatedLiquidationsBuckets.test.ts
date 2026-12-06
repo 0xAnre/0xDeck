@@ -387,6 +387,7 @@ describe('nextAggregatedLiquidationsBucketsAfterError', () => {
   const loaded: AggregatedLiquidationsBucketsState = {
     ...query,
     buckets: [{ time: BASE_SECONDS, long: 40_000, short: 0 }],
+    loadedAt: BASE_TIME_MS,
   }
 
   it('keeps the last buckets when the same request fails again', () => {
@@ -435,7 +436,7 @@ describe('nextAggregatedLiquidationsBucketsAfterError', () => {
   it('starts empty when nothing was loaded yet', () => {
     const next = nextAggregatedLiquidationsBucketsAfterError(null, query)
 
-    assert.deepEqual(next, { ...query, buckets: [] })
+    assert.deepEqual(next, { ...query, buckets: [], loadedAt: null })
   })
 
   it('keeps the buckets and still explains a transient failure', () => {

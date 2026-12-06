@@ -436,7 +436,11 @@ window.__liquidationLevelsHarness = {
       spotPrice: () => spot,
       pairedLevelPrice: () => pairedLevelPrice,
       selected,
-      label: () => ({ text: 'LEV LIQ · LIVE 1s ago', tone: 'live' }),
+      label: () => ({
+        text: 'LEV LIQ · HYPERLIQUID · LIVE 1s ago',
+        compactText: 'LEV LIQ · HL · LIVE 1s ago',
+        tone: 'live',
+      }),
     }))
     const originalUpdateAllViews = nextPrimitive.updateAllViews.bind(nextPrimitive)
     nextPrimitive.updateAllViews = () => {

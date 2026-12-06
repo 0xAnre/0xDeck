@@ -38,12 +38,20 @@ import {
   LIQUIDATION_LEVELS_ROW_HEIGHT_CSS,
   type LiquidationLevelsProfile,
 } from './liquidationLevelsProfileGeometry.ts'
-import {
-  marketStyleColorWithOpacity,
-  MARKET_STYLE_PALETTE,
-} from './marketStylePalette.ts'
+import { marketStyleColorWithOpacity } from './marketStylePalette.ts'
 import type { LiquidationLevelsSettings } from './liquidationLevelsSettings.ts'
-import { PRICE_LEVEL_KIND_SHORT_LABEL, type PriceLevelKind } from './priceLevelsKind.ts'
+import type { MarketSourceToken } from './indicators.ts'
+import {
+  composePaneStatusLabel,
+  paintPaneStatusLabel,
+  type PaneStatusLabel,
+  type PaneStatusTone,
+} from './paneStatusLabel.ts'
+import {
+  PRICE_LEVEL_KIND_SHORT_LABEL,
+  PRICE_LEVEL_KIND_SOURCE_TOKEN,
+  type PriceLevelKind,
+} from './priceLevelsKind.ts'
 
 export interface LiquidationLevelsPaneProfile {
   profile: LiquidationLevelsProfile
@@ -159,15 +167,13 @@ export interface LiquidationLevelsPrimitiveContext {
   labelRow?: number
 }
 
-export interface LiquidationLevelsStatusLabel {
-  text: string
-  tone: 'live' | 'stale' | 'pending'
-}
+/**
+ * Pane label of one profile: `LEV LIQ · HYPERLIQUID · LIVE 2s ago`, with the
+ * narrow-pane variant the shared painter falls back to. One label style for
+ * every pane lives in `paneStatusLabel.ts`.
+ */
+export type LiquidationLevelsStatusLabel = PaneStatusLabel
 
-const BAR_TOP_PADDING_CSS = 14
-const LABEL_FONT_CSS = 10
-/** Vertical step between stacked profile labels (LIQ / SL / TP). */
-const LABEL_LINE_HEIGHT_CSS = 12
 /** Alpha of the second side on a row that holds both long and short. */
 const MIXED_ROW_SIDE_ALPHA = 0.5
 /**
@@ -193,14 +199,28 @@ export function liquidationLevelsStatusLabel(params: {
    * profile ready. Defaults to "a file was applied".
    */
   ready?: boolean
-  /** Label prefix, e.g. `SL`; defaults to the liquidation profile's `LEV LIQ`. */
+  /** Pane-label title, e.g. `SL`; defaults to the liquidation profile's `LEV LIQ`. */
   prefix?: string
+  /** Narrow-pane title; defaults to `prefix`. */
+  prefixCompact?: string
+  /**
+   * Venue token drawn between the title and the status, so the pane states the
+   * feed its numbers come from. `null`/absent = the chart's own candles.
+   */
+  source?: MarketSourceToken | null
 }): LiquidationLevelsStatusLabel {
   const { phase, resyncing, lastAppliedAt, nowMs } = params
   const prefix = params.prefix ?? 'LEV LIQ'
   const lastFileAt = params.lastFileAt ?? null
   const ready = params.ready ?? lastAppliedAt !== null
-  const label = (text: string) => `${prefix} · ${text}`
+  const label = (status: string, tone: PaneStatusTone) =>
+    composePaneStatusLabel({
+      title: prefix,
+      titleCompact: params.prefixCompact ?? prefix,
+      source: params.source ?? null,
+      status,
+      tone,
+    })
   if (
     resyncing ||
     !ready ||
@@ -208,7 +228,7 @@ export function liquidationLevelsStatusLabel(params: {
     phase === 'reconnecting' ||
     phase === 'idle'
   ) {
-    return { text: label('SYNCING'), tone: 'pending' }
+    return label('SYNCING', 'pending')
   }
   if (phase === 'live' || phase === 'stale') {
     const ageSeconds =
@@ -222,17 +242,11 @@ export function liquidationLevelsStatusLabel(params: {
       lastFileAt !== null &&
       nowMs - lastFileAt > PRICE_LEVEL_LABEL_STALE_AFTER_MS
     if (phase === 'stale' || channelStale) {
-      return {
-        text: ageSeconds === null ? label('STALE') : label(`STALE ${ageSeconds}s`),
-        tone: 'stale',
-      }
+      return label(ageSeconds === null ? 'STALE' : `STALE ${ageSeconds}s`, 'stale')
     }
-    return {
-      text: ageSeconds === null ? label('LIVE') : label(`LIVE ${ageSeconds}s ago`),
-      tone: 'live',
-    }
+    return label(ageSeconds === null ? 'LIVE' : `LIVE ${ageSeconds}s ago`, 'live')
   }
-  return { text: label('OFFLINE'), tone: 'stale' }
+  return label('OFFLINE', 'stale')
 }
 
 /** Status label of one price-level profile, with its own short prefix. */
@@ -248,6 +262,7 @@ export function priceLevelStatusLabel(params: {
   return liquidationLevelsStatusLabel({
     ...params,
     prefix: PRICE_LEVEL_KIND_SHORT_LABEL[params.kind],
+    source: PRICE_LEVEL_KIND_SOURCE_TOKEN[params.kind],
   })
 }
 
@@ -445,25 +460,17 @@ class LiquidationLevelsRenderer implements IPrimitivePaneRenderer {
       // The status/source label is painted even when the visible price window
       // holds no positions: an empty window must still read as a live profile
       // with nothing at this price, never as an indicator that is off. It is
-      // painted last, so the cumulative line never covers the label.
-      {
-        const labelColor =
-          label.tone === 'live'
-            ? marketStyleColorWithOpacity(MARKET_STYLE_PALETTE.light, 90)
-            : marketStyleColorWithOpacity(MARKET_STYLE_PALETTE.medium, 90)
-        context.fillStyle = labelColor
-        context.font = `${LABEL_FONT_CSS * verticalPixelRatio}px system-ui, sans-serif`
-        context.textAlign = 'right'
-        context.textBaseline = 'top'
-        context.fillText(
-          label.text,
-          Math.round((anchorCss - 4) * horizontalPixelRatio),
-          Math.round(
-            (BAR_TOP_PADDING_CSS - LABEL_FONT_CSS + labelRow * LABEL_LINE_HEIGHT_CSS) *
-              verticalPixelRatio,
-          ),
-        )
-      }
+      // painted last, so the cumulative line never covers the label, and it goes
+      // through the shared pane-label painter so every pane states its feed with
+      // one style (and degrades the source token instead of clipping it).
+      paintPaneStatusLabel({
+        context,
+        horizontalPixelRatio,
+        verticalPixelRatio,
+        bitmapWidth: bitmapSize.width,
+        label,
+        row: labelRow,
+      })
 
       context.restore()
     })

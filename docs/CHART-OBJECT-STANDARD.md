@@ -65,6 +65,40 @@ Granularity means "what the user can style independently", not the number of ren
 
 **Fixed / semantic geometry-less data overlays (MUST).** A fixed/semantic overlay whose individual marks are data, not editable objects, exposes its settings from the header gear only and has no on-chart single-click selection, double-click target, drag, resize, lock or delete. Today that is exactly two objects: **Position Markers** (series markers) and **Liquidation Event Marks** (#292, one draw-only horizontal mark per executed liquidation). Justification: selecting a per-event mark would create an object the user can select but cannot move, edit or delete, and the Issue explicitly forbids treating an event as an editable chart object. Consequence: there is no on-chart settings entry and no selection halo; the header gear is the only settings surface, and a click or double click on the marks never selects, opens settings or blocks pan/zoom. This exception is scoped to objects with **no hit-testable geometry** — any chart object that does own geometry MUST still implement the shared `ChartObjectSettingsTarget` entry for both the gear and the on-chart double click.
 
+**Data-source labelling (MUST).** An indicator whose numbers do not come from the chart's own
+candles states that source on **every** chart and on **three** surfaces: the menu row (and its gear
+label), the indicator's dialog/notice/hover text, and the **pane label painted on the chart itself**
+— so the source is readable while the Indicators menu is closed and the chart body never reads as
+the chart's own exchange. The chart exchange never disables or hides the row; only the interval can.
+The data path stays exactly as scoped by the indicator, with no cross-exchange fetch and no
+synthetic values.
+
+| Indicator | Availability | Menu / gear label (both charts) | On-chart pane label (both charts) | Data path |
+|-----------|--------------|--------------------------------|-----------------------------------|-----------|
+| Aggregated Liquidations | Binance and Hyperliquid charts | `Aggregated Liquidations · Binance data` | `AGG LIQ · BINANCE · LIVE <n>s ago` in its own pane (`LIQ · BIN · …` when narrow) | Binance USD-M bucket store only |
+| Liquidation Levels | Binance and Hyperliquid charts | `Liquidation Levels · Hyperliquid data` | `LEV LIQ · HYPERLIQUID · LIVE <n>s ago` in the candle pane (`LEV LIQ · HL · …` when narrow) | MarketLens Hyperliquid L4 `liquidations` |
+| Stop Loss Levels | Binance and Hyperliquid charts | `Stop Loss Levels · Hyperliquid data` | `SL · HYPERLIQUID · <status>` (`SL · HL · …` when narrow) | MarketLens Hyperliquid L4 `tpsl/stop_losses` |
+| Take Profit Levels | Binance and Hyperliquid charts | `Take Profit Levels · Hyperliquid data` | `TP · HYPERLIQUID · <status>` (`TP · HL · …` when narrow) | MarketLens Hyperliquid L4 `tpsl/take_profits` |
+| Rolling VWAP Distance | Binance and Hyperliquid charts | `Rolling VWAP Distance` (no suffix) | none — the pane's own window badge only | The chart's own candles |
+
+**Pane label (MUST).** A pane label reads `<title> · <SOURCE> · <status>` and is painted by the one
+shared painter (`src/market/paneStatusLabel.ts`) with the same font, insets, right alignment, top
+offset, stacking step and tone colours in every pane — a pane never grows its own label style. The
+status keeps the existing vocabulary and tones (`LIVE <n>s ago`, `STALE <n>s`, `SYNCING`,
+`OFFLINE`; a polled pane adds `STALE` once its last applied read leaves the staleness window). The
+label is composed **at paint time** from the pane's current inputs (its applied timestamp plus
+`Date.now()`), never stored as a finished string, so `LIVE <n>s ago` keeps aging and `STALE` is
+reachable; a polled pane therefore repaints once per second while it is shown
+(`PANE_STATUS_LABEL_REFRESH_MS` in `src/market/paneStatusLabel.ts`), which keeps the age honest even
+when a failing read changes no data. The label is measured with `measureText` against the pane's
+usable width and degrades to the **shorter
+title/source token** (`HL`, `BIN`, `LIQ`) instead of clipping or dropping the source, and it fits
+inside the pane's existing padding — no pane height, layout, bar or profile geometry changes. It is
+presentation only: no setting, no persistence key and no data path. The token comes from the
+indicator's feed (`MARKET_INDICATOR_DATA_SOURCE` / `MARKET_EXCHANGE_SOURCE_TOKEN` in
+`src/market/indicators.ts`, and for Aggregated Liquidations from its own `source` setting) — **never**
+from the candle exchange.
+
 **No new category (MUST).** A new chart object reuses one of these four categories. If it genuinely needs a fifth (for example a new fixed semantic accent), update this matrix in the same PR and state the reason; do not invent an object type with a partial set of capabilities.
 
 ---
@@ -523,7 +557,8 @@ verified live schema and provenance are in
   `marketSemanticColors.ts`; no feature-local hex literal exists.
 - **Current profile, not a time series.** Bars are drawn at their liquidation price with the current
   candle price scale, so panning into old candles keeps showing today's book. The primitive paints
-  `LEV LIQ · LIVE/STALE/SYNCING` at the top of the column, and the panel notice states
+  `LEV LIQ · HYPERLIQUID · LIVE/STALE/SYNCING` at the top of the column (see **Data-source
+  labelling**; the source token shortens to `HL` in a narrow pane), and the panel notice states
   connecting/reconnecting/resyncing/stale explicitly; a reset clears the book before the reconnect.
   It never writes candle data, adds a price/time scale, or returns `autoscaleInfo`.
 - **Per-paint bound.** Only the visible price band is binarized, into one row per CSS pixel of the
@@ -605,9 +640,14 @@ verified live schema and provenance are in
   opens `LiquidationLevelsSettingsDialog`, and outside click / `Esc` release the selection. Hover uses
   `chart.subscribeCrosshairMove` and only reads state, so pan/zoom/crosshair/drawing tools are
   untouched.
-- **Exchange scope.** The feed is Hyperliquid BTC data. On Binance the menu row is disabled with
-  "Hyperliquid only" wording, no socket is opened, and a panel that still has the indicator selected
-  shows an explicit unavailable notice instead of drawing foreign data.
+- **Chart availability and source label.** The feed is Hyperliquid BTC data, and the three profiles
+  are offered and paint on **both** candle exchanges (Issue #306): the chart exchange never disables,
+  hides or gates a profile. The menu row and its gear always carry the unconditional source suffix
+  (`Liquidation Levels · Hyperliquid data`, and the same for Stop Loss / Take Profit Levels), and so
+  does the profile's own pane label (`LEV LIQ · HYPERLIQUID · LIVE 2s ago`), so a Binance chart
+  states that the numbers are Hyperliquid L4 data in the chart body as well as in the menu instead
+  of drawing them as Binance values. There is no exchange-unavailable notice and no other data path:
+  the profile still reads the MarketLens L4 feed on either chart.
 
 ## Liquidation event marks (#292, MUST)
 
@@ -848,4 +888,5 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 | Live feed sharing (one socket per page, ordered decode, ref-count) | `src/market/liquidationLevelsFeed.ts` (liquidation), `src/market/tpslLevelsFeed.ts` (both trigger-order channels), `src/market/liquidationLevelsStreamClient.ts`, `src/market/liquidationLevelsProtocol.ts` |
 | Price-indexed profile geometry + hit test | `src/market/liquidationLevelsIndex.ts`, `src/market/liquidationLevelsProfileGeometry.ts` |
 | Profile kinds, labels, storage keys, paint/hit order | `src/market/priceLevelsKind.ts` |
+| Shared pane status/source label (one painter, one fit-degradation rule) | `src/market/paneStatusLabel.ts` |
 | Painted-frame coverage (real library: rAF + real canvas fills) | [e2e/anchored-vwap-redraw.spec.ts](../e2e/anchored-vwap-redraw.spec.ts), [e2e/vwap-band-fill.spec.ts](../e2e/vwap-band-fill.spec.ts), [e2e/fixtures/anchored-vwap-redraw.ts](../e2e/fixtures/anchored-vwap-redraw.ts), [e2e/fixtures/vwap-band-fill.ts](../e2e/fixtures/vwap-band-fill.ts), [e2e/liquidation-event-marks-primitive.spec.ts](../e2e/liquidation-event-marks-primitive.spec.ts) |
