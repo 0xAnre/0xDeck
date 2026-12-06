@@ -338,7 +338,7 @@ class LiquidationEventMarksPaneView implements IPrimitivePaneView {
   private readonly _getContext: () => LiquidationEventMarksPrimitiveContext
   private readonly _onStats: (stats: LiquidationEventMarksPrimitiveStats) => void
   private _marks: readonly LiquidationEventMark[] = []
-  private _labelColor = FALLBACK_LABEL_TEXT_COLOR
+  private _labelColor: string = FALLBACK_LABEL_TEXT_COLOR
 
   constructor(
     getChart: () => IChartApi | null,
