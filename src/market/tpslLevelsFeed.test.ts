@@ -298,7 +298,6 @@ describe('shared tpsl feed', () => {
     const tpNotice = describeTpslPriceLevelStatus({
       kind: 'take-profit',
       enabled: true,
-      exchange: 'hyperliquid',
       status: h.feed.status(),
     })
     assert.match(tpNotice ?? '', /waiting for the take_profits snapshot/)
@@ -306,7 +305,6 @@ describe('shared tpsl feed', () => {
       describeTpslPriceLevelStatus({
         kind: 'stop-loss',
         enabled: true,
-        exchange: 'hyperliquid',
         status: h.feed.status(),
       }),
       null,
@@ -321,7 +319,11 @@ describe('shared tpsl feed', () => {
         ready: h.feed.status().channels.take_profits.ready,
         nowMs: 2_000,
       }),
-      { text: 'TP · SYNCING', tone: 'pending' },
+      {
+        text: 'TP · HYPERLIQUID · SYNCING',
+        compactText: 'TP · HL · SYNCING',
+        tone: 'pending',
+      },
     )
 
     // A valid empty snapshot still makes the channel ready (empty, not missing).
@@ -336,7 +338,6 @@ describe('shared tpsl feed', () => {
       describeTpslPriceLevelStatus({
         kind: 'take-profit',
         enabled: true,
-        exchange: 'hyperliquid',
         status: h.feed.status(),
       }),
       null,
@@ -365,7 +366,6 @@ describe('shared tpsl feed', () => {
       describeTpslPriceLevelStatus({
         kind: 'take-profit',
         enabled: true,
-        exchange: 'hyperliquid',
         status: h.feed.status(),
       }) ?? '',
       /feed error — decode error: boom/,
@@ -376,7 +376,6 @@ describe('shared tpsl feed', () => {
     const siblingNotice = describeTpslPriceLevelStatus({
       kind: 'stop-loss',
       enabled: true,
-      exchange: 'hyperliquid',
       status: h.feed.status(),
     })
     assert.doesNotMatch(siblingNotice ?? '', /feed error/)
@@ -401,7 +400,6 @@ describe('shared tpsl feed', () => {
     const notice = describeTpslPriceLevelStatus({
       kind: 'stop-loss',
       enabled: true,
-      exchange: 'hyperliquid',
       status: h.feed.status(),
     })
     assert.match(notice ?? '', /feed error — decode error: not a parquet file/)

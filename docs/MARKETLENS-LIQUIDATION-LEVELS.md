@@ -21,7 +21,7 @@ price. The three are independent (own toggle, own settings, own storage) and can
 | Endpoint | `wss://api.marketlens.app/data/hyperliquid/l4/liquidations/BTC` |
 | Payload | one Snappy-compressed Parquet file per binary WebSocket message |
 | Public docs | <https://marketlens.app/api/l4/> |
-| Exchange scope | **Hyperliquid BTC only**. The indicator is disabled with explicit wording on Binance; it never renders Hyperliquid numbers on a Binance chart. |
+| Chart availability | Offered on **both** candle charts. The numbers are always MarketLens Hyperliquid BTC L4 data and the menu row says `· Hyperliquid data` on either chart; a Binance chart never disables the profile (Issue #306). The chart body says the same thing on its own: the pane label reads `LEV LIQ · HYPERLIQUID · LIVE <n>s ago` (`LEV LIQ · HL · …` in a narrow pane). |
 | Row meaning | one open position with a liquidation price, keyed by the account address: `price` (liquidation price), `size` (signed; positive long, negative short), `ts` |
 | File head | Parquet key-value metadata: `snapshot` (`true`/`false`), `channel`, `coin`, `epoch`, `seq`, `ts` |
 | Snapshot | replaces the whole book. Its `seq` is the producer's current counter and is **not** necessarily 0 (the live stream has been observed around 28 356 and 44 800), so the next delta continues from it. |
@@ -30,11 +30,21 @@ price. The three are independent (own toggle, own settings, own storage) and can
 | Ping/pong | a text frame `{"ping": n}` is answered with `{"pong": n}`. Pings count as activity but never as data. |
 | Freshness | no data for 6 s → `stale`; no frame (not even a ping) for 30 s → reconnect with exponential backoff (500 ms → 15 s, ±20 % jitter). |
 
-The panel shows the state instead of lying about it: `LEV LIQ · LIVE <n>s ago`, `LEV LIQ · SYNCING`,
-`LEV LIQ · STALE <n>s` are painted at the top of the bar column, and the notice row adds
+The panel shows the state instead of lying about it: `LEV LIQ · HYPERLIQUID · LIVE <n>s ago`,
+`LEV LIQ · HYPERLIQUID · SYNCING`, `LEV LIQ · HYPERLIQUID · STALE <n>s` are painted at the top of
+the bar column by the shared pane-label painter (which shortens the source to `HL` when the pane is
+too narrow for the full token), and the notice row adds
 "connecting / reconnecting / stale — last update HH:MM:SS / resyncing for a fresh snapshot" as
 needed. The label is painted even when the visible price window holds no positions, so an empty
 window reads as "live profile, nothing at this price" instead of an indicator that looks off.
+
+**Subscription lifetime.** The L4 socket opens when a profile is enabled — including from
+persisted settings at panel mount — stays open across chart exchange and interval switches,
+because the books are chart-independent and the subscription deliberately does not follow the
+chart's ready state, and closes only when the last profile is disabled. The accepted residual:
+an enabled profile keeps holding its socket if the candle load fails and the chart never
+becomes ready; one book-carrying socket with nothing to draw is cheaper than reopening the feed
+on every retry, and the chart panel's notice still explains the failed load.
 
 A **protocol reset** (gap, epoch change, protocol error, delta before a snapshot) clears the book
 *before* the reconnect, so untrustworthy liquidity is never drawn. A **socket-level reconnect**
@@ -103,8 +113,8 @@ Trigger orders are not guaranteed executable liquidity and the tooltip never cla
   rebuilds the price→row conversion from the chart's current state — no coordinate is cached across
   frames.
 - The profile is a **current** profile: panning to old candles keeps showing today's book. The
-  on-chart label says so (`LEV LIQ · LIVE`), there is no fake time axis for it and no candle data is
-  written.
+  on-chart label says so (`LEV LIQ · HYPERLIQUID · LIVE`), there is no fake time axis for it and no
+  candle data is written.
 - The primitive reports **no `autoscaleInfo`**: it never expands or distorts the candle price scale.
 - Prices are never clamped or invented; a position that is off-screen is simply not drawn.
 
@@ -114,8 +124,8 @@ All three profiles share the same right anchor and the same candle price scale, 
 design. The render/hit contract is deterministic:
 
 - **Paint order** is fixed: liquidation (bottom), stop loss, take profit (top). Each profile has its
-  own status label line at the top of the column (LIQ, SL, TP), stacked by kind, so three enabled
-  profiles never fight over one status line.
+  own status label line at the top of the column (LEV LIQ, SL, TP), stacked by kind and each naming
+  the same Hyperliquid source, so three enabled profiles never fight over one status line.
 - **Hit order** is the reverse (take profit, stop loss, liquidation): a pointer resolves the profile
   that is painted on top at that price row. Every profile also keeps its own header gear row, so a
   profile hidden behind a longer bar is still reachable for settings.
@@ -249,13 +259,14 @@ keeping its own copies.
   default OFF, **one socket per endpoint** (liquidation + TPSL) for one or two panels, both TPSL
   channels with their own advancing sequences, painted profile pixels, hover readout naming the
   resolved profile type, per-profile settings dialogs/storage, reload, sibling kept alive when one
-  trigger-order profile is turned off, sockets closed after the last consumer, explicit Binance
-  unavailability (candles are mocked for deterministic geometry; both streams are real).
+  trigger-order profile is turned off, sockets closed after the last consumer, the profiles live
+  and source-labelled on a Binance chart (candles are mocked for deterministic geometry; both
+  streams are real).
 
 ## Limitations
 
-- Hyperliquid BTC only, by design. There is no browser-side history or replay: the profiles are the
-  live books, and they say so.
+- Hyperliquid BTC L4 data only, by design; the chart's candle exchange does not change the source.
+  There is no browser-side history or replay: the profiles are the live books, and they say so.
 - Trigger orders are waiting orders, not fills: the bar is the position-covered size, not guaranteed
   executable liquidity, and the source does not promise every order can execute at its trigger price.
 - The feed is an external public endpoint. If it is unreachable the panel says so and draws nothing;

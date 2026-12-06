@@ -588,6 +588,30 @@ test.describe('liquidation level primitive — DPR 1', () => {
     expect(empty.lastFrameText).toContain('LEV LIQ')
   })
 
+  test('degrades the source token in a narrow pane instead of clipping it', async ({
+    page,
+  }) => {
+    await openHarness(page)
+    await create(page)
+    // 220 px chart: the plot area can no longer hold
+    // `LEV LIQ · HYPERLIQUID · LIVE 1s ago`, so the shared pane-label painter
+    // falls back to the compact token. This measures the real canvas
+    // `measureText` in the browser, not a stub.
+    await page.evaluate(() => window.__liquidationLevelsHarness.resize(220, 300))
+    await paint(page)
+    const narrow = await stats(page)
+    expect(narrow.textFills).toBeGreaterThan(0)
+    expect(narrow.lastFrameText).toContain('LEV LIQ · HL · ')
+    expect(narrow.lastFrameText).not.toContain('HYPERLIQUID')
+
+    // Narrower than the compact label itself: still the compact label, so the
+    // data source is never dropped just because the pane got too small.
+    await page.evaluate(() => window.__liquidationLevelsHarness.resize(120, 300))
+    await paint(page)
+    const veryNarrow = await stats(page)
+    expect(veryNarrow.lastFrameText).toContain(' · HL · ')
+  })
+
   test('an external data change requests exactly one paint', async ({ page }) => {
     await reset(page)
     await page.evaluate(() =>

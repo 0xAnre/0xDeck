@@ -66,7 +66,6 @@ function target(
   return {
     kind,
     enabled: true,
-    exchange: 'hyperliquid',
     settings: DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
     index: indexWith(150, 5),
     ...over,
@@ -161,13 +160,12 @@ describe('price level hit priority', () => {
     )
   })
 
-  it('never resolves a profile that is unsupported on the exchange or interval', () => {
-    assert.deepEqual(
-      hit([target('take-profit', { exchange: 'binance' }), target('liquidation')]),
-      { kind: 'liquidation-levels' },
-    )
-    assert.equal(hit([target('take-profit', { exchange: 'binance' })], {}), null)
-    // The profile supports every candle interval today; an unknown interval id
+  it('resolves a profile on either candle exchange', () => {
+    // Issue #306: the profiles read the MarketLens feed on both charts, so no
+    // chart-exchange input can suppress the settings target.
+    assert.deepEqual(hit([target('take-profit')]), { kind: 'take-profit-levels' })
+    assert.deepEqual(hit([target('liquidation')]), { kind: 'liquidation-levels' })
+    // The profile supports every candle interval today; another interval id
     // still falls through instead of returning a phantom target.
     assert.deepEqual(hit([target('stop-loss')], { interval: '1w' }), {
       kind: 'stop-loss-levels',

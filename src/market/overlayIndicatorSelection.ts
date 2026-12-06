@@ -2,7 +2,6 @@ import type { ISeriesApi, SeriesType, Time } from 'lightweight-charts'
 import type { ChartSeriesBundle } from './applyChartLiveCandle.ts'
 import type { ChartObjectSettingsTarget } from './chartObjectSettingsTypes.ts'
 import {
-  isIndicatorSupportedOnExchange,
   isIndicatorSupportedOnInterval,
   marketIndicatorSupportsBandFill,
   shouldShowVwapIndicatorSeries,
@@ -11,7 +10,7 @@ import {
 } from './indicators.ts'
 import type { RollingVwapInstance } from './rollingVwapInstances.ts'
 import { resolveRollingVwapBandDistances } from './rollingVwapSettings.ts'
-import type { CandleInterval, MarketExchange } from './types.ts'
+import type { CandleInterval } from './types.ts'
 
 /**
  * Overlay indicators have no geometry of their own, so they own no drawing
@@ -107,8 +106,6 @@ export function applyOverlayIndicatorSelection(
 export type OverlayIndicatorSelectionRenderState = {
   activeIndicators: readonly MarketIndicatorId[]
   interval: CandleInterval
-  /** Exchange of the panel's candles; exchange-scoped data never crosses over. */
-  exchange: MarketExchange
   loadedVwapLevel: VwapContextLevel | null
   loadedVwapInterval: CandleInterval | null
   rollingVwapInstances: readonly RollingVwapInstance[]
@@ -120,10 +117,6 @@ function isMarketIndicatorRendered(
 ): boolean {
   if (!state.activeIndicators.includes(indicatorId)) return false
   if (!isIndicatorSupportedOnInterval(indicatorId, state.interval)) return false
-  // The liquidation-level profile is a Hyperliquid book: on Binance the
-  // indicator is explicitly unavailable, so it renders nothing and any
-  // selection must be released.
-  if (!isIndicatorSupportedOnExchange(indicatorId, state.exchange)) return false
   // Time-based VWAP series additionally wait for the VWAP context level that
   // covers the current viewport; EMA groups and RSI render on the interval alone.
   if (!marketIndicatorSupportsBandFill(indicatorId)) return true
