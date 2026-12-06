@@ -14,10 +14,12 @@ import {
   liquidationEventMarkLogDecades,
   liquidationEventMarkOpacity,
   liquidationEventMarkOpacityPercent,
+  liquidationEventMarkPrefilterWindowMs,
   liquidationEventMarkSizeClass,
   liquidationEventMarkThicknessPx,
   type LiquidationEventMarkCandle,
 } from './liquidationEventMarks.ts'
+import { sliceLiquidationEventMarkEvents } from './liquidationEventMarksSeriesPrimitive.ts'
 import { DEFAULT_LIQUIDATION_EVENT_MARKS_SETTINGS } from './liquidationEventMarksSettings.ts'
 import type {
   AggregatedLiquidationEvent,
@@ -504,5 +506,233 @@ describe('liquidation event mark hover and text helpers', () => {
     const mark = build([event('long', 6_000_000, T0 + 10, 150)], [candle(0, 100, 200)])[0]
     const description = describeLiquidationEventMarkScale(mark)
     assert.equal(description, 'XL · ×1.36 candle · 5.6 px · 94%')
+  })
+})
+
+/** ≈ the default 1 m zoom the review measured: a mark paints ~0.75 px wide. */
+const PREFILTER_BAR_SPACING = 3
+const PLOT_LEFT = 20
+
+/**
+ * Mirrors the panel's crosshair effect: the pointer resolves to the candle open
+ * under it (`param.time`), then the pre-filter slices the buffer for that candle.
+ * `legacy` re-implements the pre-R7 arithmetic (a bar count added to seconds) so
+ * a test can prove it would have failed before the interval conversion.
+ */
+function panelPrefilter(
+  events: readonly AggregatedLiquidationEvent[],
+  pointerX: number,
+  options: {
+    barSpacing?: number
+    intervalSeconds?: number
+    legacy?: boolean
+  } = {},
+): AggregatedLiquidationEvent[] {
+  const spacing = options.barSpacing ?? PREFILTER_BAR_SPACING
+  const interval = options.intervalSeconds ?? MINUTE
+  const rawTime = T0 + ((pointerX - PLOT_LEFT) / spacing) * interval
+  // The library reports the bar under the pointer, not its continuous time.
+  const referenceTimeSeconds = T0 + Math.round((rawTime - T0) / interval) * interval
+  if (options.legacy === true) {
+    const reachBars = liquidationEventMarkHitReachBars(spacing)
+    return sliceLiquidationEventMarkEvents(
+      events,
+      (referenceTimeSeconds - 2 - reachBars) * 1000,
+      (referenceTimeSeconds + 3 + reachBars) * 1000 + interval * 1000,
+    )
+  }
+  const { fromMs, toMs } = liquidationEventMarkPrefilterWindowMs({
+    referenceTimeSeconds,
+    barSpacing: spacing,
+    intervalSeconds: interval,
+  })
+  return sliceLiquidationEventMarkEvents(events, fromMs, toMs)
+}
+
+/** Marks for a 21-candle 1 m window at the default-zoom bar spacing. */
+function plotMarks(
+  events: readonly AggregatedLiquidationEvent[],
+  options: { barSpacing?: number } = {},
+) {
+  const spacing = options.barSpacing ?? PREFILTER_BAR_SPACING
+  return buildLiquidationEventMarks({
+    events,
+    candles: Array.from({ length: 21 }, (_, index) => candle(index, 100, 200)),
+    settings: DEFAULT_LIQUIDATION_EVENT_MARKS_SETTINGS,
+    intervalDurationSeconds: MINUTE,
+    barSpacing: spacing,
+    plotWidth: PLOT_WIDTH,
+    priceToY,
+    timeToX: (time) => PLOT_LEFT + ((time - T0) / MINUTE) * spacing,
+  })
+}
+
+describe('liquidation event mark crosshair pre-filter', () => {
+  it('converts the pointer reach from bars to seconds with the candle interval', () => {
+    const reference = T0 + 10 * MINUTE
+    const reachBars = liquidationEventMarkHitReachBars(PREFILTER_BAR_SPACING)
+    // 3 px bar spacing: the 10 px target reaches 2 bars each way.
+    assert.equal(reachBars, 2)
+    for (const interval of [MINUTE, 5 * MINUTE, 3600]) {
+      const { fromMs, toMs } = liquidationEventMarkPrefilterWindowMs({
+        referenceTimeSeconds: reference,
+        barSpacing: PREFILTER_BAR_SPACING,
+        intervalSeconds: interval,
+      })
+      // ±2/+3 candles, plus the reach in seconds, plus one interval of tail.
+      assert.equal(fromMs, (reference - 2 * interval - reachBars * interval) * 1000)
+      assert.equal(
+        toMs,
+        (reference + 3 * interval + reachBars * interval + interval) * 1000,
+      )
+      // Each side widens by reachBars × intervalSeconds — 120 s at 1 m, not the
+      // ≈ 2 s the bug produced by adding the bar count to a seconds value.
+      assert.equal(reference * 1000 - fromMs, (2 + reachBars) * interval * 1000)
+      assert.equal(toMs - reference * 1000, (3 + reachBars + 1) * interval * 1000)
+    }
+    const oneMinute = liquidationEventMarkPrefilterWindowMs({
+      referenceTimeSeconds: reference,
+      barSpacing: PREFILTER_BAR_SPACING,
+      intervalSeconds: MINUTE,
+    })
+    assert.ok(reference * 1000 - oneMinute.fromMs >= 120_000)
+    assert.ok(oneMinute.toMs - reference * 1000 >= 120_000)
+  })
+
+  it('collapses to an empty window for an unusable interval or reference time', () => {
+    for (const intervalSeconds of [0, -60, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const { fromMs, toMs } = liquidationEventMarkPrefilterWindowMs({
+        referenceTimeSeconds: T0,
+        barSpacing: PREFILTER_BAR_SPACING,
+        intervalSeconds,
+      })
+      assert.ok(toMs <= fromMs, `interval ${intervalSeconds} yields no window`)
+    }
+    const { fromMs, toMs } = liquidationEventMarkPrefilterWindowMs({
+      referenceTimeSeconds: Number.NaN,
+      barSpacing: PREFILTER_BAR_SPACING,
+      intervalSeconds: MINUTE,
+    })
+    assert.ok(toMs <= fromMs)
+  })
+
+  it('answers an isolated mark across its whole 10 px target at the default zoom', () => {
+    // One event in the whole buffer: the reviewer's quiet $114,863-scale window.
+    // Before the conversion the pre-filter emptied right of the mark, so the
+    // right half of the documented target silently did nothing.
+    const events = [event('short', 114_863, T0 + 4 * MINUTE + 29, 150)]
+    const marks = plotMarks(events)
+    assert.equal(marks.length, 1)
+    const mark = marks[0]
+    assert.ok(mark.thicknessPx < LIQUIDATION_EVENT_MARK_HIT_TARGET_PX)
+
+    // 7×7 over ±12 px (step 4) = 49 probes: the review's coarse grid.
+    const grid = [-12, -8, -4, 0, 4, 8, 12]
+    let gridHits = 0
+    for (const dx of grid) {
+      for (const dy of grid) {
+        const hit = hitTestLiquidationEventMark(marks, mark.centerX + dx, mark.y + dy)
+        if (hit === null) continue
+        // The pre-filter is a superset of the target: it may keep events the
+        // target rejects, never drop one it accepts.
+        const near = panelPrefilter(events, mark.centerX + dx)
+        assert.ok(near.length > 0, `pre-filter keeps the mark at dx ${dx}, dy ${dy}`)
+        assert.equal(near[0].id, events[0].id)
+        gridHits += 1
+      }
+    }
+    // 3 of 7 columns (−4, 0, +4) × 3 rows = 9 of 49: a square target, not a half.
+    assert.equal(gridHits, 9)
+
+    // 9×9 at 1 px offsets −4…+4 = 81 probes, every one inside the target.
+    let denseHits = 0
+    for (let dx = -4; dx <= 4; dx += 1) {
+      for (let dy = -4; dy <= 4; dy += 1) {
+        assert.equal(
+          hitTestLiquidationEventMark(marks, mark.centerX + dx, mark.y + dy)?.eventId,
+          mark.eventId,
+          `dense probe dx ${dx}, dy ${dy}`,
+        )
+        assert.equal(panelPrefilter(events, mark.centerX + dx).length, 1)
+        denseHits += 1
+      }
+    }
+    assert.equal(denseHits, 81)
+
+    // 1 px x extent sweep: the target is 11 px wide (−5…+5) and every accepted
+    // point keeps the event.
+    for (let dx = -8; dx <= 8; dx += 1) {
+      const hit = hitTestLiquidationEventMark(marks, mark.centerX + dx, mark.y)
+      assert.equal(hit !== null, Math.abs(dx) <= 5, `x extent at dx ${dx}`)
+      if (hit !== null) {
+        assert.ok(panelPrefilter(events, mark.centerX + dx).length > 0)
+      }
+    }
+    // 1 px y extent sweep: the target is 10 px tall, nothing wider.
+    for (let dy = -8; dy <= 8; dy += 1) {
+      assert.equal(
+        hitTestLiquidationEventMark(marks, mark.centerX, mark.y + dy) !== null,
+        Math.abs(dy) <= LIQUIDATION_EVENT_MARK_HIT_TARGET_PX / 2,
+        `y extent at dy ${dy}`,
+      )
+    }
+  })
+
+  it('keeps an event that lands late in candle T while the pointer is early in T+1', () => {
+    const events = [event('short', 180_000, T0 + 10 * MINUTE + 59, 150)]
+    const marks = plotMarks(events)
+    const mark = marks[0]
+    // 2 s into the next candle: 0.15 px right of the mark's own x.
+    const pointerX = PLOT_LEFT + ((11 * MINUTE + 2) / MINUTE) * PREFILTER_BAR_SPACING
+    assert.equal(
+      hitTestLiquidationEventMark(marks, pointerX, mark.y)?.eventId,
+      mark.eventId,
+    )
+    assert.equal(panelPrefilter(events, pointerX).length, 1)
+    // The same window from the snapped candle open the panel receives.
+    const window = liquidationEventMarkPrefilterWindowMs({
+      referenceTimeSeconds: T0 + 11 * MINUTE,
+      barSpacing: PREFILTER_BAR_SPACING,
+      intervalSeconds: MINUTE,
+    })
+    assert.ok(events[0].tradeTime >= window.fromMs)
+    assert.ok(events[0].tradeTime <= window.toMs)
+  })
+
+  it('keeps a one-event buffer at every probe offset its target accepts', () => {
+    // The exact regression the review asked for: one event per probe, pointer
+    // offsets −5…+5 px, event seconds across the candle. Every accepted offset
+    // must survive the pre-filter, and the legacy arithmetic must drop at least
+    // one of them — otherwise this test would not reproduce R7.
+    for (const second of [0, 15, 30, 45, 59]) {
+      const events = [event('long', 250_000, T0 + 10 * MINUTE + second, 150)]
+      const marks = plotMarks(events)
+      assert.equal(marks.length, 1, `event at second ${second} paints one mark`)
+      const mark = marks[0]
+      let accepted = 0
+      let legacyDropped = 0
+      for (let offset = -5; offset <= 5; offset += 1) {
+        const pointerX = mark.centerX + offset
+        assert.equal(
+          hitTestLiquidationEventMark(marks, pointerX, mark.y)?.eventId,
+          mark.eventId,
+          `second ${second}, offset ${offset} is inside the target`,
+        )
+        accepted += 1
+        assert.equal(
+          panelPrefilter(events, pointerX).length,
+          1,
+          `second ${second}, offset ${offset} survives the pre-filter`,
+        )
+        if (panelPrefilter(events, pointerX, { legacy: true }).length === 0) {
+          legacyDropped += 1
+        }
+      }
+      assert.equal(accepted, 11)
+      assert.ok(
+        legacyDropped > 0,
+        `second ${second} must reproduce the legacy drop inside the target`,
+      )
+    }
   })
 })

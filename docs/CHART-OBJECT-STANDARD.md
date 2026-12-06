@@ -656,9 +656,13 @@ event is independent, and two events in one candle produce two marks.
   candles, adjacent prices) the **nearest** mark's painted rect wins, and an exact tie keeps the last
   drawn (top-most) mark — deterministic, never draw-order-dependent for distinct distances. Outside
   every target the crosshair, the candles and the drawing tools are untouched, and the readout never
-  resolves over the price scale. The panel's cheap event-window pre-filter is widened by the target's
-  own reach in bars (`liquidationEventMarkHitReachBars`), so it can never discard a mark the target
-  accepts.
+  resolves over the price scale. The panel's cheap event-window pre-filter widens the pointer's
+  candle by ±2/+3 candles **and** by the target's own reach, converting that reach from bars to
+  seconds with the active candle interval (`liquidationEventMarkHitReachBars(barSpacing) ×
+  intervalSeconds`, returned as an epoch-ms window by `liquidationEventMarkPrefilterWindowMs`). Every
+  term is interval-scaled, so the window is a superset of what the hit test accepts and can never
+  discard a mark the target accepts; a bar count used directly as a time offset would widen it by a
+  couple of seconds instead of a couple of candles.
 - **Labels.** The same hover readout above applies to labelled and unlabelled marks alike. A
   **fixed** persisted label threshold
   (default `$5,000,000`, `0` labels every drawn mark) decides which marks keep a permanent compact

@@ -75,6 +75,16 @@ export const LIQUIDATION_EVENT_MARK_HIT_TOLERANCE_PX = 2
  * the visible mark stays exactly as encoded.
  */
 export const LIQUIDATION_EVENT_MARK_HIT_TARGET_PX = 10
+/**
+ * Candles of slack the crosshair pre-filter keeps before the pointer's candle.
+ *
+ * Candle counts, not seconds: the pre-filter window is built in candle time and
+ * then widened by the pointer reach in bars, so every term is scaled by the
+ * active candle interval.
+ */
+export const LIQUIDATION_EVENT_MARK_PREFILTER_CANDLES_BEFORE = 2
+/** Candles of slack the crosshair pre-filter keeps after the pointer's candle. */
+export const LIQUIDATION_EVENT_MARK_PREFILTER_CANDLES_AFTER = 3
 
 /** Fixed semantic side colours: long liquidations red, short green. */
 export function liquidationEventMarkColor(side: LiquidationSide): string {
@@ -596,7 +606,9 @@ export function liquidationEventMarkHitTarget(
  *
  * The crosshair pre-filter uses it so its cheap event-window rejection can never
  * discard a mark the target accepts: with a small bar spacing the 10 px target
- * spans several candles.
+ * spans several candles. The result is a count of **bars**, so a time window may
+ * only use it after scaling it by the candle interval —
+ * see `liquidationEventMarkPrefilterWindowMs`.
  */
 export function liquidationEventMarkHitReachBars(
   barSpacing: number,
@@ -613,6 +625,53 @@ export function liquidationEventMarkHitReachBars(
   const halfWidth =
     Math.max(maxPaintedWidth + tolerance * 2, LIQUIDATION_EVENT_MARK_HIT_TARGET_PX) / 2
   return Math.ceil(halfWidth / barSpacing)
+}
+
+/**
+ * Trade-time window (epoch milliseconds) the panel's crosshair pre-filter keeps
+ * around the candle under the pointer.
+ *
+ * `param.time` is a candle time in **seconds**, while a pointer target reaches
+ * `liquidationEventMarkHitReachBars(barSpacing)` **bars** away from a mark's own
+ * column. The two only agree after the reach is scaled by the active candle
+ * interval, which is what this helper does; a bar count used directly as a time
+ * offset widens the window by a couple of seconds instead of a couple of candles
+ * and silently drops marks the 10 px target still accepts. The ±2/+3-candle
+ * slack and the one-interval tail are candle counts for the same reason, so the
+ * whole window is interval-scaled.
+ *
+ * The window is deliberately a superset of everything the hit test can accept:
+ * the pointer may sit half a bar either side of the candle whose time it reports,
+ * and the target reaches `reachBars` bars away from the mark's own column.
+ *
+ * An unusable interval or reference time collapses to an empty window
+ * (`toMs <= fromMs`), so the caller clears the readout instead of slicing.
+ */
+export function liquidationEventMarkPrefilterWindowMs(params: {
+  referenceTimeSeconds: number
+  barSpacing: number
+  intervalSeconds: number
+}): { fromMs: number; toMs: number } {
+  const { referenceTimeSeconds, barSpacing, intervalSeconds } = params
+  const interval =
+    Number.isFinite(intervalSeconds) && intervalSeconds > 0 ? intervalSeconds : 0
+  if (!Number.isFinite(referenceTimeSeconds) || interval === 0) {
+    return { fromMs: 0, toMs: 0 }
+  }
+  const reachSeconds = liquidationEventMarkHitReachBars(barSpacing) * interval
+  return {
+    fromMs:
+      (referenceTimeSeconds -
+        (LIQUIDATION_EVENT_MARK_PREFILTER_CANDLES_BEFORE * interval +
+          reachSeconds)) *
+      1000,
+    toMs:
+      (referenceTimeSeconds +
+        (LIQUIDATION_EVENT_MARK_PREFILTER_CANDLES_AFTER * interval +
+          reachSeconds +
+          interval)) *
+      1000,
+  }
 }
 
 /** Shortest distance from a point to a rect; `0` inside it. */
