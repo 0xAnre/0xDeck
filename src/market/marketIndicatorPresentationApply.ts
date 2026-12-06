@@ -10,6 +10,7 @@ import { lineChartStrokeStyleToChartLineStyle } from './lineChartStroke.ts'
 import type { MarketIndicatorPresentation } from '../marketIndicatorPresentationStorage.ts'
 import { loadWidgetMarketIndicatorPresentation } from '../marketIndicatorPresentationStorage.ts'
 import { marketStyleColorWithOpacity } from './marketStylePalette.ts'
+import { rsiNeutralBandLineColor } from './rsiLineColors.ts'
 import { resolveSessionVwapBandFillStyle } from './sessionVwapBandFillStyle.ts'
 import { VWAP_CHART_SERIES_KEYS } from './vwapChartLineStyles.ts'
 import type { SessionVwapLineSeriesBundle } from './sessionVwapChartSeries.ts'
@@ -205,13 +206,34 @@ export function applyMarketIndicatorPresentationToBundle(
       // (`0xdeck-widget-rolling-vwap-distance-settings`), never in the shared
       // indicator presentation map.
       return
-    case 'rsi':
+    case 'rsi': {
       if (bundle.rsi) {
-        bundle.rsi.series.applyOptions(
-          presentationOptionsForSeries(bundle.rsi.series, presentation),
-        )
+        // The presentation Color/Opacity controls the RSI line inside the
+        // neutral band only; out-of-band points carry their fixed semantic
+        // colors. The series base color is the effective presentation color
+        // folded with the fixed band fade, so in-band points (which omit a
+        // per-point color) follow a presentation change without re-sending
+        // their history.
+        if (presentation.color !== undefined) bundle.rsi.lineColor = presentation.color
+        if (presentation.opacity !== undefined) {
+          bundle.rsi.lineOpacityPercent = presentation.opacity
+        }
+        const options: LineSeriesPartialOptions = {
+          color: rsiNeutralBandLineColor(
+            bundle.rsi.lineColor,
+            bundle.rsi.lineOpacityPercent,
+          ),
+        }
+        if (presentation.lineWidth !== undefined) {
+          options.lineWidth = presentation.lineWidth
+        }
+        if (presentation.lineStyle !== undefined) {
+          options.lineStyle = lineChartStrokeStyleToChartLineStyle(presentation.lineStyle)
+        }
+        bundle.rsi.series.applyOptions(options)
       }
       return
+    }
     case 'aggregated-liquidations':
       // The liquidation pane owns fixed long/short colors, not line styles.
       return
