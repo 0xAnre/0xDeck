@@ -646,9 +646,21 @@ event is independent, and two events in one candle produce two marks.
   events **below** it are not drawn and an event exactly at it is drawn. Independent long / short
   visibility toggles. Changing any of these persists the record and repaints the existing buffer: it
   MUST NOT refetch event history, klines or the viewport.
-- **Labels.** Hover shows the exact notional, side, event time, execution price and the resolved
-  size class / length / thickness / opacity for every mark; the readout is the same panel overlay
-  pattern as the price-level and account-fill readouts. A **fixed** persisted label threshold
+- **Hover and pointer target (MUST).** Every mark owns a pointer target of at least
+  **10 px in its shorter dimension**, independent of the painted thickness: at the default 1 m zoom a
+  mark paints as a sub-pixel tick (≈ 0.2 px wide × 2–3 px tall), so a target bound to the paint would
+  only answer within ≈ 2 px of its centre. The visible mark, its encoding and its labels are
+  unchanged by the target. Hover shows the exact notional, side, event time, execution price and the
+  resolved size class / length / thickness / opacity for **every** mark; the readout is the same
+  panel overlay pattern as the price-level and account-fill readouts. Where targets overlap (dense
+  candles, adjacent prices) the **nearest** mark's painted rect wins, and an exact tie keeps the last
+  drawn (top-most) mark — deterministic, never draw-order-dependent for distinct distances. Outside
+  every target the crosshair, the candles and the drawing tools are untouched, and the readout never
+  resolves over the price scale. The panel's cheap event-window pre-filter is widened by the target's
+  own reach in bars (`liquidationEventMarkHitReachBars`), so it can never discard a mark the target
+  accepts.
+- **Labels.** The same hover readout above applies to labelled and unlabelled marks alike. A
+  **fixed** persisted label threshold
   (default `$5,000,000`, `0` labels every drawn mark) decides which marks keep a permanent compact
   value label — never "the largest few in view", so panning cannot change which marks are labelled.
   Label placement tries right-above, right-below, left-above and left-below and rejects a slot that
@@ -676,7 +688,8 @@ event is independent, and two events in one candle produce two marks.
   `src/market/liquidationEventMarksSeriesPrimitive.test.ts` (request/draw counting, visible-window
   bound) and `e2e/liquidation-event-marks-primitive.spec.ts` (real library frames, candle-band
   geometry, idle quiescence, pan, threshold/toggle repaint, dispose). Hover re-derives the
-  visible-bounded geometry per crosshair move, the same accepted bounded cost as the #280 profiles.
+  visible-bounded geometry per crosshair move behind a reach-aware event-window pre-filter, the same
+  accepted bounded cost as the #280 profiles.
 
 ## Performance and cost contracts (MUST)
 

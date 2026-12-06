@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+  LIQUIDATION_EVENT_MARK_HIT_TARGET_PX,
   LIQUIDATION_EVENT_MARK_MIN_LABEL_BAR_SPACING_PX,
   buildLiquidationEventMarks,
   describeLiquidationEventMarkScale,
   formatLiquidationEventMarkNotional,
   hitTestLiquidationEventMark,
+  liquidationEventMarkHitReachBars,
+  liquidationEventMarkHitTarget,
   liquidationEventMarkLengthFactor,
   liquidationEventMarkLogDecades,
   liquidationEventMarkOpacity,
@@ -405,6 +408,89 @@ describe('liquidation event mark hover and text helpers', () => {
         2,
       ),
       null,
+    )
+  })
+
+  it('gives a sub-pixel mark a pointer target independent of its paint', () => {
+    // 2 px bar spacing: the mark paints sub-pixel wide and ~2 px tall, which is
+    // exactly the default-1m case the readout has to stay reachable in.
+    const marks = buildLiquidationEventMarks({
+      events: [event('long', 120_000, T0 + 10, 150)],
+      candles: [candle(0, 100, 200)],
+      settings: DEFAULT_LIQUIDATION_EVENT_MARKS_SETTINGS,
+      intervalDurationSeconds: MINUTE,
+      barSpacing: 2,
+      plotWidth: PLOT_WIDTH,
+      priceToY,
+      timeToX: (time) => 40 + ((time - T0) / MINUTE) * 2,
+    })
+    assert.equal(marks.length, 1)
+    const mark = marks[0]
+    assert.ok(mark.lengthPx < 1)
+    assert.ok(mark.thicknessPx < LIQUIDATION_EVENT_MARK_HIT_TARGET_PX)
+
+    const target = liquidationEventMarkHitTarget(mark)
+    assert.ok(target.right - target.left >= LIQUIDATION_EVENT_MARK_HIT_TARGET_PX)
+    assert.ok(target.bottom - target.top >= LIQUIDATION_EVENT_MARK_HIT_TARGET_PX)
+
+    // Beyond the painted rect (and the 2 px tolerance), still inside the target.
+    assert.equal(hitTestLiquidationEventMark(marks, mark.centerX + 4, mark.y)?.eventId, mark.eventId)
+    assert.equal(hitTestLiquidationEventMark(marks, mark.centerX, mark.y - 4)?.eventId, mark.eventId)
+    // Outside the target: the crosshair and the candles stay untouched.
+    assert.equal(hitTestLiquidationEventMark(marks, mark.centerX + 6, mark.y), null)
+    assert.equal(hitTestLiquidationEventMark(marks, mark.centerX, mark.y - 6), null)
+  })
+
+  it('resolves the nearest mark when targets overlap and ties to the top-most', () => {
+    // Two candles two pixels apart: their 10 px targets overlap heavily.
+    const marks = buildLiquidationEventMarks({
+      events: [event('long', 120_000, T0 + 10, 150), event('short', 200_000, T0 + 70, 150)],
+      candles: [candle(0, 100, 200), candle(1, 100, 200)],
+      settings: DEFAULT_LIQUIDATION_EVENT_MARKS_SETTINGS,
+      intervalDurationSeconds: MINUTE,
+      barSpacing: 2,
+      plotWidth: PLOT_WIDTH,
+      priceToY,
+      timeToX: (time) => 40 + ((time - T0) / MINUTE) * 2,
+    })
+    assert.equal(marks.length, 2)
+    const [first, second] = marks
+    assert.equal(second.centerX - first.centerX, 2)
+
+    assert.equal(hitTestLiquidationEventMark(marks, first.centerX, first.y)?.eventId, first.eventId)
+    assert.equal(hitTestLiquidationEventMark(marks, second.centerX, second.y)?.eventId, second.eventId)
+    // Half a pixel from one and 1.5 px from the other: the nearer rect wins.
+    assert.equal(hitTestLiquidationEventMark(marks, first.centerX + 0.5, first.y)?.eventId, first.eventId)
+    assert.equal(hitTestLiquidationEventMark(marks, second.centerX - 0.5, second.y)?.eventId, second.eventId)
+    // Exactly between the two = exact tie: the last drawn (top-most) mark.
+    assert.equal(hitTestLiquidationEventMark(marks, first.centerX + 1, first.y)?.eventId, second.eventId)
+    // Outside both targets (5 px half-width), nothing is stolen from the chart.
+    assert.equal(hitTestLiquidationEventMark(marks, first.centerX - 9, first.y), null)
+  })
+
+  it('keeps the crosshair pre-filter reach consistent with the target', () => {
+    // The reach is the target half-width in bars, rounded up.
+    assert.equal(liquidationEventMarkHitReachBars(2), 3)
+    assert.equal(liquidationEventMarkHitReachBars(20), 1)
+    assert.equal(liquidationEventMarkHitReachBars(0.5), 10)
+    assert.equal(liquidationEventMarkHitReachBars(0), 0)
+    assert.equal(liquidationEventMarkHitReachBars(Number.NaN), 0)
+    for (const spacing of [0.4, 0.58, 1, 2, 3, 9, 20, 60]) {
+      const reach = liquidationEventMarkHitReachBars(spacing)
+      const maxPaintedHalf = (spacing * 1.5) / 2
+      const halfTarget = Math.max(maxPaintedHalf + 2, LIQUIDATION_EVENT_MARK_HIT_TARGET_PX / 2)
+      assert.ok(reach * spacing >= halfTarget, `reach for ${spacing} px/bar covers its target`)
+    }
+  })
+
+  it('restarts the candle scan when the caller order regresses', () => {
+    const late = event('short', 200_000, T0 + 130, 150)
+    const early = event('long', 120_000, T0 + 10, 150)
+    const marks = build([late, early], [candle(0, 100, 200), candle(1, 100, 200), candle(2, 100, 200)])
+    assert.equal(marks.length, 2)
+    assert.deepEqual(
+      marks.map((mark) => mark.candleTime).sort((a, b) => a - b),
+      [T0, T0 + 2 * MINUTE],
     )
   })
 

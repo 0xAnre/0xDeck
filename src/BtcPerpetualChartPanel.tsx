@@ -437,6 +437,7 @@ import {
 import {
   describeLiquidationEventMarkScale,
   hitTestLiquidationEventMark,
+  liquidationEventMarkHitReachBars,
   type LiquidationEventMark,
 } from '@/market/liquidationEventMarks'
 import {
@@ -4188,10 +4189,16 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       }
       const durationMs =
         candleIntervalDurationSeconds(activeIntervalRef.current) * 1000
+      // The window is widened by the mark's own pointer reach, so this cheap
+      // rejection can never drop a mark the hit target would accept. Without it
+      // a 10 px target on dense candles would answer only over its own column.
+      const reachBars = liquidationEventMarkHitReachBars(
+        chart.timeScale().options().barSpacing,
+      )
       const near = sliceLiquidationEventMarkEvents(
         liquidationEventMarksEventsRef.current,
-        (param.time - 2) * 1000,
-        (param.time + 3) * 1000 + durationMs,
+        (param.time - 2 - reachBars) * 1000,
+        (param.time + 3 + reachBars) * 1000 + durationMs,
       )
       if (near.length === 0) {
         setHoveredLiquidationEventMark(null)
@@ -4211,7 +4218,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         },
       })
       const next =
-        geometry === null
+        geometry === null || point.x < 0 || point.x > geometry.plotWidth
           ? null
           : hitTestLiquidationEventMark(geometry.marks, point.x, point.y)
       setHoveredLiquidationEventMark((current) =>

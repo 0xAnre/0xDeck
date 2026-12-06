@@ -14,7 +14,7 @@
  * |-----------|-------------------------------------------------------------|------------------|
  * | length    | `candleWidth × (0.25 + 1.25 × min(1, log10(usd / threshold) / 2))` | ×0.25 → ×1.5 |
  * | thickness | `2 + 2 × min(2, log10(usd / threshold))` px                  | 2 → 6 px        |
- * | opacity   | `0.55 + 0.22 × log10(usd / threshold)`, clamped to 1         | 55 % → 100 %     |
+ * | opacity   | `0.55 + 0.22 × log10(usd / threshold)`, clamped to 1         | 55 % → 99 %      |
  *
  * The Issue's thickness row states the formula and then a "2–7 px" descriptive
  * range; the explicit formula is authoritative and reaches 6 px at and above
@@ -64,6 +64,17 @@ export const LIQUIDATION_EVENT_MARK_LABEL_GAP_PX = 3
 export const LIQUIDATION_EVENT_MARK_MIN_LABEL_BAR_SPACING_PX = 6
 /** Pointer tolerance of the hover hit test, in CSS pixels around a mark. */
 export const LIQUIDATION_EVENT_MARK_HIT_TOLERANCE_PX = 2
+/**
+ * Pointer hit target of one mark, in CSS pixels, for its **shorter** dimension.
+ *
+ * Painted geometry is the data encoding, not the pointer contract: at the
+ * default 1 m zoom a mark is a sub-pixel tick (`lengthPx` ≈ 0.2 px, thickness
+ * ≈ 2.4 px), so a hit test bound to the painted rect only answers within ~2 px
+ * of its centre and the readout is practically unreachable. The target is
+ * therefore decoupled from the paint and never smaller than this square, while
+ * the visible mark stays exactly as encoded.
+ */
+export const LIQUIDATION_EVENT_MARK_HIT_TARGET_PX = 10
 
 /** Fixed semantic side colours: long liquidations red, short green. */
 export function liquidationEventMarkColor(side: LiquidationSide): string {
@@ -290,9 +301,15 @@ export function buildLiquidationEventMarks(
   const marksByCandleIndex: Array<Rect[] | undefined> = []
   const candleIndexByMark: number[] = []
   let candleIndex = 0
+  let previousTradeTime = Number.NEGATIVE_INFINITY
 
   for (const event of events) {
     if (!Number.isFinite(event.notional) || !Number.isFinite(event.tradeTime)) continue
+    // Defensive: the ascending-by-tradeTime order is the caller's contract, but
+    // a backwards step restarts the scan instead of silently mis-assigning every
+    // later event to the current candle.
+    if (event.tradeTime < previousTradeTime) candleIndex = 0
+    previousTradeTime = event.tradeTime
     // Boundary rule: an event exactly at the threshold is drawn.
     if (event.notional < settings.minNotionalUsd) continue
     if (!liquidationEventMarkSideVisible(event.side, settings)) continue
@@ -537,13 +554,85 @@ function overlapsAnyBodyRect(rect: Rect, bodyRects: readonly BodyRect[]): boolea
   return false
 }
 
+export type LiquidationEventMarkHitTarget = {
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
 /**
- * Top-most mark under a pointer, or `null`.
+ * Pointer target of one mark: the painted rect grown by `tolerancePx` and, when
+ * that is still narrower, a square of `LIQUIDATION_EVENT_MARK_HIT_TARGET_PX` in
+ * its shorter dimension. The painted mark itself is never changed.
+ */
+export function liquidationEventMarkHitTarget(
+  mark: LiquidationEventMark,
+  tolerancePx: number = LIQUIDATION_EVENT_MARK_HIT_TOLERANCE_PX,
+): LiquidationEventMarkHitTarget {
+  const tolerance =
+    Number.isFinite(tolerancePx) && tolerancePx >= 0
+      ? tolerancePx
+      : LIQUIDATION_EVENT_MARK_HIT_TOLERANCE_PX
+  const rect = markRect(mark)
+  const width = Math.max(
+    rect.right - rect.left + tolerance * 2,
+    LIQUIDATION_EVENT_MARK_HIT_TARGET_PX,
+  )
+  const height = Math.max(
+    rect.bottom - rect.top + tolerance * 2,
+    LIQUIDATION_EVENT_MARK_HIT_TARGET_PX,
+  )
+  return {
+    left: mark.centerX - width / 2,
+    right: mark.centerX + width / 2,
+    top: mark.y - height / 2,
+    bottom: mark.y + height / 2,
+  }
+}
+
+/**
+ * Bars a mark's pointer target can reach away from its own column at this zoom.
  *
- * Marks are drawn in event order (trade time ascending), so the last drawn mark
- * wins an overlap — the same rule the canvas applies. This is a hover hit test
- * only: marks are not selectable chart objects and have no settings
- * double-click target.
+ * The crosshair pre-filter uses it so its cheap event-window rejection can never
+ * discard a mark the target accepts: with a small bar spacing the 10 px target
+ * spans several candles.
+ */
+export function liquidationEventMarkHitReachBars(
+  barSpacing: number,
+  tolerancePx: number = LIQUIDATION_EVENT_MARK_HIT_TOLERANCE_PX,
+): number {
+  if (!Number.isFinite(barSpacing) || barSpacing <= 0) return 0
+  const tolerance =
+    Number.isFinite(tolerancePx) && tolerancePx >= 0
+      ? tolerancePx
+      : LIQUIDATION_EVENT_MARK_HIT_TOLERANCE_PX
+  const maxPaintedWidth =
+    barSpacing *
+    (LIQUIDATION_EVENT_MARK_MIN_LENGTH_FACTOR + LIQUIDATION_EVENT_MARK_LENGTH_GAIN)
+  const halfWidth =
+    Math.max(maxPaintedWidth + tolerance * 2, LIQUIDATION_EVENT_MARK_HIT_TARGET_PX) / 2
+  return Math.ceil(halfWidth / barSpacing)
+}
+
+/** Shortest distance from a point to a rect; `0` inside it. */
+function distanceToRect(rect: Rect, x: number, y: number): number {
+  const dx = x < rect.left ? rect.left - x : x > rect.right ? x - rect.right : 0
+  const dy = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
+  return dx === 0 && dy === 0 ? 0 : Math.hypot(dx, dy)
+}
+
+/**
+ * Mark under a pointer, or `null`.
+ *
+ * Every mark owns a pointer target of at least
+ * `LIQUIDATION_EVENT_MARK_HIT_TARGET_PX` in its shorter dimension, so a mark
+ * painted as a 1 px tick at the default zoom answers like a thick one. Targets
+ * overlap when marks sit on nearby candles or prices: the **nearest** painted
+ * rect wins, and an exact tie keeps the last drawn (top-most) mark, the same
+ * rule the canvas applies. Outside every target the crosshair and the candles
+ * stay untouched — this is a hover hit test only: marks are not selectable chart
+ * objects and have no settings double-click target.
  */
 export function hitTestLiquidationEventMark(
   marks: readonly LiquidationEventMark[],
@@ -552,20 +641,27 @@ export function hitTestLiquidationEventMark(
   tolerancePx: number = LIQUIDATION_EVENT_MARK_HIT_TOLERANCE_PX,
 ): LiquidationEventMark | null {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null
-  const tolerance = Number.isFinite(tolerancePx) && tolerancePx >= 0 ? tolerancePx : 0
-  for (let index = marks.length - 1; index >= 0; index -= 1) {
+  let best: LiquidationEventMark | null = null
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (let index = 0; index < marks.length; index += 1) {
     const mark = marks[index]
-    const rect = markRect(mark)
+    const target = liquidationEventMarkHitTarget(mark, tolerancePx)
     if (
-      x >= rect.left - tolerance &&
-      x <= rect.right + tolerance &&
-      y >= rect.top - tolerance &&
-      y <= rect.bottom + tolerance
+      x < target.left ||
+      x > target.right ||
+      y < target.top ||
+      y > target.bottom
     ) {
-      return mark
+      continue
+    }
+    const distance = distanceToRect(markRect(mark), x, y)
+    // `<=` keeps the last drawn mark on an exact tie: deterministic and stable.
+    if (distance <= bestDistance) {
+      bestDistance = distance
+      best = mark
     }
   }
-  return null
+  return best
 }
 
 /** Resolved length/thickness class text for the hover readout. */
