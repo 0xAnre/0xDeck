@@ -36,6 +36,15 @@ Its documented agent locations are project `.pi/agents/` and global `~/.pi/agent
 
 The package supports a global `PI_ORCHESTRATOR_MODE=1`, but it removes ordinary read/bash/write tools and permits only delegation tools. **Do not enable it for this workflow by default:** our Orchestrator must still inspect and update GitHub Issues and PR state. Revisit only if GitHub updates are handled by a separately controlled tool/worker.
 
+### Background delegation keeps the Orchestrator available
+
+Routine Coder and Reviewer delegation runs in the background so the Orchestrator can answer the user while a child works. Assignment, reporting and review ordering are unchanged and stay owned by [WORKFLOW.md](../WORKFLOW.md) and [roles/orchestrator.md](../roles/orchestrator.md); this subsection records only which delegation path Pi uses.
+
+- **Use a non-blocking launch when the runtime offers one.** In this environment that is `delegate_task` with `mode: "async"`: it returns a task id immediately, the Orchestrator ends its turn, and the child's completion wakes the parent as a new message. **A blocking launch MUST NOT be used for routine delegation** — a call that returns only when the child finishes leaves the user without a reply for the whole run. If only a blocking path exists, the Orchestrator states that limitation to the user before launching.
+- **Do not poll, sleep or watch a running child.** Completion arrives as its own message/turn; the Orchestrator resumes from it and reports in the normal order.
+- **Concrete failing case.** The harness's native child-agent tool (`subagent`, from the installed [edxeth/pi-subagents](https://github.com/edxeth/pi-subagents)) returns its report as a tool result only at child completion, so the Orchestrator cannot answer the user meanwhile; a parent without a durable turn waits for every launch even when the agent definition sets `async: true`. The background delegation call returns immediately and reports later — that is the path routine delegation uses.
+- **`mode: background` is not async.** In a child definition, `mode: background` selects *where* the child runs (a headless process, not an interactive pane); it says nothing about whether the parent waits. Parent blocking is governed by the async delegation path above.
+
 ## Model and provider split (decided 2026-11-12)
 
 **Only the Orchestrator runs on Codex.** Coder, Reviewer and Principal Engineer run on a fixed non-Codex model. This is a user decision, not a runtime default: the Codex usage limit that killed orchestrator turns was also spent by Coder/Reviewer runs that had silently inherited the Orchestrator's provider and account.
