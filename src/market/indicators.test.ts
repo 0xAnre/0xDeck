@@ -4,18 +4,23 @@ import {
   buildMarketIndicatorOptions,
   DEFAULT_MARKET_INDICATORS,
   indicatorContextLevel,
+  indicatorDataSource,
+  indicatorDataSourceLabel,
   indicatorExchangeRequirement,
   indicatorExchangeRequirementLabel,
   isIndicatorSupportedOnExchange,
   isIndicatorSupportedOnInterval,
   isMarketIndicatorId,
   MARKET_INDICATOR_BAND_FILL_IDS,
+  MARKET_INDICATOR_DATA_SOURCE,
   MARKET_INDICATOR_DEFINITIONS,
+  marketIndicatorListLabel,
   marketIndicatorSupportsBandFill,
   MARKET_INDICATOR_IDS,
   requiredVwapContextLevel,
+  type MarketIndicatorId,
 } from './indicators.ts'
-import { CANDLE_INTERVALS } from './types.ts'
+import { CANDLE_INTERVALS, MARKET_EXCHANGES } from './types.ts'
 
 describe('DEFAULT_MARKET_INDICATORS', () => {
   it('is empty so new BTC Perp panels open without indicators', () => {
@@ -194,7 +199,7 @@ describe('aggregated-liquidations registry', () => {
       const option = buildMarketIndicatorOptions(interval).find(
         (item) => item.value === 'aggregated-liquidations',
       )
-      assert.equal(option?.label, 'Aggregated Liquidations')
+      assert.equal(option?.label, 'Aggregated Liquidations · Binance data')
       assert.equal(option?.disabled, false)
     }
   })
@@ -207,17 +212,85 @@ describe('aggregated-liquidations registry', () => {
     )
   })
 
-  it('is Binance-only, so it never draws on a Hyperliquid chart', () => {
-    // The pane's data is Binance USD-M forceOrder liquidations (Issue #300).
-    assert.equal(isIndicatorSupportedOnExchange('aggregated-liquidations', 'binance'), true)
-    assert.equal(
-      isIndicatorSupportedOnExchange('aggregated-liquidations', 'hyperliquid'),
-      false,
-    )
-    assert.equal(
-      indicatorExchangeRequirementLabel('aggregated-liquidations'),
-      'Binance only',
-    )
+  it('reads Binance data without being restricted to a Binance chart', () => {
+    // The pane's data is Binance USD-M forceOrder liquidations (Issue #300),
+    // but Issue #306 removed the chart-exchange gate: the indicator is offered
+    // on both charts and only its label states the source.
+    assert.equal(indicatorDataSource('aggregated-liquidations'), 'binance')
+    assert.equal(indicatorDataSourceLabel('aggregated-liquidations'), 'Binance data')
+  })
+})
+
+/** Indicators whose numbers come from one feed instead of the chart's candles. */
+const SOURCE_LABELLED_INDICATORS = [
+  'aggregated-liquidations',
+  'liquidation-levels',
+  'stop-loss-levels',
+  'take-profit-levels',
+] as const satisfies readonly MarketIndicatorId[]
+
+const AVAILABLE_ON_BOTH_CHARTS: readonly MarketIndicatorId[] = [
+  ...SOURCE_LABELLED_INDICATORS,
+  'rolling-vwap-distance',
+]
+
+describe('indicator availability across candle exchanges (Issue #306)', () => {
+  it('offers every formerly exchange-scoped indicator on binance and hyperliquid', () => {
+    for (const exchange of MARKET_EXCHANGES) {
+      for (const interval of CANDLE_INTERVALS) {
+        const options = buildMarketIndicatorOptions(interval)
+        for (const indicatorId of AVAILABLE_ON_BOTH_CHARTS) {
+          const option = options.find((item) => item.value === indicatorId)
+          // The menu builder takes no exchange input: the same enabled row is
+          // offered on a Binance and a Hyperliquid chart. Availability is
+          // interval-only; the exchange never disables a row.
+          assert.equal(
+            option?.disabled,
+            false,
+            `${indicatorId} must be offered on ${exchange} at ${interval}`,
+          )
+          assert.equal(isIndicatorSupportedOnInterval(indicatorId, interval), true)
+        }
+      }
+    }
+  })
+
+  it('labels each source-bound indicator on both charts', () => {
+    const expected: Array<[MarketIndicatorId, string]> = [
+      ['aggregated-liquidations', 'Aggregated Liquidations · Binance data'],
+      ['liquidation-levels', 'Liquidation Levels · Hyperliquid data'],
+      ['stop-loss-levels', 'Stop Loss Levels · Hyperliquid data'],
+      ['take-profit-levels', 'Take Profit Levels · Hyperliquid data'],
+      ['rolling-vwap-distance', 'Rolling VWAP Distance'],
+    ]
+    for (const exchange of MARKET_EXCHANGES) {
+      for (const interval of CANDLE_INTERVALS) {
+        const options = buildMarketIndicatorOptions(interval)
+        for (const [indicatorId, label] of expected) {
+          assert.equal(
+            options.find((item) => item.value === indicatorId)?.label,
+            label,
+            `${indicatorId} label on ${exchange}`,
+          )
+          assert.equal(marketIndicatorListLabel(indicatorId), label)
+        }
+      }
+    }
+  })
+
+  it('keeps Rolling VWAP Distance free of a data-source suffix', () => {
+    // The pane computes its own Rolling VWAP from the chart's own candles.
+    assert.equal(indicatorDataSource('rolling-vwap-distance'), null)
+    assert.equal(indicatorDataSourceLabel('rolling-vwap-distance'), null)
+  })
+
+  it('keeps every data path exchange-scoped even though availability is not', () => {
+    assert.deepEqual(MARKET_INDICATOR_DATA_SOURCE, {
+      'liquidation-levels': 'hyperliquid',
+      'stop-loss-levels': 'hyperliquid',
+      'take-profit-levels': 'hyperliquid',
+      'aggregated-liquidations': 'binance',
+    })
   })
 })
 

@@ -986,11 +986,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     dispose: () => void
   } | null>(null)
 
-  // Aggregated Liquidations is Binance USD-M data (`MARKET_INDICATOR_EXCHANGE_ONLY`)
-  // and is therefore unavailable on a Hyperliquid chart: no pane, no request.
-  const liquidationsEnabled =
-    activeIndicators.includes('aggregated-liquidations') &&
-    isIndicatorSupportedOnExchange('aggregated-liquidations', exchange)
+  // Aggregated Liquidations reads the Binance USD-M bucket store on either
+  // candle exchange (Issue #306): enabling it never depends on the chart's
+  // exchange, and the menu row labels the source `· Binance data`.
+  const liquidationsEnabled = activeIndicators.includes('aggregated-liquidations')
 
   /**
    * The liquidation event marks are Binance USD-M execution data, so the
@@ -1008,10 +1007,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   /**
    * Live price-level profiles (Liquidation / Stop Loss / Take Profit): three
-   * Hyperliquid-only opt-in indicators that share one render, index, settings
-   * and interaction scaffold. Each owns its settings record and (for the two
-   * trigger-order kinds) one channel of the shared TPSL socket. Visual state
-   * only; no book or order data enters React state.
+   * opt-in indicators that share one render, index, settings and interaction
+   * scaffold. Their data is the MarketLens Hyperliquid L4 feed on either candle
+   * exchange (Issue #306), labelled `· Hyperliquid data` in the menu. Each owns
+   * its settings record and (for the two trigger-order kinds) one channel of the
+   * shared TPSL socket. Visual state only; no book or order data enters React
+   * state.
    */
   const [priceLevelSettings, setPriceLevelSettings] = useState<
     Record<PriceLevelKind, LiquidationLevelsSettings>
@@ -1039,17 +1040,9 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     'stop-loss': activeIndicators.includes('stop-loss-levels'),
     'take-profit': activeIndicators.includes('take-profit-levels'),
   }
-  const priceLevelSupported: Record<PriceLevelKind, boolean> = {
-    liquidation:
-      priceLevelEnabled.liquidation &&
-      isIndicatorSupportedOnExchange('liquidation-levels', exchange),
-    'stop-loss':
-      priceLevelEnabled['stop-loss'] &&
-      isIndicatorSupportedOnExchange('stop-loss-levels', exchange),
-    'take-profit':
-      priceLevelEnabled['take-profit'] &&
-      isIndicatorSupportedOnExchange('take-profit-levels', exchange),
-  }
+  // Availability is exchange-independent: an enabled profile always paints from
+  // the MarketLens feed, on a Binance or a Hyperliquid chart alike.
+  const priceLevelSupported: Record<PriceLevelKind, boolean> = priceLevelEnabled
   const liquidationLevelSupported = priceLevelSupported.liquidation
   const stopLossLevelSupported = priceLevelSupported['stop-loss']
   const takeProfitLevelSupported = priceLevelSupported['take-profit']
@@ -1415,7 +1408,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       isOverlayIndicatorSelectionRendered(current, {
         activeIndicators,
         interval,
-        exchange,
         loadedVwapLevel: loaded?.interval === interval ? loaded.level : null,
         loadedVwapInterval: loaded?.interval ?? null,
         rollingVwapInstances,
@@ -1423,7 +1415,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         ? current
         : null,
     )
-  }, [activeIndicators, exchange, interval, rollingVwapInstances])
+  }, [activeIndicators, interval, rollingVwapInstances])
 
   /**
    * Temporary selection feedback: the selected overlay lines are stroked wider
@@ -3081,7 +3073,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           priceLevels: PRICE_LEVEL_HIT_ORDER.map((kind) => ({
             kind,
             enabled: priceLevelSupportedRef.current[kind],
-            exchange: activeExchangeRef.current,
             settings: priceLevelSettingsRef.current[kind],
             index: priceLevelIndexFor(kind),
           })),
@@ -3319,8 +3310,8 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   /**
    * A hover or settings surface may not outlive its profile: hiding a kind
-   * (toggle off, unsupported exchange) hides its readout and closes its dialog
-   * without writing state during a render-synchronisation effect.
+   * (toggle off) hides its readout and closes its dialog without writing state
+   * during a render-synchronisation effect.
    */
   const visibleHoveredPriceLevel =
     hoveredPriceLevel !== null && priceLevelSupported[hoveredPriceLevel.kind]
@@ -5055,7 +5046,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       : null
   const liquidationLevelsNotice = describeLiquidationLevelsStatus({
     enabled: priceLevelEnabled.liquidation,
-    exchange,
     status: liquidationLevelsFeedState,
   })
   const tpslNotices = (['stop-loss', 'take-profit'] as const)
@@ -5063,7 +5053,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       describeTpslPriceLevelStatus({
         kind,
         enabled: priceLevelEnabled[kind],
-        exchange,
         status: tpslFeedState,
       }),
     )

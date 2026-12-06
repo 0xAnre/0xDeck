@@ -269,7 +269,7 @@ availability matrix is what the panel and the notices follow:
 | Rolling VWAP | 1m–1w | window bars + `minBars`, per instance |
 | Anchored VWAP | 1m–1w (tool) | anchor bar must be inside loaded history |
 | RSI | 1m–1w | candles already loaded; never fetches |
-| Aggregated Liquidations | 1m–1w | one bucket request per loaded window; no warmup; the bucket window is capped at 20 000 slots and Binance-only |
+| Aggregated Liquidations | 1m–1w | one bucket request per loaded window; no warmup; the bucket window is capped at 20 000 slots and always reads the Binance USD-M store on either chart exchange (source-labelled) |
 | Liquidation Event Marks | 1m–1w | Binance USD-M only; no candle warmup; the event walk is capped at 12 pages × 1 000 = 12 000 events |
 | FRVP | any chart interval (`selectionInterval`) | provider must serve the selection range; older than the provider horizon ⇒ explicit unavailable notice |
 

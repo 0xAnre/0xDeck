@@ -1,6 +1,11 @@
 import { useMemo } from 'react'
 import { useWidgetSettingsRegistration } from '@/hooks/useWidgetSettingsRegistration'
-import { buildMarketIndicatorOptions, indicatorExchangeRequirementLabel, isIndicatorSupportedOnExchange, type MarketIndicatorId } from '@/market/indicators'
+import {
+  buildMarketIndicatorOptions,
+  indicatorExchangeRequirementLabel,
+  isIndicatorSupportedOnExchange,
+  type MarketIndicatorId,
+} from '@/market/indicators'
 import type { ChartObjectSettingsTarget } from '@/market/chartObjectSettingsTypes'
 import type { FixedRangeVolumeProfileInstance } from '@/market/fixedRangeVolumeProfileInstances'
 import type { LineChartStrokeStyle, LineChartStrokeWidth } from '@/market/lineChartStroke'
@@ -136,6 +141,10 @@ export function useMarketWidgetSettings(args: UseMarketWidgetSettingsArgs) {
       marketInterval,
       onMarketIntervalChange,
       marketIndicators: headerSettings.indicators ? marketIndicators : undefined,
+      // Source-labelled indicators are offered on both candle exchanges and only
+      // state their feed (`· Binance data` / `· Hyperliquid data`, Issue #306).
+      // Liquidation Event Marks stay a Binance USD-M overlay (Issue #292), so
+      // that one row is explicitly unavailable on the other venue.
       marketIndicatorOptions: headerSettings.indicators
         ? buildMarketIndicatorOptions(marketInterval)
             .filter((option) => option.value !== 'rolling-vwap')
@@ -143,9 +152,6 @@ export function useMarketWidgetSettings(args: UseMarketWidgetSettingsArgs) {
               if (isIndicatorSupportedOnExchange(option.value, marketExchange)) {
                 return option
               }
-              // Exchange-scoped data (the MarketLens Hyperliquid liquidation
-              // book) is explicitly unavailable on another exchange instead of
-              // silently rendering nothing or borrowing the other venue's name.
               const requirement = indicatorExchangeRequirementLabel(option.value)
               return {
                 ...option,

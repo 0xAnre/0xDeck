@@ -65,6 +65,20 @@ Granularity means "what the user can style independently", not the number of ren
 
 **Fixed / semantic geometry-less data overlays (MUST).** A fixed/semantic overlay whose individual marks are data, not editable objects, exposes its settings from the header gear only and has no on-chart single-click selection, double-click target, drag, resize, lock or delete. Today that is exactly two objects: **Position Markers** (series markers) and **Liquidation Event Marks** (#292, one draw-only horizontal mark per executed liquidation). Justification: selecting a per-event mark would create an object the user can select but cannot move, edit or delete, and the Issue explicitly forbids treating an event as an editable chart object. Consequence: there is no on-chart settings entry and no selection halo; the header gear is the only settings surface, and a click or double click on the marks never selects, opens settings or blocks pan/zoom. This exception is scoped to objects with **no hit-testable geometry** — any chart object that does own geometry MUST still implement the shared `ChartObjectSettingsTarget` entry for both the gear and the on-chart double click.
 
+**Data-source labelling (MUST).** An indicator whose numbers do not come from the chart's own
+candles states that source on **every** chart: the menu row (and its gear label) always carries the
+suffix, whatever exchange the candles are from, and the chart exchange never disables or hides the
+row. Only the interval can disable an indicator. The data path stays exactly as scoped by the
+indicator, with no cross-exchange fetch and no synthetic values.
+
+| Indicator | Availability | Label (both charts) | Data path |
+|-----------|--------------|---------------------|-----------|
+| Aggregated Liquidations | Binance and Hyperliquid charts | `Aggregated Liquidations · Binance data` | Binance USD-M bucket store only |
+| Liquidation Levels | Binance and Hyperliquid charts | `Liquidation Levels · Hyperliquid data` | MarketLens Hyperliquid L4 `liquidations` |
+| Stop Loss Levels | Binance and Hyperliquid charts | `Stop Loss Levels · Hyperliquid data` | MarketLens Hyperliquid L4 `tpsl/stop_losses` |
+| Take Profit Levels | Binance and Hyperliquid charts | `Take Profit Levels · Hyperliquid data` | MarketLens Hyperliquid L4 `tpsl/take_profits` |
+| Rolling VWAP Distance | Binance and Hyperliquid charts | `Rolling VWAP Distance` (no suffix) | The chart's own candles |
+
 **No new category (MUST).** A new chart object reuses one of these four categories. If it genuinely needs a fifth (for example a new fixed semantic accent), update this matrix in the same PR and state the reason; do not invent an object type with a partial set of capabilities.
 
 ---
@@ -603,9 +617,13 @@ verified live schema and provenance are in
   opens `LiquidationLevelsSettingsDialog`, and outside click / `Esc` release the selection. Hover uses
   `chart.subscribeCrosshairMove` and only reads state, so pan/zoom/crosshair/drawing tools are
   untouched.
-- **Exchange scope.** The feed is Hyperliquid BTC data. On Binance the menu row is disabled with
-  "Hyperliquid only" wording, no socket is opened, and a panel that still has the indicator selected
-  shows an explicit unavailable notice instead of drawing foreign data.
+- **Chart availability and source label.** The feed is Hyperliquid BTC data, and the three profiles
+  are offered and paint on **both** candle exchanges (Issue #306): the chart exchange never disables,
+  hides or gates a profile. The menu row and its gear always carry the unconditional source suffix
+  (`Liquidation Levels · Hyperliquid data`, and the same for Stop Loss / Take Profit Levels), so a
+  Binance chart states that the numbers are Hyperliquid L4 data instead of drawing them as Binance
+  values. There is no exchange-unavailable notice and no other data path: the profile still reads
+  the MarketLens L4 feed on either chart.
 
 ## Liquidation event marks (#292, MUST)
 

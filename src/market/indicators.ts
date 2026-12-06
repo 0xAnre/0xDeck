@@ -166,25 +166,45 @@ export function isIndicatorSupportedOnInterval(
 }
 
 /**
- * Indicators whose data is bound to one exchange.
+ * Exchange that supplies an indicator's data when it is not the chart's own
+ * candles (Issue #306).
  *
- * The liquidation-level profiles are MarketLens' Hyperliquid L4 book: they must
- * never render on a Binance chart as if the numbers belonged to Binance, so the
- * menu shows an explicit unavailable state there instead of a toggle.
+ * The source never gates availability: every one of these indicators is offered
+ * and works on either candle exchange. The record only supplies the explicit
+ * `· Binance data` / `· Hyperliquid data` label suffix, so the user always knows
+ * which feed the numbers belong to instead of the chart silently pretending the
+ * values came from its own exchange.
  *
- * Aggregated Liquidations is Binance USD-M `forceOrder` data (Issue #300): it
- * must not draw Binance bars on Hyperliquid candles either, so it is marked
- * Binance-only and the panel also gates its data path on this marker. The
- * liquidation event marks are the mirror image: they are real Binance USD-M
- * `forceOrder` executions, so they never render on a Hyperliquid chart.
+ *  - `aggregated-liquidations` reads the Binance USD-M bucket store.
+ *  - the three live price-level profiles read the MarketLens Hyperliquid L4 feed.
+ *
+ * Rolling VWAP Distance is intentionally absent: it computes its own centre from
+ * the chart's candles, so it carries no source suffix on either exchange.
+ * Liquidation Event Marks are also absent: they are a Binance-only overlay
+ * (Issue #292), so `MARKET_INDICATOR_EXCHANGE_ONLY` keeps that row unavailable
+ * on a Hyperliquid chart instead of labelling a feed that never runs there.
  */
-export const MARKET_INDICATOR_EXCHANGE_ONLY: Partial<
+export const MARKET_INDICATOR_DATA_SOURCE: Partial<
   Record<MarketIndicatorId, MarketExchange>
 > = {
   'liquidation-levels': 'hyperliquid',
   'stop-loss-levels': 'hyperliquid',
   'take-profit-levels': 'hyperliquid',
   'aggregated-liquidations': 'binance',
+}
+
+/**
+ * Indicators whose data is bound to one exchange (Issue #292).
+ *
+ * The liquidation event marks are real Binance USD-M `forceOrder` executions, so
+ * they never render on a Hyperliquid chart: the menu shows an explicit
+ * unavailable state there and the panel never starts their buffer, relay or walk.
+ * Issue #306 removed the exchange gate for the source-labelled indicators above
+ * (their labels state the feed on both charts); this map is event-marks only.
+ */
+export const MARKET_INDICATOR_EXCHANGE_ONLY: Partial<
+  Record<MarketIndicatorId, MarketExchange>
+> = {
   'liquidation-event-marks': 'binance',
 }
 
@@ -211,10 +231,35 @@ export function indicatorExchangeRequirementLabel(
   return required === 'hyperliquid' ? 'Hyperliquid only' : 'Binance only'
 }
 
+/** Feed an indicator reads, or `null` when it derives from the chart's candles. */
+export function indicatorDataSource(
+  indicatorId: MarketIndicatorId,
+): MarketExchange | null {
+  return MARKET_INDICATOR_DATA_SOURCE[indicatorId] ?? null
+}
+
+/** Always-visible data-source suffix, or `null` for chart-derived indicators. */
+export function indicatorDataSourceLabel(indicatorId: MarketIndicatorId): string | null {
+  const source = indicatorDataSource(indicatorId)
+  if (source === null) return null
+  return source === 'hyperliquid' ? 'Hyperliquid data' : 'Binance data'
+}
+
+/**
+ * Label used wherever an indicator is listed or enabled: its name plus the
+ * data-source suffix. The suffix is identical on Binance and Hyperliquid charts
+ * because it names the feed, not the candle exchange.
+ */
+export function marketIndicatorListLabel(indicatorId: MarketIndicatorId): string {
+  const label = MARKET_INDICATOR_DEFINITIONS[indicatorId].label
+  const source = indicatorDataSourceLabel(indicatorId)
+  return source === null ? label : `${label} · ${source}`
+}
+
 export function buildMarketIndicatorOptions(interval: CandleInterval): MarketIndicatorOption[] {
   return MARKET_INDICATOR_IDS.map((id) => ({
     value: id,
-    label: MARKET_INDICATOR_DEFINITIONS[id].label,
+    label: marketIndicatorListLabel(id),
     disabled: !isIndicatorSupportedOnInterval(id, interval),
   }))
 }

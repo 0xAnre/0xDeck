@@ -26,13 +26,18 @@ const NOW_SECONDS = 1_795_000_000 - (1_795_000_000 % BAR_SECONDS)
 const PANEL_A = 'btc-perpetual-chart-aaa111'
 const PANEL_B = 'btc-perpetual-chart-bbb222'
 
-function candles(count: number, beforeSeconds?: number) {
+function candles(
+  count: number,
+  beforeSeconds?: number,
+  exchange: 'binance' | 'hyperliquid' = 'binance',
+) {
+  const symbol = exchange === 'hyperliquid' ? 'BTC' : 'BTCUSDT'
   const lastOpen = beforeSeconds === undefined ? NOW_SECONDS : beforeSeconds - BAR_SECONDS
   return Array.from({ length: count }, (_, index) => {
     const time = lastOpen - (count - 1 - index) * BAR_SECONDS
     const close = 80_000 + (index % 50)
     return {
-      symbol: 'BTCUSDT',
+      symbol,
       interval: INTERVAL,
       time,
       open: close - 10,
@@ -98,6 +103,10 @@ test('15m: one shared bucket window per loaded window, no event walk', async ({ 
   await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     const url = new URL(route.request().url())
     const path = url.pathname
+    // Candle endpoints follow the chart exchange; the liquidation bucket store
+    // is always the Binance USD-M one, whatever the chart exchange is.
+    const exchange = path.includes('/hyperliquid/') ? 'hyperliquid' : 'binance'
+    const symbol = exchange === 'hyperliquid' ? 'BTC' : 'BTCUSDT'
     const json = (body: unknown) =>
       route.fulfill({
         status: 200,
@@ -110,20 +119,20 @@ test('15m: one shared bucket window per loaded window, no event walk', async ({ 
     }
     if (path.endsWith('/klines/daily-context')) {
       return json({
-        exchange: 'binance',
-        symbol: 'BTCUSDT',
+        exchange,
+        symbol,
         interval: INTERVAL,
-        candles: candles(240),
+        candles: candles(240, undefined, exchange),
         available_from: null,
       })
     }
     if (path.endsWith('/klines/history')) {
       const before = Number(url.searchParams.get('before') ?? NOW_SECONDS)
       return json({
-        exchange: 'binance',
-        symbol: 'BTCUSDT',
+        exchange,
+        symbol,
         interval: INTERVAL,
-        candles: candles(240, before),
+        candles: candles(240, before, exchange),
         available_from: null,
       })
     }
@@ -268,5 +277,154 @@ test('15m: one shared bucket window per loaded window, no event walk', async ({ 
       `liquidations/history=0 ` +
       `bucket requests=${bucketRequests.length} windows=${byWindow.size} ` +
       `market requests=${requestCount()}`,
+  )
+})
+
+/**
+ * Issue #306: Aggregated Liquidations is offered on a Hyperliquid chart, and its
+ * data path is unchanged — the pane still reads only the Binance USD-M bucket
+ * store. It never opens a Hyperliquid liquidation read or a `liquidations`
+ * socket, and its menu row states the source on that chart.
+ */
+test('hyperliquid chart: Aggregated Liquidations reads only Binance buckets', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  await page.addInitScript(`(() => {
+    localStorage.setItem('0xdeck-workspace', JSON.stringify({
+      version: 2,
+      activeWorkspaceId: 'ws-hyperliquid',
+      workspaces: [{
+        id: 'ws-hyperliquid',
+        activePanels: ['${PANEL_A}'],
+        layout: [{ i: '${PANEL_A}', x: 0, y: 0, w: 36, h: 18, minW: 9, minH: 10 }],
+        gridVersion: 3,
+      }],
+    }))
+    localStorage.setItem('0xdeck-widget-market-exchanges', JSON.stringify({
+      '${PANEL_A}': 'hyperliquid',
+    }))
+    localStorage.setItem('0xdeck-widget-market-intervals', JSON.stringify({
+      '${PANEL_A}': '${INTERVAL}',
+    }))
+    localStorage.setItem('0xdeck-widget-market-indicators', JSON.stringify({
+      '${PANEL_A}': ['aggregated-liquidations'],
+    }))
+  })()`)
+
+  const marketRequests: string[] = []
+  const bucketRequests: string[] = []
+  page.on('request', (request) => {
+    const url = request.url()
+    if (!url.includes('/api/market/')) return
+    const path = url.replace(/^https?:\/\/[^/]+/, '')
+    marketRequests.push(path)
+    if (path.includes('/liquidations/buckets')) bucketRequests.push(path)
+  })
+
+  const sockets: string[] = []
+  await page.routeWebSocket(/\/api\/ws\//, (socket) => {
+    sockets.push(socket.url().replace(/^ws:\/\/[^/]+/, ''))
+  })
+
+  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const exchange = path.includes('/hyperliquid/') ? 'hyperliquid' : 'binance'
+    const symbol = exchange === 'hyperliquid' ? 'BTC' : 'BTCUSDT'
+    const json = (body: unknown) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      })
+
+    if (path === '/api/health') {
+      return json({ status: 'ok', parquet_folder: '/data' })
+    }
+    if (path.endsWith('/klines/daily-context')) {
+      return json({
+        exchange,
+        symbol,
+        interval: INTERVAL,
+        candles: candles(240, undefined, exchange),
+        available_from: null,
+      })
+    }
+    if (path.endsWith('/klines/history')) {
+      const before = Number(url.searchParams.get('before') ?? NOW_SECONDS)
+      return json({
+        exchange,
+        symbol,
+        interval: INTERVAL,
+        candles: candles(240, before, exchange),
+        available_from: null,
+      })
+    }
+    if (path.endsWith('/liquidations/history')) {
+      // Must never be requested by the pane. Mocked as a valid empty page so
+      // the assertion, not an HTTP error, reports the regression.
+      return json({
+        exchange: 'binance',
+        symbol: 'BTCUSDT',
+        events: [],
+        has_more: false,
+        next_before: null,
+        next_before_id: null,
+      })
+    }
+    if (path.endsWith('/liquidations/buckets')) {
+      return json({
+        exchange: 'binance',
+        symbol: 'BTCUSDT',
+        interval: INTERVAL,
+        buckets: [],
+        truncated: false,
+      })
+    }
+    return route.fulfill({ status: 503, body: 'not mocked' })
+  })
+
+  await page.goto('/')
+  await expect(page.getByTestId('btc-perp-chart').first()).toHaveAttribute(
+    'aria-hidden',
+    'false',
+    { timeout: 60_000 },
+  )
+  await page.waitForTimeout(1_500)
+
+  // The indicator is offered on the Hyperliquid chart and its row states the
+  // Binance data source.
+  await page.locator(`#${PANEL_A}-indicators`).click()
+  const row = page
+    .getByRole('menu')
+    .getByText('Aggregated Liquidations · Binance data', { exact: true })
+    .locator('xpath=../..')
+  await expect(row).toBeVisible()
+  await expect(row.getByRole('menuitem', { name: /Show object|Hide object/ })).toBeEnabled()
+  await page.keyboard.press('Escape')
+
+  // One Binance bucket path, no event walk, no Hyperliquid liquidation read and
+  // no `liquidations` socket on a Hyperliquid chart.
+  expect(bucketRequests.length).toBeGreaterThanOrEqual(1)
+  for (const url of bucketRequests) {
+    expect(url).toContain('/market/binance/usdm/btcusdt/liquidations/buckets')
+    expect(url).not.toContain('/hyperliquid/')
+  }
+  expect(
+    marketRequests.filter((url) => url.includes('/liquidations/history')),
+  ).toHaveLength(0)
+  expect(
+    marketRequests.filter(
+      (url) => url.includes('/hyperliquid/') && url.includes('liquidations'),
+    ),
+  ).toHaveLength(0)
+  expect(sockets.filter((url) => url.endsWith('liquidations'))).toHaveLength(0)
+  expect(sockets.filter((url) => url.includes(`kline.${INTERVAL}`)).length).toBe(1)
+
+  console.log(
+    `[hyperliquid liquidations] sockets=${sockets.length} ` +
+      `bucket requests=${bucketRequests.length} ` +
+      `market requests=${marketRequests.length}`,
   )
 })
