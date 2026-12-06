@@ -27,8 +27,10 @@ import {
 import {
   RSI_OVERBOUGHT_LINE_COLOR,
   RSI_OVERSOLD_LINE_COLOR,
+  rsiNeutralBandLineColor,
   toRsiLineData,
   toRsiLineDataPoint,
+  type RsiNeutralBandRenderContext,
 } from './rsiLineColors.ts'
 import type { MarketCandle } from './types.ts'
 
@@ -114,16 +116,20 @@ export type RsiChartPaneBundle = {
   oversoldFillSeries: ISeriesApi<'Baseline'>
   priceLines: RsiLevelPriceLines
   settings: RsiSettings
-}
-
-function rsiLineColor(): string {
-  const line = MARKET_STYLE_DEFAULTS.primaryLine
-  return marketStyleColorWithOpacity(line.color, line.opacityPercent)
-}
-
-function rsiLevelColor(): string {
-  const level = MARKET_STYLE_DEFAULTS.secondaryLine
-  return marketStyleColorWithOpacity(level.color, level.opacityPercent)
+  /**
+   * RSI-line presentation colour before the fixed neutral-band fade. Kept so a
+   * later presentation-only change can recompute the faded series colour
+   * without re-sending history.
+   */
+  lineColor: string
+  /** RSI-line presentation opacity percent before the fixed band fade. */
+  lineOpacityPercent: number
+  /**
+   * Resolved theme tokens for the fixed in-band contrast floor. Computed at
+   * render time from the active theme, never persisted; absent in pure callers
+   * that only exercise the fade.
+   */
+  renderContext?: RsiNeutralBandRenderContext
 }
 
 /** Semantic threshold color folded with the fixed fill opacity. */
@@ -202,10 +208,19 @@ function createLevelPriceLines(
   series: ISeriesApi<'Line'>,
   settings: RsiSettings,
 ): RsiLevelPriceLines {
-  const color = rsiLevelColor()
+  // Each level line takes the same fixed semantic colour as its wash and its
+  // out-of-band line points: green overbought, red oversold.
   return {
-    overbought: createLevelPriceLine(series, settings.overbought, color),
-    oversold: createLevelPriceLine(series, settings.oversold, color),
+    overbought: createLevelPriceLine(
+      series,
+      settings.overbought,
+      RSI_OVERBOUGHT_LINE_COLOR,
+    ),
+    oversold: createLevelPriceLine(
+      series,
+      settings.oversold,
+      RSI_OVERSOLD_LINE_COLOR,
+    ),
   }
 }
 
@@ -222,6 +237,7 @@ export function createRsiChartPane(
   chart: IChartApi,
   settings: RsiSettings,
   rememberedShare: number | null = null,
+  renderContext?: RsiNeutralBandRenderContext,
 ): RsiChartPaneBundle {
   const sanitized = sanitizeRsiSettings(settings)
   // Measure the other panes before adding this one: `chart.addPane()` appends a
@@ -234,8 +250,16 @@ export function createRsiChartPane(
       rememberedShare ?? RSI_PANE_HEIGHT_SHARE,
     ),
   )
+  const lineDefault = MARKET_STYLE_DEFAULTS.primaryLine
   const series = pane.addSeries(LineSeries, {
-    color: rsiLineColor(),
+    // In-band points omit a per-point color, so the series color is the faded
+    // neutral-band stroke; outside the band each point carries the full
+    // semantic threshold color.
+    color: rsiNeutralBandLineColor(
+      lineDefault.color,
+      lineDefault.opacityPercent,
+      renderContext,
+    ),
     lineWidth: 1,
     priceLineVisible: false,
     lastValueVisible: true,
@@ -274,7 +298,29 @@ export function createRsiChartPane(
     oversoldFillSeries,
     priceLines: createLevelPriceLines(series, sanitized),
     settings: sanitized,
+    lineColor: lineDefault.color,
+    lineOpacityPercent: lineDefault.opacityPercent,
+    renderContext,
   }
+}
+
+/**
+ * Re-apply the fixed in-band treatment after a theme change. The series base
+ * colour is the only thing that moves; every threshold point keeps its full
+ * semantic colour and no history is re-sent.
+ */
+export function applyRsiPaneRenderContext(
+  bundle: RsiChartPaneBundle,
+  renderContext: RsiNeutralBandRenderContext,
+): void {
+  bundle.renderContext = renderContext
+  bundle.series.applyOptions({
+    color: rsiNeutralBandLineColor(
+      bundle.lineColor,
+      bundle.lineOpacityPercent,
+      renderContext,
+    ),
+  })
 }
 
 /** Update the overbought/oversold reference lines. */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { BaselineSeries, LineSeries } from 'lightweight-charts'
+import { BaselineSeries, LineSeries, LineStyle } from 'lightweight-charts'
 import type {
   AutoscaleInfoProvider,
   BaselineStyleOptions,
@@ -9,6 +9,7 @@ import type {
   PriceLineOptions,
 } from 'lightweight-charts'
 import {
+  applyRsiPaneRenderContext,
   applyRsiPaneSettings,
   clearRsiPaneData,
   computeRsiPaneStretchFactor,
@@ -26,10 +27,13 @@ import {
 import { computeWilderRsi, type RsiSettings } from './rsi.ts'
 import { resolveChartPaneRolePane } from './chartPaneRoles.ts'
 import {
+  RSI_NEUTRAL_BAND_LINE_OPACITY_PERCENT,
   RSI_OVERBOUGHT_LINE_COLOR,
   RSI_OVERSOLD_LINE_COLOR,
+  rsiNeutralBandLineColor,
 } from './rsiLineColors.ts'
-import { marketStyleColorWithOpacity } from './marketStylePalette.ts'
+import { MARKET_STYLE_DEFAULTS, marketStyleColorWithOpacity } from './marketStylePalette.ts'
+import { applyMarketIndicatorPresentationToBundle } from './marketIndicatorPresentationApply.ts'
 import type { MarketCandle } from './types.ts'
 
 type FakeLinePoint = { time: number; value: number; color?: string }
@@ -239,6 +243,12 @@ const CANDLE_BASELINE = 2
 /** Stretch factor the RSI pane opens with on a fresh chart. */
 const DEFAULT_STRETCH_FACTOR = computeRsiPaneStretchFactor(CANDLE_BASELINE)
 
+/** Series colour of the in-band stroke: primary line colour at the fixed fade. */
+const DEFAULT_IN_BAND_COLOR = rsiNeutralBandLineColor(
+  MARKET_STYLE_DEFAULTS.primaryLine.color,
+  MARKET_STYLE_DEFAULTS.primaryLine.opacityPercent,
+)
+
 function assertShare(actual: number, expected: number, message?: string): void {
   assert.ok(
     Math.abs(actual - expected) < 1e-9,
@@ -322,6 +332,93 @@ describe('createRsiChartPane', () => {
       assert.deepEqual(provider(() => null), {
         priceRange: { minValue: 5, maxValue: 95 },
       })
+    }
+  })
+
+  it('paints the line at the fixed neutral-band fade by default', () => {
+    const harness = makeChart()
+    const bundle = createRsiChartPane(harness.chart, DEFAULTS)
+
+    assert.equal(harness.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
+    assert.equal(harness.createdSeriesOptions().color, 'rgba(212, 212, 212, 0.6)')
+    assert.equal(bundle.lineColor, MARKET_STYLE_DEFAULTS.primaryLine.color)
+    assert.equal(bundle.lineOpacityPercent, MARKET_STYLE_DEFAULTS.primaryLine.opacityPercent)
+    assert.equal(RSI_NEUTRAL_BAND_LINE_OPACITY_PERCENT, 60)
+  })
+
+  it('applies the fixed theme contrast floor and recomputes it on a theme change', () => {
+    const dark = makeChart()
+    createRsiChartPane(dark.chart, DEFAULTS, null, {
+      backgroundColor: 'rgb(0, 0, 0)',
+      foregroundColor: 'rgb(250, 250, 250)',
+    })
+    assert.equal(dark.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
+
+    const cream = makeChart()
+    const creamBundle = createRsiChartPane(cream.chart, DEFAULTS, null, {
+      backgroundColor: 'rgb(253, 246, 227)',
+      foregroundColor: 'rgb(47, 36, 28)',
+    })
+    assert.notEqual(cream.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
+    assert.deepEqual(creamBundle.renderContext, {
+      backgroundColor: 'rgb(253, 246, 227)',
+      foregroundColor: 'rgb(47, 36, 28)',
+    })
+
+    // A theme change only re-applies the in-band series colour: no history is re-sent.
+    const setDataBefore = cream.seriesBundle.setDataCalls.length
+    applyRsiPaneRenderContext(creamBundle, {
+      backgroundColor: 'rgb(0, 0, 0)',
+      foregroundColor: 'rgb(250, 250, 250)',
+    })
+    assert.equal(cream.seriesBundle.applyOptionsCalls.at(-1)?.color, DEFAULT_IN_BAND_COLOR)
+    assert.equal(cream.seriesBundle.setDataCalls.length, setDataBefore)
+  })
+
+  it('paints the overbought side green and the oversold side red across wash, level line and points', () => {
+    const harness = makeChart()
+    const bundle = createRsiChartPane(harness.chart, DEFAULTS)
+    const created = harness.createdSeries()
+    const overboughtWash = created[1].options as BaselineStyleOptions
+    const oversoldWash = created[2].options as BaselineStyleOptions
+    const [overboughtLine, oversoldLine] = harness.seriesBundle.createdPriceLines
+
+    assert.equal(RSI_OVERBOUGHT_LINE_COLOR, '#22C55E')
+    assert.equal(RSI_OVERSOLD_LINE_COLOR, '#EF4444')
+
+    // Level lines follow the same side colour as their wash.
+    assert.equal(overboughtLine.options.color, RSI_OVERBOUGHT_LINE_COLOR)
+    assert.equal(oversoldLine.options.color, RSI_OVERSOLD_LINE_COLOR)
+
+    // The wash opacity sits on the threshold-adjacent stop.
+    assert.equal(
+      overboughtWash.topFillColor2,
+      marketStyleColorWithOpacity(
+        RSI_OVERBOUGHT_LINE_COLOR,
+        RSI_THRESHOLD_FILL_OPACITY_PERCENT,
+      ),
+    )
+    assert.equal(
+      oversoldWash.bottomFillColor1,
+      marketStyleColorWithOpacity(
+        RSI_OVERSOLD_LINE_COLOR,
+        RSI_THRESHOLD_FILL_OPACITY_PERCENT,
+      ),
+    )
+
+    // Out-of-band line segments carry the full semantic colour, matching the
+    // wash and level line for the same side.
+    setRsiPaneHistoryData(bundle, risingCandles(20))
+    const overboughtPoints = harness.seriesBundle.setDataCalls.at(-1) ?? []
+    assert.ok(overboughtPoints.length > 0)
+    for (const point of overboughtPoints) {
+      assert.equal(point.color, RSI_OVERBOUGHT_LINE_COLOR)
+    }
+    setRsiPaneHistoryData(bundle, fallingCandles(20))
+    const oversoldPoints = harness.seriesBundle.setDataCalls.at(-1) ?? []
+    assert.ok(oversoldPoints.length > 0)
+    for (const point of oversoldPoints) {
+      assert.equal(point.color, RSI_OVERSOLD_LINE_COLOR)
     }
   })
 
@@ -471,7 +568,7 @@ describe('RSI pane data', () => {
     ])
   })
 
-  it('keeps the series line color for history points between the thresholds', () => {
+  it('keeps in-band history points on the faded series color', () => {
     const harness = makeChart()
     const bundle = createRsiChartPane(harness.chart, DEFAULTS)
     setRsiPaneHistoryData(bundle, oscillatingCandles(30))
@@ -484,6 +581,8 @@ describe('RSI pane data', () => {
       assert.ok(point.value > DEFAULTS.oversold && point.value < DEFAULTS.overbought)
       assert.equal('color' in point, false)
     }
+    // No per-point colour means the pane's faded series colour paints them.
+    assert.equal(harness.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
   })
 
   it('recolors the already-loaded line when only the thresholds change', () => {
@@ -504,9 +603,12 @@ describe('RSI pane data', () => {
       thresholdGlow: true,
     })
     setRsiPaneHistoryData(bundle, history)
-    const redPoints = harness.seriesBundle.setDataCalls.at(-1) ?? []
-    assert.deepEqual(pointColors(redPoints), [
-      ...Array.from({ length: redPoints.length }, () => RSI_OVERBOUGHT_LINE_COLOR),
+    const overboughtPoints = harness.seriesBundle.setDataCalls.at(-1) ?? []
+    assert.deepEqual(pointColors(overboughtPoints), [
+      ...Array.from(
+        { length: overboughtPoints.length },
+        () => RSI_OVERBOUGHT_LINE_COLOR,
+      ),
     ])
 
     applyRsiPaneSettings(bundle, {
@@ -516,9 +618,9 @@ describe('RSI pane data', () => {
       thresholdGlow: true,
     })
     setRsiPaneHistoryData(bundle, history)
-    const greenPoints = harness.seriesBundle.setDataCalls.at(-1) ?? []
-    assert.deepEqual(pointColors(greenPoints), [
-      ...Array.from({ length: greenPoints.length }, () => RSI_OVERSOLD_LINE_COLOR),
+    const oversoldPoints = harness.seriesBundle.setDataCalls.at(-1) ?? []
+    assert.deepEqual(pointColors(oversoldPoints), [
+      ...Array.from({ length: oversoldPoints.length }, () => RSI_OVERSOLD_LINE_COLOR),
     ])
   })
 
@@ -530,7 +632,7 @@ describe('RSI pane data', () => {
 
     const expected = computeWilderRsi(live, 14)
     const last = expected[expected.length - 1]
-    // The live point is overbought here, so it also carries the red override.
+    // The live point is overbought here, so it also carries the green override.
     assert.deepEqual(harness.seriesBundle.updateCalls, [
       { ...last, color: RSI_OVERBOUGHT_LINE_COLOR },
     ])
@@ -562,6 +664,50 @@ describe('RSI pane data', () => {
     const values = computeWilderRsi(live, 14)
     assert.deepEqual(update, values[values.length - 1])
     assert.equal('color' in update, false)
+    // The live point inherits the same faded series colour as history points.
+    assert.equal(harness.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
+  })
+
+  it('applies presentation colour and opacity to the in-band line without re-sending history', () => {
+    const harness = makeChart()
+    const bundle = createRsiChartPane(harness.chart, DEFAULTS)
+    setRsiPaneHistoryData(bundle, risingCandles(20))
+    const history = harness.seriesBundle.setDataCalls.at(-1) ?? []
+    const setDataCallsBefore = harness.seriesBundle.setDataCalls.length
+    const chartBundle = { rsi: bundle } as unknown as Parameters<
+      typeof applyMarketIndicatorPresentationToBundle
+    >[0]
+
+    applyMarketIndicatorPresentationToBundle(chartBundle, 'rsi', {
+      color: '#112233',
+      opacity: 50,
+      lineWidth: 2,
+      lineStyle: 'dotted',
+    })
+
+    // Presentation opacity and the fixed band fade multiply: 50 % * 60 % = 30 %.
+    assert.deepEqual(harness.seriesBundle.applyOptionsCalls.at(-1), {
+      color: 'rgba(17, 34, 51, 0.3)',
+      lineWidth: 2,
+      lineStyle: LineStyle.Dotted,
+    })
+    assert.equal(bundle.lineColor, '#112233')
+    assert.equal(bundle.lineOpacityPercent, 50)
+    // A presentation change is a series-option change only: the already-loaded
+    // line (including its full-opacity threshold points) is not re-sent.
+    assert.equal(harness.seriesBundle.setDataCalls.length, setDataCallsBefore)
+    assert.deepEqual(harness.seriesBundle.setDataCalls.at(-1), history)
+    for (const point of history) {
+      assert.equal(point.color, RSI_OVERBOUGHT_LINE_COLOR)
+    }
+
+    // Opacity-only follow-up keeps the presentation colour and re-folds the fade.
+    applyMarketIndicatorPresentationToBundle(chartBundle, 'rsi', { opacity: 25 })
+    assert.equal(
+      harness.seriesBundle.applyOptionsCalls.at(-1)?.color,
+      'rgba(17, 34, 51, 0.15)',
+    )
+    assert.equal(harness.seriesBundle.setDataCalls.length, setDataCallsBefore)
   })
 
   it('skips live updates while there are not enough candles for the period', () => {
