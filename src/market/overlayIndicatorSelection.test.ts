@@ -61,6 +61,8 @@ function renderState(
 ): OverlayIndicatorSelectionRenderState {
   return {
     activeIndicators: ['triple-ema', 'daily-vwap', 'rsi', 'aggregated-liquidations'],
+    // Aggregated Liquidations is Binance-only data (Issue #300).
+    exchange: 'binance',
     interval: '1h',
     loadedVwapLevel: 'daily',
     loadedVwapInterval: '1h',
@@ -207,6 +209,19 @@ describe('overlay indicator selection lifetime', () => {
       isOverlayIndicatorSelectionRendered(
         selection,
         renderState({ activeIndicators: ['triple-ema'] }),
+      ),
+      false,
+    )
+  })
+
+  it('clears the liquidations selection on a Hyperliquid chart', () => {
+    // Binance-only data: the pane does not exist on Hyperliquid candles, so a
+    // selection must not survive the exchange switch.
+    const selection: OverlayIndicatorSelectionTarget = { kind: 'aggregated-liquidations' }
+    assert.equal(
+      isOverlayIndicatorSelectionRendered(
+        selection,
+        renderState({ exchange: 'hyperliquid' }),
       ),
       false,
     )

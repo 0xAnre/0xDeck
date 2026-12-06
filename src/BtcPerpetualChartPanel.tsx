@@ -351,29 +351,14 @@ import {
 } from '@/market/mergeCandleHistoryBuffer'
 import { parseMarketCandlePayload } from '@/market/parseMarketCandle'
 import { candleIntervalDurationSeconds } from '@/market/candleIntervalDuration'
-import {
-  AGGREGATED_LIQUIDATIONS_CHANNEL,
-  bucketAggregatedLiquidationEvents,
-  filterAggregatedLiquidationBucketsToCandles,
-  parseAggregatedLiquidationEvent,
-  type AggregatedLiquidationEvent,
-} from '@/market/aggregatedLiquidations'
-import {
-  AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
-  AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES,
-  fetchAggregatedLiquidationsHistoryShared,
-  fillAggregatedLiquidationsGap,
-  mergeAggregatedLiquidationEvents,
-} from '@/market/aggregatedLiquidationsHistory'
+import { filterAggregatedLiquidationBucketsToCandles } from '@/market/aggregatedLiquidations'
 import {
   AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS,
   buildAggregatedLiquidationsBucketRequest,
   describeAggregatedLiquidationsBucketError,
   describeAggregatedLiquidationsBucketNotice,
-  describeAggregatedLiquidationsEventNotice,
   fetchAggregatedLiquidationsBuckets,
   nextAggregatedLiquidationsBucketsAfterError,
-  shouldUseAggregatedLiquidationBuckets,
   type AggregatedLiquidationsBucketsState,
 } from '@/market/aggregatedLiquidationsBuckets'
 import {
@@ -482,11 +467,6 @@ import {
   candleWindowOf,
   type CandleWindow,
 } from '@/market/candleWindow.ts'
-import {
-  applyLiquidationsGapFill,
-  shouldStartLiquidationsWalk,
-  type LiquidationsWalkCoverage,
-} from '@/market/liquidationsCoverage.ts'
 import { WidgetDataStateView } from '@/widgets/components/WidgetDataStateView'
 import type { WidgetDataNotReadyState } from '@/widgets/data/types'
 import type { WidgetInstanceProps } from '@/widgets/registry/types'
@@ -900,16 +880,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     () => loadWidgetLiquidationsSettings(panelId),
   )
   const [liquidationsSettingsOpen, setLiquidationsSettingsOpen] = useState(false)
-  const [liquidationEvents, setLiquidationEvents] = useState<AggregatedLiquidationEvent[]>([])
   const [liquidationBuckets, setLiquidationBuckets] =
     useState<AggregatedLiquidationsBucketsState | null>(null)
-  // Stamp the notice with the interval that produced it so a notice from the
-  // events path can never be shown next to buckets for another interval.
+  // Stamp the notice with the interval that produced it, so a notice for
+  // another interval can never be shown next to the current buckets.
   const [liquidationCoverageNotice, setLiquidationCoverageNotice] = useState<{
     interval: CandleInterval
     message: string | null
   } | null>(null)
-  const [liquidationHistoryRevision, setLiquidationHistoryRevision] = useState(0)
   const [liquidationBucketsRevision, setLiquidationBucketsRevision] = useState(0)
   const [hoveredAccountFillState, setHoveredAccountFillState] =
     useState<HoveredAccountFillState>({
@@ -929,22 +907,16 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const [candleRangeRevision, setCandleRangeRevision] = useState(0)
   /**
    * Window last published through `candleRangeRevision`. The revision exists to
-   * tell range-scoped reads (liquidation walk, buckets, account fills) that the
+   * tell range-scoped reads (liquidation buckets, account fills) that the
    * loaded range moved; it must not fire for a notice re-render (#238).
    */
   const candleWindowRef = useRef<CandleWindow>(EMPTY_CANDLE_WINDOW)
-  /**
-   * Range already covered by a completed liquidation walk. Kept per interval so
-   * a new candle or an unchanged window never re-walks the same pages, and an
-   * interval change does (#238).
-   */
-  const liquidationWalkCoverageRef = useRef<LiquidationsWalkCoverage | null>(null)
-  /** Last live-socket revision this panel has already gap-filled. */
-  const liquidationSocketRevisionRef = useRef(0)
-  /** Newest liquidation event already in the buffer, for the handshake gap fill. */
-  const newestLiquidationTradeTimeRef = useRef<number | null>(null)
 
-  const liquidationsEnabled = activeIndicators.includes('aggregated-liquidations')
+  // Aggregated Liquidations is Binance USD-M data (`MARKET_INDICATOR_EXCHANGE_ONLY`)
+  // and is therefore unavailable on a Hyperliquid chart: no pane, no request.
+  const liquidationsEnabled =
+    activeIndicators.includes('aggregated-liquidations') &&
+    isIndicatorSupportedOnExchange('aggregated-liquidations', exchange)
 
   /**
    * Live price-level profiles (Liquidation / Stop Loss / Take Profit): three
@@ -2318,9 +2290,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const handleMarketIndicatorsChange = useCallback(
     (next: MarketIndicatorId[]) => {
       saveWidgetMarketIndicators(panelId, next)
-      if (!next.includes('aggregated-liquidations')) {
-        setLiquidationEvents([])
-      }
       for (const kind of PRICE_LEVEL_PAINT_ORDER) {
         if (next.includes(PRICE_LEVEL_KIND_INDICATOR[kind])) continue
         setHoveredPriceLevel((current) =>
@@ -3424,158 +3393,11 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     rollingVwapInstances,
   ])
 
-  useEffect(() => {
-    newestLiquidationTradeTimeRef.current =
-      liquidationEvents.length === 0
-        ? null
-        : liquidationEvents[liquidationEvents.length - 1].tradeTime
-  }, [liquidationEvents])
-
-  const mergeLiquidationEventsIntoBuffer = useCallback(
-    (incoming: AggregatedLiquidationEvent[]) => {
-      if (incoming.length === 0) return
-      setLiquidationEvents((current) =>
-        mergeAggregatedLiquidationEvents(current, incoming, {
-          candleTimes: candlesRef.current.map((candle) => candle.time),
-          interval: activeIntervalRef.current,
-        }),
-      )
-    },
-    [],
-  )
-
-  useEffect(() => {
-    if (!liquidationsEnabled) return
-
-    // One shared `liquidations` socket for the page: every panel with the pane
-    // enabled subscribes here instead of dialing its own relay connection.
-    return subscribeWidgetStream(AGGREGATED_LIQUIDATIONS_CHANNEL, {
-      onStateChange: (state) => {
-        // Once the live socket is open, refresh the stored window so events
-        // collected between page load and the socket handshake are included.
-        if (state === 'open') {
-          setLiquidationHistoryRevision((revision) => revision + 1)
-        }
-      },
-      onMessage: (message) => {
-        if (message.type !== 'event') return
-        const event = parseAggregatedLiquidationEvent(
-          (message as ServerEventMessage).payload,
-        )
-        if (!event) return
-        mergeLiquidationEventsIntoBuffer([event])
-      },
-    })
-  }, [liquidationsEnabled, mergeLiquidationEventsIntoBuffer])
-
-  useEffect(() => {
-    if (!liquidationsEnabled || !chartReady || !historyReadyRef.current) return
-    // >= 30m intervals read backend buckets; the paged events walk would only
-    // reach their newest ~12k events and silently leave the rest of the range
-    // empty (Issue #210).
-    if (shouldUseAggregatedLiquidationBuckets(interval)) return
-    const candleTimes = candlesRef.current.map((candle) => candle.time)
-    if (candleTimes.length === 0) return
-
-    const generation = loadGenerationRef.current
-    const oldestTimeMs = Math.min(...candleTimes) * 1000
-    const socketOpened =
-      liquidationHistoryRevision !== liquidationSocketRevisionRef.current
-    liquidationSocketRevisionRef.current = liquidationHistoryRevision
-    // The buffer is additive, so the walk is only needed when it has to reach
-    // further back than the previous completed walk (Issue #238: every
-    // notice-only refresh used to restart it from the newest cursor).
-    const needsWalk = shouldStartLiquidationsWalk({
-      coverage: liquidationWalkCoverageRef.current,
-      interval,
-      requestedOldestTimeMs: oldestTimeMs,
-    })
-    if (!socketOpened && !needsWalk) return
-    const controller = new AbortController()
-
-    void (async () => {
-      try {
-        // A freshly opened socket has to fill everything stored while it was
-        // closed, not only the newest page: a disconnect that spans a cascade
-        // leaves more than `AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT` events
-        // behind, and a one-page fill left that range permanently empty (Issue
-        // #239 review, MINOR-A). The newest buffered event is the stop
-        // condition, so this never re-reads the loaded candle range. Only the
-        // uncursored newest page is read fresh; the cursored pages behind it
-        // come from `liquidationHistoryPageCache`, so a page a fill or walk
-        // already read within `AGGREGATED_LIQUIDATIONS_PAGE_CACHE_TTL_MS`
-        // (30 s) is reused rather than re-requested.
-        if (socketOpened) {
-          const gapFill = await fillAggregatedLiquidationsGap({
-            sinceTradeTimeMs: newestLiquidationTradeTimeRef.current,
-            limit: AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
-            signal: controller.signal,
-          })
-          if (controller.signal.aborted) return
-          if (generation !== loadGenerationRef.current) return
-          mergeLiquidationEventsIntoBuffer(gapFill.events)
-          // A gap wider than the page cap is still incomplete: forget the
-          // covered range so the next window change walks again instead of
-          // treating the pane as complete, and report the gap so the hole is
-          // not silently discovered on the next pan (#239 review, NIT-1).
-          const afterGapFill = applyLiquidationsGapFill({
-            interval,
-            coverage: liquidationWalkCoverageRef.current,
-            fill: gapFill,
-          })
-          liquidationWalkCoverageRef.current = afterGapFill.coverage
-          if (afterGapFill.notice) setLiquidationCoverageNotice(afterGapFill.notice)
-        }
-
-        if (!needsWalk) return
-
-        const history = await fetchAggregatedLiquidationsHistoryShared({
-          oldestTimeMs,
-          limit: AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
-          maxPages: AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES,
-          signal: controller.signal,
-        })
-        if (controller.signal.aborted) return
-        if (generation !== loadGenerationRef.current) return
-        mergeLiquidationEventsIntoBuffer(history.events)
-        // A page-capped walk does not cover the requested range, so the next
-        // window change must be allowed to walk again from the newest cursor.
-        liquidationWalkCoverageRef.current = history.truncated
-          ? null
-          : { interval, oldestTimeMs }
-        // Replaces the previously dropped `truncated` flag: a page-capped
-        // event walk is surfaced with the range it actually covers.
-        setLiquidationCoverageNotice({
-          interval,
-          message: describeAggregatedLiquidationsEventNotice(
-            history.events,
-            history.truncated,
-          ),
-        })
-      } catch {
-        // History is additive evidence, not a prerequisite: a failed read
-        // leaves the existing live-only buffer untouched.
-      }
-    })()
-
-    return () => controller.abort()
-  }, [
-    candleRangeRevision,
-    chartReady,
-    interval,
-    exchange,
-    liquidationHistoryRevision,
-    liquidationsEnabled,
-    mergeLiquidationEventsIntoBuffer,
-  ])
-
   // The bucket query replaces its whole array, so refreshing the live edge
   // cannot double-count. A fixed interval (rather than a per-event debounce)
-  // keeps the current bucket fresh during a liquidation cascade, where events
-  // can arrive faster than any debounce would fire.
+  // keeps the newest bucket fresh while it is still filling.
   useEffect(() => {
     if (!liquidationsEnabled) return
-    if (!shouldUseAggregatedLiquidationBuckets(interval)) return
     const tick = () =>
       setLiquidationBucketsRevision((revision) => revision + 1)
     // The first tick is anchored to a wall-clock period boundary and the fixed
@@ -3599,7 +3421,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   useEffect(() => {
     if (!liquidationsEnabled || !chartReady || !historyReadyRef.current) return
-    if (!shouldUseAggregatedLiquidationBuckets(interval)) return
     const candleTimes = candlesRef.current.map((candle) => candle.time)
     const request = buildAggregatedLiquidationsBucketRequest(candleTimes, interval)
     if (!request) return
@@ -3656,7 +3477,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     exchange,
     interval,
     liquidationBucketsRevision,
-    liquidationHistoryRevision,
     liquidationsEnabled,
   ])
 
@@ -3699,9 +3519,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         ? liquidationBuckets.buckets
         : []
     const buckets = filterAggregatedLiquidationBucketsToCandles(
-      shouldUseAggregatedLiquidationBuckets(interval)
-        ? intervalBuckets
-        : bucketAggregatedLiquidationEvents(liquidationEvents, interval),
+      intervalBuckets,
       candlesRef.current.map((candle) => candle.time),
     )
     liquidationOverlayRef.current?.setBuckets(buckets)
@@ -3711,7 +3529,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     exchange,
     interval,
     liquidationBuckets,
-    liquidationEvents,
     liquidationsEnabled,
   ])
 

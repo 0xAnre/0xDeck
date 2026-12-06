@@ -102,6 +102,9 @@ function createHarness({
   panes.push(candlePane)
   const liquidationPane = createFakePane(panes, heights, paneEvents)
 
+  /** Visible bar range the fake time scale reports; `null` = no data yet. */
+  let visibleTimeRange: { from: number; to: number } | null = null
+
   let requestUpdateCount = 0
   let addSeriesCount = 0
   let setDataCount = 0
@@ -190,6 +193,7 @@ function createHarness({
     panes: () => panes,
     timeScale: () => ({
       options: () => ({ barSpacing: 10 }),
+      getVisibleRange: () => visibleTimeRange,
       timeToCoordinate: () => null,
     }),
     removeSeries: () => {
@@ -216,6 +220,9 @@ function createHarness({
     scaleState,
     template,
     priceToCoordinate,
+    setVisibleTimeRange: (range: { from: number; to: number } | null) => {
+      visibleTimeRange = range
+    },
     get requestUpdateCount() {
       return requestUpdateCount
     },
@@ -258,6 +265,65 @@ describe('AggregatedLiquidationsSeriesPrimitive', () => {
     primitive.detached()
     primitive.requestRedraw()
     assert.equal(requests, 1)
+  })
+})
+
+describe('AggregatedLiquidationsPaneView geometry window', () => {
+  function timeScaleHarness(
+    buckets: ReadonlyArray<{ time: number; long: number; short: number }>,
+    visibleRange: { from: number; to: number } | null,
+  ) {
+    const converted: number[] = []
+    const chart = {
+      timeScale: () => ({
+        options: () => ({ barSpacing: 6 }),
+        getVisibleRange: () => visibleRange,
+        timeToCoordinate: (time: number) => {
+          converted.push(time)
+          return 100
+        },
+      }),
+    }
+    const series = { priceToCoordinate: () => 100 }
+    const primitive = new AggregatedLiquidationsSeriesPrimitive(() => ({ buckets }))
+    primitive.attached({
+      chart: chart as never,
+      series: series as never,
+      requestUpdate: () => {},
+    })
+    return { primitive, converted }
+  }
+
+  it('projects only the buckets inside the visible time range', () => {
+    const buckets = Array.from({ length: 10_000 }, (_, index) => ({
+      time: 1_000_000 + index * 60,
+      long: 10,
+      short: 5,
+    }))
+    // 200 visible bars out of 10 000 loaded buckets.
+    const from = buckets[4_000].time
+    const to = buckets[4_199].time
+    const { primitive, converted } = timeScaleHarness(buckets, { from, to })
+
+    // `attached()` builds once.
+    assert.equal(converted.length, 200)
+    assert.equal(converted[0], from)
+    assert.equal(converted.at(-1), to)
+
+    // A repaint (viewport change) stays bounded by V, not by N.
+    primitive.updateAllViews()
+    assert.equal(converted.length, 400)
+    primitive.detached()
+  })
+
+  it('falls back to the full array while the chart has no visible range', () => {
+    const buckets = [
+      { time: 100, long: 10, short: 0 },
+      { time: 200, long: 0, short: 10 },
+    ]
+    const { primitive, converted } = timeScaleHarness(buckets, null)
+    assert.deepEqual(converted, [100, 200])
+    primitive.detached()
   })
 })
 
