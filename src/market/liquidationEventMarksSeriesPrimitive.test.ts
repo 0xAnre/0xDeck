@@ -2,16 +2,21 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import type { AggregatedLiquidationEvent } from './aggregatedLiquidations.ts'
-import type { LiquidationEventMarkCandle } from './liquidationEventMarks.ts'
+import {
+  liquidationEventMarkColor,
+  type LiquidationEventMarkCandle,
+} from './liquidationEventMarks.ts'
 import { DEFAULT_LIQUIDATION_EVENT_MARKS_SETTINGS } from './liquidationEventMarksSettings.ts'
 import {
   LiquidationEventMarksSeriesPrimitive,
   attachLiquidationEventMarksSeriesPrimitive,
+  resolveLiquidationEventMarkFillStyles,
   resolveLiquidationEventMarksGeometry,
   sliceLiquidationEventMarkCandles,
   sliceLiquidationEventMarkEvents,
   type LiquidationEventMarksPrimitiveContext,
 } from './liquidationEventMarksSeriesPrimitive.ts'
+import { marketStyleColorWithOpacity } from './marketStylePalette.ts'
 
 const T0 = 1_700_000_000
 const MINUTE = 60
@@ -348,6 +353,57 @@ describe('liquidation event marks primitive painting', () => {
     assert.equal(canvas.texts[0].align, 'left')
     // Labels use the chart's theme text color, not a fixed light gray.
     assert.equal(canvas.texts[0].style, 'rgba(171, 205, 239, 0.9)')
+  })
+
+  it('resolves one colour string per distinct side/opacity pair on a dense buffer', () => {
+    const notionals = [THRESHOLD, 3 * THRESHOLD, 10 * THRESHOLD, 60 * THRESHOLD]
+    const dense = Array.from({ length: 2_000 }, (_, index) =>
+      event(
+        index % 2 === 0 ? 'long' : 'short',
+        notionals[index % notionals.length],
+        T0 + 1 + (index % 170),
+        150,
+      ),
+    )
+    const h = setup({
+      events: dense,
+      // Labels off: this test counts colour resolution, not label placement.
+      settings: { labelThresholdUsd: Number.POSITIVE_INFINITY },
+    })
+    const geometry = resolveLiquidationEventMarksGeometry({
+      chart: h.chart as never,
+      series: h.series as never,
+      context: h.context,
+    })
+    assert.ok(geometry)
+    const pairs = new Set(
+      geometry.marks.map((mark) => `${mark.side}:${mark.opacityPercent}`),
+    )
+    // At most two sides × four distinct notionals.
+    assert.ok(pairs.size <= 8)
+    assert.ok(geometry.marks.length >= 1_000)
+
+    let calls = 0
+    const styles = resolveLiquidationEventMarkFillStyles(geometry.marks, (mark) => {
+      calls += 1
+      return marketStyleColorWithOpacity(
+        liquidationEventMarkColor(mark.side),
+        mark.opacityPercent,
+      )
+    })
+    assert.equal(styles.length, geometry.marks.length)
+    // Once per distinct pair, not once per mark (2 000 marks).
+    assert.equal(calls, pairs.size)
+    assert.ok(calls * 10 < geometry.marks.length)
+
+    // The paint loop reuses exactly those resolved strings.
+    h.updateViews()
+    const painted = h.draw()
+    assert.equal(painted.fills.length, geometry.marks.length)
+    assert.deepEqual(
+      new Set(painted.fills.map((fill) => fill.style)),
+      new Set(styles),
+    )
   })
 
   it('keeps every painted mark inside its candle low...high band and bar width', () => {

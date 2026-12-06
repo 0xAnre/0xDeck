@@ -31,7 +31,10 @@ import type {
   Time,
   UTCTimestamp,
 } from 'lightweight-charts'
-import type { AggregatedLiquidationEvent } from './aggregatedLiquidations.ts'
+import type {
+  AggregatedLiquidationEvent,
+  LiquidationSide,
+} from './aggregatedLiquidations.ts'
 import {
   LIQUIDATION_EVENT_MARK_LABEL_FONT_PX,
   buildLiquidationEventMarks,
@@ -86,6 +89,44 @@ function resolveLabelTextColor(chart: IChartApi): string {
 
 function numericTime(time: Time | null | undefined): number | null {
   return typeof time === 'number' && Number.isFinite(time) ? time : null
+}
+
+/** The only two inputs of a mark's fill colour. */
+function liquidationEventMarkFillStyleKey(
+  side: LiquidationSide,
+  opacityPercent: number,
+): string {
+  return `${side}:${opacityPercent}`
+}
+
+/**
+ * Resolve the fill colour of every mark, once per distinct
+ * `(side, opacityPercent)` pair.
+ *
+ * `marketStyleColorWithOpacity` builds a new `rgba()` string on every call, so
+ * a dense visible window used to pay one call and one allocation per mark
+ * (26 000 of each per paint; PE measured 9.2–24.8 ms). The pair space is only
+ * two sides × the 55–100 % opacity channel, so the string is resolved once and
+ * the same value is reused for every mark in that pair. The returned array is
+ * index-aligned with `marks`, so the paint loop stays a plain walk.
+ */
+export function resolveLiquidationEventMarkFillStyles(
+  marks: readonly LiquidationEventMark[],
+  resolve: (mark: LiquidationEventMark) => string,
+): string[] {
+  const styles: string[] = new Array(marks.length)
+  const resolvedByPair = new Map<string, string>()
+  for (let index = 0; index < marks.length; index += 1) {
+    const mark = marks[index]
+    const key = liquidationEventMarkFillStyleKey(mark.side, mark.opacityPercent)
+    let style = resolvedByPair.get(key)
+    if (style === undefined) {
+      style = resolve(mark)
+      resolvedByPair.set(key, style)
+    }
+    styles[index] = style
+  }
+  return styles
 }
 
 /** Candle pane plot width (pane width minus both price scales) in CSS px. */
@@ -287,20 +328,25 @@ class LiquidationEventMarksRenderer implements IPrimitivePaneRenderer {
     // Marks are crisp geometry: bitmap space, integer pixels, ×DPR widths.
     target.useBitmapCoordinateSpace((scope) => {
       const { context, horizontalPixelRatio, verticalPixelRatio, bitmapSize } = scope
+      // Colour strings are resolved once per (side, opacity) pair, not per mark.
+      const fillStyles = resolveLiquidationEventMarkFillStyles(this._marks, (mark) =>
+        marketStyleColorWithOpacity(
+          liquidationEventMarkColor(mark.side),
+          mark.opacityPercent,
+        ),
+      )
       context.save()
       context.beginPath()
       context.rect(0, 0, bitmapSize.width, bitmapSize.height)
       context.clip()
 
-      for (const mark of this._marks) {
+      for (let index = 0; index < this._marks.length; index += 1) {
+        const mark = this._marks[index]
         const left = Math.round((mark.centerX - mark.lengthPx / 2) * horizontalPixelRatio)
         const width = Math.max(1, Math.round(mark.lengthPx * horizontalPixelRatio))
         const top = Math.round((mark.y - mark.thicknessPx / 2) * verticalPixelRatio)
         const height = Math.max(1, Math.round(mark.thicknessPx * verticalPixelRatio))
-        context.fillStyle = marketStyleColorWithOpacity(
-          liquidationEventMarkColor(mark.side),
-          mark.opacityPercent,
-        )
+        context.fillStyle = fillStyles[index]
         context.fillRect(left, top, width, height)
       }
 
