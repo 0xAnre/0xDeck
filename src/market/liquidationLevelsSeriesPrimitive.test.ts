@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 
 import {
   attachLiquidationLevelsSeriesPrimitive,
+  LIQUIDATION_LEVELS_CUMULATIVE_STROKE_OPACITY_PERCENT,
   liquidationLevelsStatusLabel,
   priceLevelStatusLabel,
   resolveLiquidationLevelsPaneProfile,
@@ -715,10 +716,10 @@ describe('liquidation level cumulative line', () => {
     const canvas = draw(h)
     assert.equal(canvas.lines.length, 2)
     const green = canvas.lines.find((line) =>
-      line.style.toLowerCase().includes('22c55e'),
+      line.style.toLowerCase().includes('34, 197, 94'),
     )
     const red = canvas.lines.find((line) =>
-      line.style.toLowerCase().includes('ef4444'),
+      line.style.toLowerCase().includes('239, 68, 68'),
     )
     assert.ok(green && red)
     assert.equal(green.width, 1)
@@ -755,10 +756,10 @@ describe('liquidation level cumulative line', () => {
       assert.equal(line.width, 2)
     }
     const green = canvas.lines.find((line) =>
-      line.style.toLowerCase().includes('22c55e'),
+      line.style.toLowerCase().includes('34, 197, 94'),
     )
     const red = canvas.lines.find((line) =>
-      line.style.toLowerCase().includes('ef4444'),
+      line.style.toLowerCase().includes('239, 68, 68'),
     )
     assert.ok(green && red)
     assert.equal(green.points[0].x, h.plotWidth * 2)
@@ -781,7 +782,7 @@ describe('liquidation level cumulative line', () => {
     })
     const canvas = draw(h)
     assert.equal(canvas.lines.length, 2)
-    const green = canvas.lines.find((line) => line.style.toLowerCase().includes('22c55e'))
+    const green = canvas.lines.find((line) => line.style.toLowerCase().includes('34, 197, 94'))
     assert.ok(green)
     const width = h.plotWidth * LIQUIDATION_LEVELS_CUMULATIVE_WIDTH_FRACTION
     // Zero on the axis at spot; the visible outermost row (110) at exactly the
@@ -860,7 +861,7 @@ describe('liquidation level cumulative line', () => {
     })
     const longCanvas = draw(longOnly)
     assert.equal(longCanvas.lines.length, 1)
-    assert.ok(longCanvas.lines[0].style.toLowerCase().includes('22c55e'))
+    assert.ok(longCanvas.lines[0].style.toLowerCase().includes('34, 197, 94'))
 
     const empty = setup({ rows: [], spot: 160, cumulative: true })
     const emptyCanvas = draw(empty)
@@ -941,5 +942,73 @@ describe('liquidation level cumulative line', () => {
     h.primitive.updateAllViews()
     assert.equal(h.requests(), 2)
     assert.ok(h.cumulativeQueries() > queriesAfterInvalidate)
+  })
+})
+
+describe('liquidation level cumulative line opacity', () => {
+  const rows: Array<[string, number, number]> = [
+    ['long-150', 150, 10],
+    ['long-125', 125, 4],
+    ['short-185', 185, -2],
+    ['short-175', 175, -4],
+  ]
+
+  function draw(h: ReturnType<typeof setup>) {
+    h.primitive.updateAllViews()
+    const renderer = h.primitive.paneViews()[0].renderer()
+    assert.ok(renderer)
+    const canvas = fakeCanvas(h.plotWidth, h.paneHeight)
+    renderer.draw(canvas.target as never)
+    return canvas
+  }
+
+  it('paints only the two cumulative strokes at 50 % alpha', () => {
+    assert.equal(LIQUIDATION_LEVELS_CUMULATIVE_STROKE_OPACITY_PERCENT, 50)
+    const h = setup({
+      rows,
+      spot: 160,
+      cumulative: true,
+      selected: true,
+      pairedLevelPrice: 175,
+    })
+    const canvas = draw(h)
+    assert.equal(canvas.lines.length, 3)
+    assert.equal(canvas.lines[0].style, 'rgba(34, 197, 94, 0.5)')
+    assert.equal(canvas.lines[1].style, 'rgba(239, 68, 68, 0.5)')
+    // The paired-level tick keeps the opaque side colour.
+    assert.equal(canvas.lines[2].style.toLowerCase(), '#ef4444')
+
+    // Histogram bars still use the per-side bar opacity (default 60 %).
+    assert.equal(canvas.fills.length, 4)
+    for (const fill of canvas.fills) {
+      assert.match(fill.style, /^rgba\(34, 197, 94, 0\.6\)$|^rgba\(239, 68, 68, 0\.6\)$/)
+    }
+    // The selected-row outline also stays fully opaque.
+    assert.equal(canvas.strokes.length, canvas.fills.length)
+    for (const stroke of canvas.strokes) {
+      const style = stroke.style.toLowerCase()
+      assert.ok(style === '#22c55e' || style === '#ef4444')
+    }
+  })
+
+  it('keeps the 50 % line independent of the per-side bar opacity and colour', () => {
+    const h = setup({ rows, spot: 160, cumulative: true })
+    h.context.settings = {
+      ...h.context.settings,
+      longColor: '#123456',
+      shortColor: '#654321',
+      longOpacityPercent: 20,
+      shortOpacityPercent: 80,
+    }
+    const canvas = draw(h)
+    assert.equal(canvas.lines.length, 2)
+    assert.equal(canvas.lines[0].style, 'rgba(18, 52, 86, 0.5)')
+    assert.equal(canvas.lines[1].style, 'rgba(101, 67, 33, 0.5)')
+
+    const longFill = canvas.fills.find((fill) => fill.style.includes('18, 52, 86'))
+    const shortFill = canvas.fills.find((fill) => fill.style.includes('101, 67, 33'))
+    assert.ok(longFill && shortFill)
+    assert.equal(longFill.style, 'rgba(18, 52, 86, 0.2)')
+    assert.equal(shortFill.style, 'rgba(101, 67, 33, 0.8)')
   })
 })
