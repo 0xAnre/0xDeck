@@ -188,6 +188,18 @@ describe('rsiNeutralBandLineColor', () => {
     )
   })
 
+  it('cannot reach the floor once the presentation opacity removes the needed alpha', () => {
+    // Documented best effort, not a guarantee: the floor is folded with the
+    // user's own opacity, so a low enough opacity keeps the stroke under 3:1.
+    const half = rsiNeutralBandLineColor('#D4D4D4', 50, CREAM)
+    assert.equal(parseColor(half).alpha, 0.3)
+    assert.ok(
+      compositedContrast(half, CREAM.backgroundColor) <
+        RSI_NEUTRAL_BAND_MIN_CONTRAST_RATIO,
+      `${half} at 50 % presentation opacity stays under the floor by design`,
+    )
+  })
+
   it('keeps the presentation color and its opacity meaningful inside the band', () => {
     const gray = rsiNeutralBandLineColor('#D4D4D4', 100, BLACK)
     const blue = rsiNeutralBandLineColor('#112233', 100, BLACK)

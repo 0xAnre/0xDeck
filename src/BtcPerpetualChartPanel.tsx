@@ -542,21 +542,36 @@ import {
 import { formatSeriesLabel } from '@/lib/formatTime'
 import { chartPaneLayoutOptions } from '@/market/chartPaneChrome'
 
+/**
+ * A resolved `transparent` is an alpha-0 `rgba(...)`; every other resolved theme
+ * colour paints an opaque pane. Only used to pick the RSI floor's backdrop.
+ */
+function isTransparentResolvedColor(color: string): boolean {
+  const match =
+    /^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i.exec(color.trim())
+  return match !== null && Number.parseFloat(match[1]) <= 0
+}
+
 /** Theme tokens drive chart chrome and the fixed RSI in-band contrast floor; indicator defaults come from the palette. */
 function readThemeColors() {
   const style = getComputedStyle(document.documentElement)
+  // Shared theme token: dark palettes keep the previous transparent canvas (card shows through);
+  // Cream paints a distinctly darker cream chart pane than the page. No per-widget override.
+  const background = resolveThemeCssColor(style.getPropertyValue('--chart-background'), 'transparent')
   return {
-    // Shared theme token: dark palettes keep the previous transparent canvas (card shows through);
-    // Cream paints a distinctly darker cream chart pane than the page. No per-widget override.
-    background: resolveThemeCssColor(style.getPropertyValue('--chart-background'), 'transparent'),
+    background,
     text: resolveThemeCssColor(style.getPropertyValue('--foreground'), '#d4d4d8'),
-    // Actual backdrop behind the pane for the fixed RSI in-band contrast floor:
-    // dark themes paint a transparent canvas so the card shows through, and
-    // Cream paints the same colour as its card.
-    paneBackground: resolveThemeCssColor(
-      style.getPropertyValue('--card'),
-      style.getPropertyValue('--background'),
-    ),
+    // Actual backdrop behind the pane for the fixed RSI in-band contrast floor: the
+    // chart's own `--chart-background` when it paints an opaque colour (Cream), else the
+    // card a transparent canvas shows through (every dark theme). It equals `--card` in
+    // all seven shipped themes, so this reads the real pane token instead of depending
+    // on that coincidence.
+    paneBackground: isTransparentResolvedColor(background)
+      ? resolveThemeCssColor(
+          style.getPropertyValue('--card'),
+          style.getPropertyValue('--background'),
+        )
+      : background,
     ema: MARKET_STYLE_MULTI_LINE_SHADES,
     ema100: MARKET_STYLE_DUAL_LINE_SHADES[0],
     ema200: MARKET_STYLE_DUAL_LINE_SHADES[1],

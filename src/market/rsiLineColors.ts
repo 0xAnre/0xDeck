@@ -42,6 +42,12 @@ export const RSI_NEUTRAL_BAND_LINE_OPACITY_PERCENT = 60
  * the theme foreground when it would fall below this floor. This is computed
  * from theme tokens at render time; nothing about it is stored or configurable.
  * 3:1 is the WCAG non-text contrast minimum.
+ *
+ * It is a best effort inside the user's presentation opacity, not a guarantee:
+ * below roughly 83 % opacity on `cream` (59 % on the dark themes) even the fully
+ * blended theme foreground composites under 3:1, so the stroke then keeps the
+ * user's alpha and stays below the floor (measured 1.84:1 on `cream` at 50 %).
+ * The chart-object standard records the limits.
  */
 export const RSI_NEUTRAL_BAND_MIN_CONTRAST_RATIO = 3
 
@@ -146,7 +152,8 @@ function blendToward(
  * composite would fall below `RSI_NEUTRAL_BAND_MIN_CONTRAST_RATIO`, in which
  * case blend toward the theme foreground by the smallest amount that reaches
  * the floor. The rule is identical in every theme; only the resolved token
- * values differ, and they are never stored.
+ * values differ, and they are never stored. When even the full blend stays
+ * under the floor the user's alpha simply wins: no clamp overrides it.
  */
 function withContrastFloor(
   source: RgbColor,
