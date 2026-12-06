@@ -27,19 +27,9 @@ describe('live liquidation level status notice', () => {
     )
   })
 
-  it('never raises an exchange notice: it is silent while live on both charts', () => {
+  it('is silent while live', () => {
     // Issue #306: the profile is offered on Binance and Hyperliquid, and the
     // menu row (not the notice) states the Hyperliquid data source.
-    assert.equal(
-      describeLiquidationLevelsStatus({
-        enabled: true,
-        status: status({ phase: 'live', lastAppliedAt: 1_000 }),
-      }),
-      null,
-    )
-  })
-
-  it('is silent when live on Hyperliquid', () => {
     assert.equal(
       describeLiquidationLevelsStatus({
         enabled: true,
