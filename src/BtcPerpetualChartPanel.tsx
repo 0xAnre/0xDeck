@@ -453,11 +453,13 @@ import {
   type LiquidationEventMark,
 } from '@/market/liquidationEventMarks'
 import {
+  LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE,
+  createLiquidationEventMarksHistoryState,
   describeLiquidationEventMarksCoverage,
-  loadLiquidationEventMarksWindow,
+  loadLiquidationEventMarksHistory,
   mergeLiquidationEventMarkEvents,
   oldestCandleTimeMs,
-  resolveLiquidationEventMarksWalkCoverage,
+  type LiquidationEventMarksHistoryState,
 } from '@/market/liquidationEventMarksData'
 import {
   liquidationEventMarksSettingsEqual,
@@ -507,10 +509,6 @@ import {
   candleWindowOf,
   type CandleWindow,
 } from '@/market/candleWindow.ts'
-import {
-  shouldStartLiquidationsWalk,
-  type LiquidationsWalkCoverage,
-} from '@/market/liquidationsCoverage.ts'
 import { WidgetDataStateView } from '@/widgets/components/WidgetDataStateView'
 import type { WidgetDataNotReadyState } from '@/widgets/data/types'
 import type { WidgetInstanceProps } from '@/widgets/registry/types'
@@ -1018,7 +1016,13 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const liquidationEventMarksSettingsRef = useRef<LiquidationEventMarksSettings>(
     liquidationEventMarksSettings,
   )
-  const liquidationEventMarksCoverageRef = useRef<LiquidationsWalkCoverage | null>(null)
+  /** Progressive walk state: cursor, coverage, retry and exhaustion. */
+  const liquidationEventMarksHistoryStateRef =
+    useRef<LiquidationEventMarksHistoryState | null>(null)
+  /** Drops a page whose candle window/settings generation is no longer current. */
+  const liquidationEventMarksHistoryGenerationRef = useRef(0)
+  /** One in-flight history read per panel; each effect waits for the previous. */
+  const liquidationEventMarksRequestChainRef = useRef<Promise<void>>(Promise.resolve())
   const liquidationEventMarksSocketRevisionRef = useRef(0)
   const newestLiquidationEventMarkTradeTimeRef = useRef<number | null>(null)
   const liquidationEventMarksAttachmentRef = useRef<{
@@ -2454,8 +2458,9 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       // hover readout, so re-enabling starts from a clean, honest walk.
       if (!next.includes('liquidation-event-marks')) {
         setLiquidationEventMarksEvents([])
+        liquidationEventMarksEventsRef.current = []
         setHoveredLiquidationEventMark(null)
-        liquidationEventMarksCoverageRef.current = null
+        liquidationEventMarksHistoryStateRef.current = null
         setLiquidationEventMarksNotice(null)
       }
       for (const kind of PRICE_LEVEL_PAINT_ORDER) {
@@ -3577,11 +3582,15 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   ])
 
   /**
-   * Liquidation event marks (#292): its own buffer, merge and walk, gated on its
-   * own indicator so the Aggregated Liquidations pane's behaviour is unchanged.
-   * Live relay events append into the existing buffer by event id; history is
-   * paged newest-first for the loaded candle window within the documented page
-   * budget.
+   * Liquidation event marks (#292/#299): its own buffer, merge and progressive
+   * walk, gated on its own indicator so the Aggregated Liquidations pane's
+   * behaviour is unchanged.
+   *
+   * Live relay events append into the existing buffer by event id. History
+   * only extends backwards when the loaded candle window reaches past the
+   * cursor coverage; the page cache and the carried cursor mean a pan inside
+   * loaded data issues no request, and a page that settles for an older window
+   * is dropped instead of touching live events.
    */
   useEffect(() => {
     liquidationEventMarksEventsRef.current = liquidationEventMarksEvents
@@ -3599,6 +3608,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         mergeLiquidationEventMarkEvents(current, incoming, {
           candleTimes: candlesRef.current.map((candle) => candle.time),
           interval: activeIntervalRef.current,
+          minNotionalUsd: liquidationEventMarksSettingsRef.current.minNotionalUsd,
         }),
       )
     },
@@ -3634,85 +3644,130 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     if (candleTimes.length === 0) return
 
     const generation = loadGenerationRef.current
-    // A loop inside the helper, not `Math.min(...candleTimes)`: a spread throws
-    // `RangeError` once the loaded array passes the engine's argument limit.
-    const oldestTimeMs = oldestCandleTimeMs(candleTimes)
-    if (oldestTimeMs === null) return
+    const requestedOldestTimeMs = oldestCandleTimeMs(candleTimes)
+    if (requestedOldestTimeMs === null) return
+    const requestGeneration = liquidationEventMarksHistoryGenerationRef.current + 1
+    liquidationEventMarksHistoryGenerationRef.current = requestGeneration
+    const controller = new AbortController()
+    const threshold = liquidationEventMarksSettingsRef.current.minNotionalUsd
     const socketOpened =
       liquidationEventMarksHistoryRevision !==
       liquidationEventMarksSocketRevisionRef.current
     liquidationEventMarksSocketRevisionRef.current =
       liquidationEventMarksHistoryRevision
-    const needsWalk = shouldStartLiquidationsWalk({
-      coverage: liquidationEventMarksCoverageRef.current,
-      interval,
-      requestedOldestTimeMs: oldestTimeMs,
-    })
-    if (!socketOpened && !needsWalk) return
-    const controller = new AbortController()
+    let disposed = false
 
-    void (async () => {
+    const run = async () => {
+      if (disposed || controller.signal.aborted) return
+      // A loading/covered window has nothing to warn about; the notice is
+      // recomposed from the result below. This also avoids leaving a stale
+      // truncation message up while older pages are actually in flight.
+      setLiquidationEventMarksNotice(null)
       try {
+        let historyState = liquidationEventMarksHistoryStateRef.current
+
         if (socketOpened) {
           // Fill what the relay stored while this panel's socket was closed,
-          // bounded by the same page cap and stopped at the newest buffered
-          // event, so a reconnect never re-reads the loaded candle range.
+          // stopped at the newest buffered event. A gap that hits the page cap
+          // resets the progressive cursor; the walk below can continue past that
+          // cap and heal the hole instead of leaving it silent.
           const gapFill = await fillAggregatedLiquidationsGap({
             sinceTradeTimeMs: newestLiquidationEventMarkTradeTimeRef.current,
             limit: AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
+            minNotionalUsd: threshold,
             signal: controller.signal,
           })
-          if (controller.signal.aborted) return
+          if (disposed || controller.signal.aborted) return
+          if (requestGeneration !== liquidationEventMarksHistoryGenerationRef.current) return
           if (generation !== loadGenerationRef.current) return
-          mergeLiquidationEventMarkEventsIntoBuffer(gapFill.events)
-          if (gapFill.truncated) {
-            liquidationEventMarksCoverageRef.current = null
-            setLiquidationEventMarksNotice({
-              interval,
-              message: describeLiquidationEventMarksCoverage(gapFill.events, true),
+          if (gapFill.events.length > 0) {
+            setLiquidationEventMarksEvents((current) => {
+              const merged = mergeLiquidationEventMarkEvents(current, gapFill.events, {
+                candleTimes: candlesRef.current.map((candle) => candle.time),
+                interval: activeIntervalRef.current,
+                minNotionalUsd: threshold,
+              })
+              liquidationEventMarksEventsRef.current = merged
+              newestLiquidationEventMarkTradeTimeRef.current =
+                merged.length === 0 ? null : merged[merged.length - 1].tradeTime
+              return merged
             })
+          }
+          if (gapFill.truncated) {
+            // The gap exceeded the 12-page fill cap. Restart the progressive
+            // cursor at the head; unlike the old walk this one is not page-capped
+            // and can continue until the loaded window really is covered.
+            historyState = createLiquidationEventMarksHistoryState(threshold)
+            liquidationEventMarksHistoryStateRef.current = historyState
           }
         }
 
-        if (!needsWalk) return
-
-        const window = await loadLiquidationEventMarksWindow({
+        const result = await loadLiquidationEventMarksHistory({
+          state: historyState,
+          events: liquidationEventMarksEventsRef.current,
           candleTimes,
           interval,
+          minNotionalUsd: threshold,
+          requestedOldestTimeMs,
           signal: controller.signal,
         })
-        if (controller.signal.aborted) return
+        if (disposed || controller.signal.aborted) return
+        if (requestGeneration !== liquidationEventMarksHistoryGenerationRef.current) return
         if (generation !== loadGenerationRef.current) return
-        mergeLiquidationEventMarkEventsIntoBuffer(window.events)
-        // A page-capped walk records the range it actually reached instead of
-        // being dropped: see the `liquidationsCoverage.ts` module comment.
-        liquidationEventMarksCoverageRef.current =
-          resolveLiquidationEventMarksWalkCoverage({
-            interval,
-            requestedOldestTimeMs: oldestTimeMs,
-            events: window.events,
-            truncated: window.truncated,
+
+        liquidationEventMarksHistoryStateRef.current = result.state
+        if (result.events !== liquidationEventMarksEventsRef.current) {
+          // Merge against the latest state, not the snapshot the walk started
+          // from, so a live event that arrived while the page was in flight is
+          // never lost. Sub-threshold history is already excluded by the walk.
+          setLiquidationEventMarksEvents((current) => {
+            const merged = mergeLiquidationEventMarkEvents(current, result.events, {
+              candleTimes: candlesRef.current.map((candle) => candle.time),
+              interval: activeIntervalRef.current,
+              minNotionalUsd: threshold,
+            })
+            liquidationEventMarksEventsRef.current = merged
+            newestLiquidationEventMarkTradeTimeRef.current =
+              merged.length === 0 ? null : merged[merged.length - 1].tradeTime
+            return merged
           })
-        setLiquidationEventMarksNotice({
-          interval,
-          message: describeLiquidationEventMarksCoverage(
-            window.events,
-            window.truncated,
-          ),
-        })
+        }
+
+        let message: string | null = null
+        if (result.failed !== null) {
+          message = LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE
+        } else if (result.truncated) {
+          message = describeLiquidationEventMarksCoverage(
+            result.events,
+            true,
+            'retention',
+          )
+        }
+        setLiquidationEventMarksNotice(
+          message === null ? null : { interval, message },
+        )
       } catch {
         // History is additive evidence: a failed read leaves the live events
-        // already on screen untouched.
+        // already on screen untouched and the next window change retries.
       }
-    })()
+    }
 
-    return () => controller.abort()
+    const chained = liquidationEventMarksRequestChainRef.current
+      .catch(() => undefined)
+      .then(run)
+    liquidationEventMarksRequestChainRef.current = chained.catch(() => undefined)
+
+    return () => {
+      disposed = true
+      controller.abort()
+    }
   }, [
     candleRangeRevision,
     chartReady,
     exchange,
     interval,
     liquidationEventMarksHistoryRevision,
+    liquidationEventMarksSettings.minNotionalUsd,
     liquidationEventMarksSupported,
     mergeLiquidationEventMarkEventsIntoBuffer,
   ])

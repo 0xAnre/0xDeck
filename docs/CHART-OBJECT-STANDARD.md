@@ -695,10 +695,14 @@ event is independent, and two events in one candle produce two marks.
   long `#EF4444` / short `#22C55E` from `marketSemanticColors.ts`. The only settings are the filter
   threshold, the two side toggles and the label threshold; whole-object visibility is the header
   Indicators toggle (`0xdeck-widget-market-indicators`), not a second `enabled` field.
-- **Filters.** One minimum notional (single threshold, default `$100,000`, editable and persisted);
-  events **below** it are not drawn and an event exactly at it is drawn. Independent long / short
-  visibility toggles. Changing any of these persists the record and repaints the existing buffer: it
-  MUST NOT refetch event history, klines or the viewport.
+- **Filters and threshold-keyed history.** One minimum notional (single threshold, default
+  `$100,000`, editable and persisted); events **below** it are not drawn and an event exactly at it is
+  drawn. Independent long / short visibility toggles. The threshold is also the backend
+  `min_notional` floor of every history page. Side toggles and the label threshold persist and repaint
+  the existing buffer only: they MUST NOT refetch event history, klines or the viewport. The minimum
+  notional follows the threshold-keyed contract: **lowering** it re-reads the covered range below the
+  previous threshold, while **raising** it never refetches and only narrows what the existing buffer
+  draws.
 - **Hover and pointer target (MUST).** Every mark owns a pointer target of at least
   **10 px in its shorter dimension**, independent of the painted thickness: at the default 1 m zoom a
   mark paints as a sub-pixel tick (≈ 0.2 px wide × 2–3 px tall), so a target bound to the paint would
@@ -730,15 +734,33 @@ event is independent, and two events in one candle produce two marks.
   theme stays legible. That 90 % is the label's own alpha and replaces, rather than multiplies, the
   50 % the axis ticks use, so event labels stay crisper than axis text; collision width is a 6
   px-per-character estimate.
-- **History and page budget.** History is paged newest-first through the existing keyset endpoint
-  (`before` / `before_id`, limit ≤ 1 000) while the walk covers the oldest loaded candle, bounded by
-  **12 pages × 1 000 = 12 000 events** (`LIQUIDATION_EVENT_MARKS_HISTORY_MAX_PAGES` /
-  `..._PAGE_LIMIT`). A page-capped window is reported, never silently truncated: the panel shows the
-  range the marks really cover and the settings dialog states the budget. A page-capped record is
-  **terminal for its interval**: a pan inside the reached range, or further back than it, starts no new
-  walk (it would re-read the same newest-first pages), so only an interval change, the indicator being
-  toggled off or a truncated reconnect gap fill starts one. This is a data-completeness limit, not a
-  capability gap.
+- **History and progressive loading.** History is paged newest-first through the existing keyset
+  endpoint (`before` / `before_id` / `min_notional`, limit ≤ 1 000). The walk is tied to the existing
+  loaded-candle-window revision, not to a timer: the first page starts at the head, and a window that
+  reaches past the covered cursor requests the **next older page only**, then resumes from the cursor
+  the server returned. At most one history request is in flight per panel, and consecutive page
+  requests of **one walk** are spaced by 250 ms
+  (`LIQUIDATION_EVENT_MARKS_HISTORY_MIN_REQUEST_INTERVAL_MS`) — a per-walk spacing against a burst of
+  window changes, not a global request rate. Panning inside the loaded coverage — the common case —
+  issues **0** requests. Pages are cached by `(before, before_id, limit, min_notional)` for `600 s`,
+  bounded to `64` pages with oldest-inserted eviction (the page being shared is protected), so a
+  return to an already-read page is also 0. The **head** key (`before` absent) is the one exception:
+  it has no keyset below it, so only its in-flight request is shared and a settled head page is never
+  reused — a walk that restarts at the live edge reads it exactly once.
+- **Retention and honest states.** The marks buffer has its own **40 000-event** bound
+  (`LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS`), decoupled from the Aggregated Liquidations pane's
+  20 000. When it is reached, events **farthest from the loaded candle window** are evicted first, so
+  a pan inside the loaded range keeps what the user is looking at. States are explicit: covered/idle
+  shows no notice; loading older shows no notice; exhaustion stops silently; a failed page is retried
+  once, then the non-blocking failure notice appears and every mark already drawn stays. A retention
+  truncation is **terminal** for the panel — no further backfill from the truncated edge, because
+  another page would only evict what it fetched — and only **lowering** the minimum notional starts a
+  new walk. The truncation notice names the retention bound that actually stopped that walk and is
+  shown only while the loaded candle window still reaches **older than the oldest retained event**; a
+  window the retained events fully cover shows no notice even though the state stays truncated. The
+  reconnect gap fill keeps its own legacy bound, `AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES` pages of
+  `AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT` = 1 000 events (12 000 events); that cap is never the
+  progressive window walk's bound.
 - **Live and dedupe.** The existing shared liquidation relay appends events into the same buffer;
   identity is the relay event id, so a page and a live message draw once. A live event appears
   without refetching klines or resetting the viewport.
@@ -872,7 +894,7 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 |----|-----|------------------|--------------------------|
 | P1 | History application derives and writes indicator/instance series even when the object is not rendered (inactive indicator, disabled/hidden instance) | `src/market/applyChartHistorySeries.ts:39-60` writes the candle, 5 EMA and 5 session VWAP levels (21 native `setData` calls) plus every Rolling and Anchored instance, and RSI when its pane exists | Panning back and restoring a deep viewport pay full-series derivation and native updates for objects the user cannot see; measured page and restore cost grows with loaded N — owned by the open history-application task (#264) |
 
-#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object. **#292 adds no row to this table:** its fixed side colours, data-encoded geometry and gear-only settings are recorded exceptions (see *Fixed / semantic geometry-less data overlays* and *Liquidation event marks*), and its 12 000-event history budget is a stated data limit, not a capability gap.
+#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object. **#292 adds no row to this table:** its fixed side colours, data-encoded geometry and gear-only settings are recorded exceptions (see *Fixed / semantic geometry-less data overlays* and *Liquidation event marks*), and its progressive history with a 40 000-event retention bound is a stated data limit, not a capability gap.
 
 ---
 

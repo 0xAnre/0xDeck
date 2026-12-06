@@ -105,16 +105,30 @@ export function aggregatedLiquidationsHistoryPath(params?: {
   before?: number | null
   beforeId?: string | null
   limit?: number
+  /**
+   * USD notional floor sent as `min_notional`. The backend filters the stream
+   * before the page limit, so `has_more` and the next cursor describe the
+   * filtered stream. Omitted/``null`` keeps the unfiltered route untouched.
+   */
+  minNotionalUsd?: number | null
 }): string {
   const search = new URLSearchParams()
-  if (params?.before !== undefined && params.before !== null) {
+  if (params?.before !== undefined && params?.before !== null) {
     search.set('before', String(Math.trunc(params.before)))
   }
-  if (params?.beforeId !== undefined && params.beforeId !== null) {
+  if (params?.beforeId !== undefined && params?.beforeId !== null) {
     search.set('before_id', params.beforeId)
   }
   if (params?.limit !== undefined) {
     search.set('limit', String(Math.trunc(params.limit)))
+  }
+  if (
+    params?.minNotionalUsd !== undefined &&
+    params?.minNotionalUsd !== null &&
+    Number.isFinite(params.minNotionalUsd) &&
+    params.minNotionalUsd > 0
+  ) {
+    search.set('min_notional', String(params.minNotionalUsd))
   }
   const suffix = search.toString()
   return suffix
@@ -277,8 +291,16 @@ export type FetchAggregatedLiquidationsHistoryPageParams = {
   before?: number | null
   beforeId?: string | null
   limit?: number
+  /** USD notional floor applied by the backend before the page limit. */
+  minNotionalUsd?: number | null
   signal?: AbortSignal
   fetchImpl?: typeof fetch
+  /**
+   * Use the module-level 30 s page cache. The liquidation event marks own a
+   * separate 600 s page cache and pass `false` so the two windows cannot share
+   * each other's (different) reuse policy.
+   */
+  cache?: boolean
 }
 
 export async function fetchAggregatedLiquidationsHistoryPage(
@@ -288,8 +310,10 @@ export async function fetchAggregatedLiquidationsHistoryPage(
     before = null,
     beforeId = null,
     limit = AGGREGATED_LIQUIDATIONS_HISTORY_DEFAULT_LIMIT,
+    minNotionalUsd = null,
     signal,
     fetchImpl = fetch,
+    cache = true,
   } = params
 
   const safeLimit = Math.max(
@@ -299,7 +323,12 @@ export async function fetchAggregatedLiquidationsHistoryPage(
       AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
     ),
   )
-  const path = aggregatedLiquidationsHistoryPath({ before, beforeId, limit: safeLimit })
+  const path = aggregatedLiquidationsHistoryPath({
+    before,
+    beforeId,
+    limit: safeLimit,
+    minNotionalUsd,
+  })
   // The shared value is the parsed page, never the `Response`: a body can be
   // read once, so a second walk reusing a cached `Response` would throw "Body
   // has already been read" and silently lose its history.
@@ -326,7 +355,7 @@ export async function fetchAggregatedLiquidationsHistoryPage(
   // not reject a page another walk is waiting for; `fetchAggregatedLiquidationsHistory`
   // stops between pages instead. The live-edge page (no cursor) is always read
   // fresh and only deduped while in flight.
-  return fetchImpl === fetch
+  return fetchImpl === fetch && cache
     ? await liquidationHistoryPageCache.share(
         path,
         before === null ? 0 : AGGREGATED_LIQUIDATIONS_PAGE_CACHE_TTL_MS,
@@ -340,6 +369,8 @@ export type FetchAggregatedLiquidationsHistoryParams = {
   oldestTimeMs?: number | null
   limit?: number
   maxPages?: number
+  /** USD notional floor applied by the backend before the page limit. */
+  minNotionalUsd?: number | null
   signal?: AbortSignal
   fetchImpl?: typeof fetch
 }
@@ -381,6 +412,7 @@ export async function fetchAggregatedLiquidationsHistory(
     oldestTimeMs = null,
     limit = AGGREGATED_LIQUIDATIONS_HISTORY_DEFAULT_LIMIT,
     maxPages = AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES,
+    minNotionalUsd = null,
     signal,
     fetchImpl,
   } = params
@@ -399,6 +431,7 @@ export async function fetchAggregatedLiquidationsHistory(
       before: cursor?.before ?? null,
       beforeId: cursor?.beforeId ?? null,
       limit,
+      minNotionalUsd,
       signal,
       fetchImpl,
     })
@@ -437,6 +470,8 @@ export type FillAggregatedLiquidationsGapParams = {
    */
   sinceTradeTimeMs?: number | null
   limit?: number
+  /** USD notional floor applied by the backend before the page limit. */
+  minNotionalUsd?: number | null
   signal?: AbortSignal
   fetchImpl?: typeof fetch
 }
@@ -463,12 +498,14 @@ export async function fillAggregatedLiquidationsGap(
   const {
     sinceTradeTimeMs = null,
     limit = AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
+    minNotionalUsd = null,
     signal,
     fetchImpl,
   } = params
   const fill = await fetchAggregatedLiquidationsHistory({
     oldestTimeMs: sinceTradeTimeMs,
     limit,
+    minNotionalUsd,
     // No buffered edge means no gap: one page is enough and keeps a cold page
     // load at one request.
     maxPages:
@@ -497,13 +534,19 @@ export async function fetchAggregatedLiquidationsHistoryShared(
     oldestTimeMs = null,
     limit = AGGREGATED_LIQUIDATIONS_HISTORY_DEFAULT_LIMIT,
     maxPages = AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES,
+    minNotionalUsd = null,
     fetchImpl,
   } = params
 
   // Injected fetches (unit tests) never touch the shared cache.
   if (fetchImpl) return fetchAggregatedLiquidationsHistory(params)
 
-  const key = [oldestTimeMs ?? 'newest', limit, Math.max(1, Math.trunc(maxPages))].join('|')
+  const key = [
+    oldestTimeMs ?? 'newest',
+    limit,
+    Math.max(1, Math.trunc(maxPages)),
+    minNotionalUsd ?? 'all',
+  ].join('|')
   return liquidationWalkCache.share(
     key,
     AGGREGATED_LIQUIDATIONS_WALK_CACHE_TTL_MS,

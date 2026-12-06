@@ -2,26 +2,34 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
-  LIQUIDATION_EVENT_MARKS_HISTORY_MAX_PAGES,
-  LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_BUDGET_EVENTS,
-  LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT,
-  LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS,
+  createLiquidationEventMarksHistoryState,
+  createLiquidationEventMarksPageCache,
   describeLiquidationEventMarksCoverage,
+  fetchLiquidationEventMarksHistoryPage,
   liquidationEventMarksIntervalSeconds,
-  loadLiquidationEventMarksWindow,
+  liquidationEventMarksPageCacheKey,
+  LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE,
+  LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_CACHE_MAX_PAGES,
+  LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_CACHE_TTL_MS,
+  LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT,
+  LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY,
+  LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS,
+  loadLiquidationEventMarksHistory,
   mergeLiquidationEventMarkEvents,
   oldestCandleTimeMs,
-  resolveLiquidationEventMarksWalkCoverage,
+  prepareLiquidationEventMarksHistoryState,
+  shouldLoadLiquidationEventMarksHistory,
 } from './liquidationEventMarksData.ts'
-import type { AggregatedLiquidationEvent } from './aggregatedLiquidations.ts'
-import type { AggregatedLiquidationsHistory } from './aggregatedLiquidationsHistory.ts'
 import {
-  shouldStartLiquidationsWalk,
-  type LiquidationsWalkCoverage,
-} from './liquidationsCoverage.ts'
+  aggregatedLiquidationsHistoryPath,
+  fetchAggregatedLiquidationsHistoryPage,
+  type AggregatedLiquidationsHistoryPage,
+} from './aggregatedLiquidationsHistory.ts'
+import type { AggregatedLiquidationEvent } from './aggregatedLiquidations.ts'
 
 const T0 = 1_700_000_000
 const MINUTE = 60
+const THRESHOLD = 100_000
 
 let sequence = 0
 
@@ -43,185 +51,502 @@ function event(
   }
 }
 
-function history(
+function page(
   events: AggregatedLiquidationEvent[],
-  pages = 1,
-  truncated = false,
-): AggregatedLiquidationsHistory {
-  return { events, pages, truncated }
+  options: {
+    hasMore?: boolean
+    nextBefore?: number | null
+    nextBeforeId?: string | null
+  } = {},
+): AggregatedLiquidationsHistoryPage {
+  return {
+    exchange: 'binance',
+    symbol: 'BTCUSDT',
+    events,
+    hasMore: options.hasMore ?? false,
+    nextBefore: options.nextBefore ?? null,
+    nextBeforeId: options.nextBeforeId ?? null,
+  }
 }
 
-describe('liquidation event marks window paging', () => {
-  it('documents a 1 000-event page cap and a 12-page window budget', () => {
+function harnessState() {
+  const cache = createLiquidationEventMarksPageCache()
+  return { cache }
+}
+
+const load = (
+  params: Partial<Parameters<typeof loadLiquidationEventMarksHistory>[0]> = {},
+) =>
+  loadLiquidationEventMarksHistory({
+    state: null,
+    events: [],
+    candleTimes: [T0, T0 + MINUTE],
+    interval: '1m',
+    minNotionalUsd: THRESHOLD,
+    requestedOldestTimeMs: T0 * 1000,
+    minRequestIntervalMs: 0,
+    ...params,
+  })
+
+describe('liquidation event marks history contract', () => {
+  it('documents the progressive page, cache and retention bounds', () => {
     assert.equal(LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT, 1_000)
-    assert.equal(LIQUIDATION_EVENT_MARKS_HISTORY_MAX_PAGES, 12)
-    assert.equal(LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_BUDGET_EVENTS, 12_000)
-    assert.equal(LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS, 20_000)
+    assert.equal(LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_CACHE_TTL_MS, 600_000)
+    assert.equal(LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_CACHE_MAX_PAGES, 64)
+    assert.equal(LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS, 40_000)
     assert.equal(liquidationEventMarksIntervalSeconds('1m'), 60)
     assert.equal(liquidationEventMarksIntervalSeconds('1h'), 3_600)
+    assert.match(LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY, /lowering it re-reads/)
+    assert.match(LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY, /raising it never refetches/)
   })
 
-  it('reads newest-first only as far back as the oldest loaded candle', async () => {
-    const oldest = event(500_000, T0 + 60, 'oldest-in-window')
-    const calls: unknown[] = []
-    const window = await loadLiquidationEventMarksWindow({
-      candleTimes: [T0 + 600, T0, T0 + 120, T0 + 60],
-      interval: '1m',
-      loadHistory: async (params) => {
-        calls.push(params)
-        return history([oldest], 3, false)
-      },
-    })
-
-    assert.equal(calls.length, 1)
-    const params = calls[0] as {
-      oldestTimeMs: number
-      limit: number
-      maxPages: number
-      signal?: AbortSignal
-    }
-    assert.equal(params.oldestTimeMs, T0 * 1000)
-    assert.equal(params.limit, 1_000)
-    assert.equal(params.maxPages, 12)
-    assert.deepEqual(window.events, [oldest])
-    assert.equal(window.pages, 3)
-    assert.equal(window.truncated, false)
-    assert.equal(window.oldestTimeMs, T0 * 1000)
-  })
-
-  it('forwards an explicit limit, page budget and abort signal', async () => {
-    const controller = new AbortController()
-    const calls: unknown[] = []
-    await loadLiquidationEventMarksWindow({
-      candleTimes: [T0],
-      interval: '5m',
-      limit: 250,
-      maxPages: 4,
-      signal: controller.signal,
-      loadHistory: async (params) => {
-        calls.push(params)
-        return history([], 0, false)
-      },
-    })
-    const params = calls[0] as {
-      oldestTimeMs: number
-      limit: number
-      maxPages: number
-      signal?: AbortSignal
-    }
-    assert.equal(params.limit, 250)
-    assert.equal(params.maxPages, 4)
-    assert.equal(params.signal, controller.signal)
-  })
-
-  it('makes no request for an empty candle window', async () => {
-    let calls = 0
-    const window = await loadLiquidationEventMarksWindow({
-      candleTimes: [],
-      interval: '1m',
-      loadHistory: async () => {
-        calls += 1
-        return history([], 0, false)
-      },
-    })
-    assert.equal(calls, 0)
-    assert.deepEqual(window, {
-      events: [],
-      pages: 0,
-      truncated: false,
-      oldestTimeMs: 0,
-    })
-  })
-
-  it('reports a page-capped walk instead of pretending complete coverage', async () => {
-    const window = await loadLiquidationEventMarksWindow({
-      candleTimes: [T0, T0 + MINUTE],
-      interval: '1m',
-      loadHistory: async () =>
-        history([event(900_000, T0 + 30)], 12, true),
-    })
-    assert.equal(window.truncated, true)
-    assert.equal(window.pages, 12)
+  it('sends min_notional in the request URL', async () => {
     assert.equal(
-      describeLiquidationEventMarksCoverage(window.events, window.truncated),
-      'Liquidation marks cover 2023-11-14 22:13 UTC to 2023-11-14 22:13 UTC;' +
-        ' older candles in the loaded range show no marks' +
-        ' (12-page history limit (up to 12,000 events)).',
+      aggregatedLiquidationsHistoryPath({ limit: 1_000, minNotionalUsd: 100_000 }),
+      '/market/binance/usdm/btcusdt/liquidations/history?limit=1000&min_notional=100000',
     )
-  })
-
-  it('issues no walk for a pan at or inside a page-capped walk’s reached range', async () => {
-    const candleTimes = Array.from(
-      { length: 240 },
-      (_, index) => T0 + index * 5 * MINUTE,
+    // A zero/negative floor is the backend's "no filter" spelling and is
+    // omitted exactly like the parameter's absence.
+    assert.equal(
+      aggregatedLiquidationsHistoryPath({ minNotionalUsd: 0 }),
+      '/market/binance/usdm/btcusdt/liquidations/history',
     )
-    const oldestReturned = event(900_000, T0 + 60 * 5 * MINUTE, 'oldest-returned')
-    const newestReturned = event(900_000, T0 + 239 * 5 * MINUTE, 'newest-returned')
-    let requests = 0
-    let coverage: LiquidationsWalkCoverage | null = null
 
-    // The panel's walk effect, panel-free: decide, then walk only if needed.
-    const pan = async (
-      times: readonly number[],
-      interval: '5m' | '15m' = '5m',
-    ) => {
-      const requestedOldestTimeMs = oldestCandleTimeMs(times)
-      assert.ok(requestedOldestTimeMs !== null)
-      if (
-        !shouldStartLiquidationsWalk({
-          coverage,
-          interval,
-          requestedOldestTimeMs,
-        })
-      ) {
-        return
-      }
-      requests += 1
-      const window = await loadLiquidationEventMarksWindow({
-        candleTimes: times,
-        interval,
-        loadHistory: async () =>
-          history([newestReturned, oldestReturned], 12, true),
-      })
-      coverage = resolveLiquidationEventMarksWalkCoverage({
-        interval,
-        requestedOldestTimeMs,
-        events: window.events,
-        truncated: window.truncated,
-      })
-    }
-
-    await pan(candleTimes)
-    assert.equal(requests, 1)
-    // The record keeps the range the walk actually reached, not the request.
-    assert.deepEqual(coverage, {
-      interval: '5m',
-      oldestTimeMs: oldestReturned.tradeTime,
-      truncated: true,
+    const calls: string[] = []
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      calls.push(String(input))
+      return new Response(
+        JSON.stringify({
+          exchange: 'binance',
+          symbol: 'BTCUSDT',
+          events: [],
+          has_more: false,
+          next_before: null,
+          next_before_id: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+    await fetchAggregatedLiquidationsHistoryPage({
+      minNotionalUsd: 250_000,
+      limit: 10,
+      fetchImpl,
     })
-
-    // Every pan the old code re-walked 12 pages for: a newer window, the same
-    // window, a window that still starts inside the reached coverage, and a
-    // window that reaches older than it.
-    await pan(candleTimes.slice(200))
-    await pan(candleTimes)
-    await pan(candleTimes.slice(80))
-    await pan([T0 - 60 * MINUTE, ...candleTimes])
-    assert.equal(requests, 1)
-
-    // The budget is per interval, so an interval change still walks once.
-    await pan(candleTimes, '15m')
-    assert.equal(requests, 2)
+    assert.equal(calls.length, 1)
+    assert.match(calls[0], /min_notional=250000/)
   })
 
-  it('computes the oldest candle time in epoch milliseconds', () => {
-    assert.equal(oldestCandleTimeMs([]), null)
-    assert.equal(oldestCandleTimeMs([Number.NaN]), null)
-    assert.equal(oldestCandleTimeMs([T0 + 120, T0, T0 + 60]), T0 * 1000)
+  it('never merges a sub-threshold event into the buffer', () => {
+    const merged = mergeLiquidationEventMarkEvents(
+      [],
+      [
+        event(99_999, T0, 'below'),
+        event(100_000, T0 + 1, 'at'),
+        event(150_000, T0 + 2, 'above'),
+      ],
+      { minNotionalUsd: THRESHOLD },
+    )
+    assert.deepEqual(
+      merged.map((item) => item.id),
+      ['at', 'above'],
+    )
+  })
+
+  it('keeps events already loaded when the threshold rises (no refetch)', async () => {
+    const { cache } = harnessState()
+    let calls = 0
+    const first = await load({
+      cache,
+      loadPage: async () => {
+        calls += 1
+        return page([event(150_000, T0 + 10, 'kept')], {
+          hasMore: true,
+          nextBefore: (T0 - 1_000) * 1000,
+          nextBeforeId: 'kept',
+        })
+      },
+    })
+    assert.equal(first.requests, 1)
+    assert.equal(first.state.lowestFetchedMinNotionalUsd, THRESHOLD)
+
+    const raised = await load({
+      cache,
+      state: first.state,
+      events: first.events,
+      minNotionalUsd: 500_000,
+      loadPage: async () => {
+        calls += 1
+        return page([])
+      },
+    })
+    assert.equal(raised.requests, 0)
+    assert.equal(raised.state.lowestFetchedMinNotionalUsd, THRESHOLD)
+    assert.equal(raised.state.cursor?.before, (T0 - 1_000) * 1000)
+    assert.deepEqual(
+      raised.events.map((item) => item.id),
+      ['kept'],
+    )
+    assert.equal(calls, 1)
+  })
+
+  it('resets to the head and changes min_notional when the threshold lowers', async () => {
+    const { cache } = harnessState()
+    const first = await load({
+      cache,
+      loadPage: async () =>
+        page([event(150_000, T0 + 10, 'high')], {
+          hasMore: true,
+          nextBefore: (T0 - 1_000) * 1000,
+          nextBeforeId: 'high',
+        }),
+    })
+    assert.equal(first.requests, 1)
+
+    const requested: Array<number | null | undefined> = []
+    const lowered = await load({
+      cache,
+      state: first.state,
+      events: first.events,
+      minNotionalUsd: 50_000,
+      loadPage: async (params) => {
+        requested.push(params.minNotionalUsd)
+        return page([event(50_000, T0 + 20, 'low')], {
+          hasMore: false,
+          nextBefore: null,
+          nextBeforeId: null,
+        })
+      },
+    })
+    assert.equal(lowered.requests, 1)
+    assert.deepEqual(requested, [50_000])
+    assert.equal(lowered.state.lowestFetchedMinNotionalUsd, 50_000)
+    assert.equal(lowered.state.cursor, null)
+    assert.equal(lowered.state.exhausted, true)
+    assert.deepEqual(
+      lowered.events.map((item) => item.id),
+      ['high', 'low'],
+    )
   })
 })
 
-describe('liquidation event marks merge and dedupe', () => {
+describe('progressive liquidation event marks paging', () => {
+  it('requests exactly one page per page boundary and resumes from the cursor', async () => {
+    const { cache } = harnessState()
+    const calls: Array<{ before: number | null | undefined; minNotionalUsd: number | null | undefined }> = []
+    const pages = [
+      page([event(150_000, T0 + 600, 'p1')], {
+        hasMore: true,
+        nextBefore: (T0 + 300) * 1000,
+        nextBeforeId: 'p1',
+      }),
+      page([event(150_000, T0 + 200, 'p2')], {
+        hasMore: true,
+        nextBefore: (T0 + 100) * 1000,
+        nextBeforeId: 'p2',
+      }),
+      page([event(150_000, T0 - 100, 'p3')], {
+        hasMore: true,
+        nextBefore: (T0 - 200) * 1000,
+        nextBeforeId: 'p3',
+      }),
+    ]
+    const loadPage = async (params: { before?: number | null; minNotionalUsd?: number | null }) => {
+      calls.push({ before: params.before, minNotionalUsd: params.minNotionalUsd })
+      const next = pages.shift()
+      assert.ok(next)
+      return next
+    }
+
+    const first = await load({
+      cache,
+      requestedOldestTimeMs: (T0 + 400) * 1000,
+      loadPage,
+    })
+    assert.equal(first.requests, 1)
+    // Page 1 covers down to T0+300; T0+400 is already inside it.
+
+    const second = await load({
+      cache,
+      state: first.state,
+      events: first.events,
+      requestedOldestTimeMs: (T0 + 250) * 1000,
+      loadPage,
+    })
+    assert.equal(second.requests, 1)
+    assert.equal(second.state.cursor?.before, (T0 + 100) * 1000)
+
+    const third = await load({
+      cache,
+      state: second.state,
+      events: second.events,
+      requestedOldestTimeMs: (T0 - 150) * 1000,
+      loadPage,
+    })
+    assert.equal(third.requests, 1)
+    assert.equal(third.state.cursor?.before, (T0 - 200) * 1000)
+    assert.deepEqual(
+      third.events.map((item) => item.id),
+      ['p3', 'p2', 'p1'],
+    )
+    assert.deepEqual(
+      calls.map((call) => call.before),
+      [null, (T0 + 300) * 1000, (T0 + 100) * 1000],
+    )
+    assert.ok(calls.every((call) => call.minNotionalUsd === THRESHOLD))
+  })
+
+  it('issues no request while panning inside loaded data', async () => {
+    const { cache } = harnessState()
+    let calls = 0
+    const first = await load({
+      cache,
+      requestedOldestTimeMs: (T0 - 500) * 1000,
+      loadPage: async () => {
+        calls += 1
+        return page([event(150_000, T0 + 10, 'covered')], {
+          hasMore: true,
+          nextBefore: (T0 - 1_000) * 1000,
+          nextBeforeId: 'covered',
+        })
+      },
+    })
+    assert.equal(first.requests, 1)
+
+    for (const oldest of [T0 - 500, T0 - 200, T0 + 100, T0 + 1_000]) {
+      const inside = await load({
+        cache,
+        state: first.state,
+        events: first.events,
+        requestedOldestTimeMs: oldest * 1000,
+        loadPage: async () => {
+          calls += 1
+          return page([])
+        },
+      })
+      assert.equal(inside.requests, 0)
+    }
+    assert.equal(calls, 1)
+  })
+
+  it('serves a repeated page from the cache without a request', async () => {
+    const cache = createLiquidationEventMarksPageCache()
+    let calls = 0
+    const loadPage = async () => {
+      calls += 1
+      return page([event(150_000, T0, 'cached')], {
+        hasMore: true,
+        nextBefore: T0,
+        nextBeforeId: 'cached',
+      })
+    }
+    const params = {
+      before: T0 + 500,
+      beforeId: 'cursor',
+      limit: 100,
+      minNotionalUsd: THRESHOLD,
+      cache,
+      loadPage,
+    }
+    const first = await fetchLiquidationEventMarksHistoryPage(params)
+    const second = await fetchLiquidationEventMarksHistoryPage(params)
+    assert.equal(first, second)
+    assert.equal(calls, 1)
+    assert.equal(
+      liquidationEventMarksPageCacheKey({
+        before: T0 + 500,
+        beforeId: 'cursor',
+        limit: 100,
+        minNotionalUsd: THRESHOLD,
+      }),
+      `${T0 + 500}|cursor|100|${THRESHOLD}`,
+    )
+  })
+
+  it('expires cached pages after the TTL and keeps the cache bounded', async () => {
+    let now = 0
+    const cache = createLiquidationEventMarksPageCache({
+      ttlMs: 1_000,
+      maxPages: 2,
+      now: () => now,
+    })
+    let calls = 0
+    const loadPage = async () => {
+      calls += 1
+      return page([event(150_000, T0, `p${calls}`)])
+    }
+    await fetchLiquidationEventMarksHistoryPage({
+      before: 1,
+      limit: 10,
+      cache,
+      loadPage,
+    })
+    await fetchLiquidationEventMarksHistoryPage({
+      before: 1,
+      limit: 10,
+      cache,
+      loadPage,
+    })
+    assert.equal(calls, 1)
+    now = 1_001
+    await fetchLiquidationEventMarksHistoryPage({
+      before: 1,
+      limit: 10,
+      cache,
+      loadPage,
+    })
+    assert.equal(calls, 2)
+
+    // Fill beyond the bound: the oldest inserted page is evicted, but the page
+    // being shared (the current window's page) is not.
+    await fetchLiquidationEventMarksHistoryPage({ before: 2, limit: 10, cache, loadPage })
+    assert.equal(cache.size(), 2)
+    await fetchLiquidationEventMarksHistoryPage({ before: 3, limit: 10, cache, loadPage })
+    assert.equal(cache.size(), 2)
+    // `before: 1` was the oldest inserted entry, so making room for `before: 3`
+    // evicted it; asking again is a real request, not a stale hit.
+    await fetchLiquidationEventMarksHistoryPage({ before: 1, limit: 10, cache, loadPage })
+    assert.equal(calls, 5)
+    assert.ok(cache.size() <= 2)
+  })
+
+  it('discards an aborted page instead of applying it to the current window', async () => {
+    const { cache } = harnessState()
+    const controller = new AbortController()
+    let resolvePage: ((value: AggregatedLiquidationsHistoryPage) => void) | null = null
+    const promise = load({
+      cache,
+      signal: controller.signal,
+      loadPage: () =>
+        new Promise<AggregatedLiquidationsHistoryPage>((resolve) => {
+          resolvePage = resolve
+        }),
+    })
+    controller.abort()
+    assert.ok(resolvePage)
+    ;(resolvePage as (value: AggregatedLiquidationsHistoryPage) => void)(
+      page([event(150_000, T0, 'stale')]),
+    )
+    const result = await promise
+    assert.equal(result.requests, 0)
+    assert.deepEqual(result.events, [])
+    assert.equal(result.failed, null)
+  })
+
+  it('stops after the store reports exhaustion', async () => {
+    const { cache } = harnessState()
+    let calls = 0
+    const first = await load({
+      cache,
+      loadPage: async () => {
+        calls += 1
+        return page([event(150_000, T0 + 10, 'only')], {
+          hasMore: false,
+          nextBefore: null,
+        })
+      },
+    })
+    assert.equal(first.requests, 1)
+    assert.equal(first.state.exhausted, true)
+    assert.equal(shouldLoadLiquidationEventMarksHistory(first.state, 0), false)
+
+    const again = await load({
+      cache,
+      state: first.state,
+      events: first.events,
+      requestedOldestTimeMs: 0,
+      loadPage: async () => {
+        calls += 1
+        return page([])
+      },
+    })
+    assert.equal(again.requests, 0)
+    assert.equal(calls, 1)
+  })
+
+  it('retries a failed page once, then reports it without clearing marks', async () => {
+    const { cache } = harnessState()
+    let calls = 0
+    const marked = event(150_000, T0 + 10, 'already-drawn')
+    const result = await load({
+      cache,
+      events: [marked],
+      loadPage: async () => {
+        calls += 1
+        throw new Error('history unavailable')
+      },
+    })
+    assert.equal(calls, 2)
+    assert.equal(result.requests, 0)
+    assert.ok(result.failed instanceof Error)
+    assert.equal(result.state.failed, true)
+    assert.deepEqual(
+      result.events.map((item) => item.id),
+      ['already-drawn'],
+    )
+    assert.match(LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE, /already on the chart/)
+  })
+
+  it('succeeds after one transient failure', async () => {
+    const { cache } = harnessState()
+    let calls = 0
+    const result = await load({
+      cache,
+      loadPage: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('transient')
+        return page([event(150_000, T0 + 10, 'recovered')], {
+          hasMore: false,
+          nextBefore: null,
+        })
+      },
+    })
+    assert.equal(calls, 2)
+    assert.equal(result.failed, null)
+    assert.equal(result.requests, 1)
+    assert.deepEqual(
+      result.events.map((item) => item.id),
+      ['recovered'],
+    )
+  })
+
+  it('dedupes the same event across pages and against live', async () => {
+    const { cache } = harnessState()
+    const first = await load({
+      cache,
+      events: [event(150_000, T0 + 30, 'shared')],
+      loadPage: async () =>
+        page(
+          [
+            event(150_000, T0 + 30, 'shared'),
+            event(150_000, T0 + 20, 'page-2'),
+          ],
+          { hasMore: false, nextBefore: null },
+        ),
+    })
+    assert.deepEqual(
+      first.events.map((item) => item.id),
+      ['page-2', 'shared'],
+    )
+  })
+
+  it('never throws on a 70 000-candle window', () => {
+    const candleTimes = Array.from({ length: 70_000 }, (_, index) => T0 + index * MINUTE)
+    assert.equal(oldestCandleTimeMs(candleTimes), T0 * 1000)
+    assert.doesNotThrow(() =>
+      mergeLiquidationEventMarkEvents(
+        [],
+        [
+          event(150_000, T0 - 60, 'before'),
+          event(150_000, T0 + 10, 'inside'),
+          event(150_000, T0 + 70_000 * MINUTE, 'after'),
+        ],
+        { candleTimes, interval: '1m', maxEvents: 3 },
+      ),
+    )
+  })
+})
+
+describe('liquidation event marks merge and retention', () => {
   it('dedupes by event id across history and live messages', () => {
     const shared = event(500_000, T0 + 10, 'same-id')
     const merged = mergeLiquidationEventMarkEvents(
@@ -254,25 +579,28 @@ describe('liquidation event marks merge and dedupe', () => {
     assert.equal(merged[1], later)
   })
 
-  it('scopes retained events to the loaded candle window, including the last candle', () => {
-    const candles = [T0, T0 + MINUTE]
+  it('evicts events farthest from the loaded window first', () => {
+    const candles = [T0, T0 + 10 * MINUTE]
+    const watched = [
+      event(150_000, T0 + 60, 'inside-1'),
+      event(150_000, T0 + 120, 'inside-2'),
+      event(150_000, T0 + 180, 'inside-3'),
+    ]
     const merged = mergeLiquidationEventMarkEvents(
+      [event(150_000, T0 - 10 * MINUTE, 'far-before')],
       [
-        event(100_000, T0 + 30, 'inside-first'),
-        event(100_000, T0 + MINUTE + 30, 'inside-last'),
-        event(100_000, T0 + 2 * MINUTE, 'after-last'),
-        event(100_000, T0 - 1, 'before-first'),
+        ...watched,
+        event(150_000, T0 + 60 * MINUTE, 'far-after'),
       ],
-      [],
-      { candleTimes: candles, interval: '1m' },
+      { candleTimes: candles, interval: '1m', maxEvents: 3 },
     )
     assert.deepEqual(
       merged.map((item) => item.id),
-      ['inside-first', 'inside-last'],
+      ['inside-1', 'inside-2', 'inside-3'],
     )
   })
 
-  it('keeps the newest events when the retention bound is reached', () => {
+  it('keeps the newest events when no window is supplied', () => {
     const events = Array.from({ length: 10 }, (_, index) =>
       event(100_000, T0 + index, `e${index}`),
     )
@@ -297,20 +625,49 @@ describe('liquidation event marks coverage notice', () => {
     assert.equal(describeLiquidationEventMarksCoverage([event(100_000, T0)], false), null)
   })
 
-  it('names the budget and the real covered range when truncated', () => {
+  it('names the retention bound and the real covered range when truncated', () => {
     const notice = describeLiquidationEventMarksCoverage(
       [event(100_000, T0), event(100_000, T0 + 120)],
       true,
     )
     assert.ok(notice)
-    assert.match(notice, /12-page history limit \(up to 12,000 events\)/)
+    assert.match(notice, /40,000-event retention limit/)
     assert.match(notice, /2023-11-14 22:13 UTC to 2023-11-14 22:15 UTC/)
     assert.match(notice, /older candles in the loaded range show no marks/)
+  })
+
+  it('keeps the existing gap-fill wording for the 12-page cap', () => {
+    const notice = describeLiquidationEventMarksCoverage(
+      [event(100_000, T0)],
+      true,
+      'gap-page-limit',
+    )
+    assert.ok(notice)
+    assert.match(notice, /12-page history limit \(up to 12,000 events\)/)
   })
 
   it('distinguishes an empty truncated window from a complete empty one', () => {
     const notice = describeLiquidationEventMarksCoverage([], true)
     assert.ok(notice)
     assert.match(notice, /no events were loaded for this window/)
+  })
+})
+
+describe('liquidation event marks history state', () => {
+  it('prepares a fresh walk without mutating the input', () => {
+    const state = createLiquidationEventMarksHistoryState(THRESHOLD)
+    const prepared = prepareLiquidationEventMarksHistoryState(state, 500_000)
+    assert.equal(prepared.minNotionalUsd, 500_000)
+    assert.equal(prepared.lowestFetchedMinNotionalUsd, THRESHOLD)
+    assert.equal(state.minNotionalUsd, THRESHOLD)
+  })
+
+  it('needs a page before the first read and after a coverage gap', () => {
+    const state = createLiquidationEventMarksHistoryState(THRESHOLD)
+    assert.equal(shouldLoadLiquidationEventMarksHistory(state, 0), true)
+    state.started = true
+    state.coveredOldestTimeMs = 1_000
+    assert.equal(shouldLoadLiquidationEventMarksHistory(state, 1_001), false)
+    assert.equal(shouldLoadLiquidationEventMarksHistory(state, 1_000), true)
   })
 })
