@@ -6,7 +6,7 @@ import {
 
 /**
  * Per-panel Rolling VWAP distance settings (BTC Perp): source instance,
- * nonnegative threshold and the distance line's color/opacity/width/style.
+ * signed upper/lower levels and the distance line's color/opacity/width/style.
  *
  * Same per-widget map pattern as `marketRsiSettingsStorage.ts`: every panel
  * instance reads and writes only its own entry, and reading sanitizes on load so

@@ -1,8 +1,8 @@
 /**
  * Rolling VWAP distance indicator (BTC Perpetual).
  *
- * Pure model + math only: settings, the `100 × |close − centre| / centre`
- * distance, threshold classification, source resolution and menu wording. The
+ * Pure model + math only: settings, the signed `100 × (close − centre) / centre`
+ * distance, level classification, source resolution and menu wording. The
  * pane/series wire-up lives in `rollingVwapDistanceChartPane.ts`.
  *
  * The centre is always the Rolling VWAP calculation: the source instance's
@@ -202,8 +202,9 @@ export function sanitizeRollingVwapDistanceSourceInstanceId(
 
 /**
  * Per-field sanitizer: invalid values fall back to that field's default, so a
- * hand-edited or older record can never render an invalid style or a negative
- * threshold. `0%` opacity is a valid persisted value and is kept.
+ * hand-edited or older record can never render an invalid style or a level pair
+ * that is not anchored at zero (`lower <= 0 <= upper`). `0%` opacity is a valid
+ * persisted value and is kept.
  */
 export function sanitizeRollingVwapDistanceSettings(
   value: unknown,

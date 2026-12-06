@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import {
   BaselineSeries,
   LineStyle,
+  type AutoscaleInfoProvider,
   type IChartApi,
   type IPriceLine,
   type PriceLineOptions,
@@ -416,6 +417,63 @@ describe('rollingVwapDistanceChartPane creation', () => {
       assert.equal(line.options().axisLabelVisible, false)
       assert.equal(line.options().lineWidth, 1)
     }
+  })
+
+  it('merges both signed levels and the 0 % anchor into the pane autoscale', () => {
+    const harness = makeChart()
+    const bundle = createRollingVwapDistanceChartPane(harness.chart, {
+      ...distanceSettings(),
+      upperLevelPercent: 50,
+      lowerLevelPercent: -50,
+    })
+    const provider = bundle.line.options.autoscaleInfoProvider as AutoscaleInfoProvider
+
+    // Distances around zero (±2 %): the +50/−50 reference rows used to
+    // vanish because the scale followed the data only. Both levels and the
+    // 0 % baseline must stay inside the visible range.
+    assert.deepEqual(provider(() => ({ priceRange: { minValue: -2, maxValue: 2 } })), {
+      priceRange: { minValue: -50, maxValue: 50 },
+    })
+    // The load-bearing part of the bug: both reference lines still exist, so
+    // an autoscaled range that reaches them draws both dashed rows.
+    assert.deepEqual(
+      [bundle.referenceLines.upper.options().price, bundle.referenceLines.lower.options().price],
+      [50, -50],
+    )
+    // A data range wider than the levels is widened, never clipped to them.
+    assert.deepEqual(provider(() => ({ priceRange: { minValue: -80, maxValue: 3 } })), {
+      priceRange: { minValue: -80, maxValue: 50 },
+    })
+    // The library's own scale margins survive the merge.
+    assert.deepEqual(
+      provider(() => ({
+        priceRange: { minValue: -1, maxValue: 1 },
+        margins: { below: 4, above: 6 },
+      })),
+      {
+        priceRange: { minValue: -50, maxValue: 50 },
+        margins: { below: 4, above: 6 },
+      },
+    )
+    // No data in the visible range keeps the library behaviour: an empty
+    // pane does not build a scale (and level rows) out of the levels alone.
+    assert.equal(provider(() => null), null)
+    const emptyBase = { priceRange: null }
+    assert.equal(provider(() => emptyBase), emptyBase)
+  })
+
+  it('re-pins the pane autoscale when the levels change', () => {
+    const harness = makeChart()
+    const bundle = createRollingVwapDistanceChartPane(harness.chart, distanceSettings())
+    applyRollingVwapDistanceSettings(bundle, {
+      ...distanceSettings(),
+      upperLevelPercent: 60,
+      lowerLevelPercent: -60,
+    })
+    const provider = bundle.line.options.autoscaleInfoProvider as AutoscaleInfoProvider
+    assert.deepEqual(provider(() => ({ priceRange: { minValue: -2, maxValue: 2 } })), {
+      priceRange: { minValue: -60, maxValue: 60 },
+    })
   })
 
   it('sizes the pane from the other panes instead of a fixed index', () => {

@@ -2,6 +2,7 @@ import {
   BaselineSeries,
   LineSeries,
   LineStyle,
+  type AutoscaleInfoProvider,
   type IChartApi,
   type IPaneApi,
   type IPriceLine,
@@ -178,6 +179,32 @@ function createLevelPriceLine(
   })
 }
 
+/**
+ * Pane autoscale that always keeps both signed levels and the 0 % baseline
+ * inside the visible price range, the way RSI pins its 5–95 range so its
+ * level lines are never scrolled out of view. The data range still decides
+ * the rest: the base implementation is widened, never replaced, so a level
+ * typed far outside the current distances still draws its reference row
+ * instead of reading as an inert setting. With no data in the visible range
+ * the base implementation returns `null` and the provider keeps that, so an
+ * empty pane shows no scale and no level rows of its own.
+ */
+function createLevelAutoscaleInfoProvider(
+  settings: RollingVwapDistanceSettings,
+): AutoscaleInfoProvider {
+  return (baseImplementation) => {
+    const base = baseImplementation()
+    if (base === null || base.priceRange === null) return base
+    return {
+      ...base,
+      priceRange: {
+        minValue: Math.min(base.priceRange.minValue, settings.lowerLevelPercent, 0),
+        maxValue: Math.max(base.priceRange.maxValue, settings.upperLevelPercent, 0),
+      },
+    }
+  }
+}
+
 export function createRollingVwapDistanceChartPane(
   chart: IChartApi,
   settings: RollingVwapDistanceSettings,
@@ -224,6 +251,7 @@ export function createRollingVwapDistanceChartPane(
     crosshairMarkerVisible: false,
     pointMarkersVisible: false,
     priceFormat: DISTANCE_PRICE_FORMAT,
+    autoscaleInfoProvider: createLevelAutoscaleInfoProvider(sanitized),
   })
   // Pane double-click / empty-space handling resolves the pane by series
   // identity, because the pane index changes as other panes come and go.
@@ -288,6 +316,9 @@ export function applyRollingVwapDistanceSettings(
     color: distanceLineColor(sanitized),
     lineWidth: sanitized.lineWidth,
     lineStyle: lineChartStrokeStyleToChartLineStyle(sanitized.lineStyle),
+    // A new provider (not a mutated one) re-runs the pane autoscale with the
+    // new levels, so both reference rows stay reachable in the same frame.
+    autoscaleInfoProvider: createLevelAutoscaleInfoProvider(sanitized),
   })
   bundle.referenceLines.upper.applyOptions({
     price: sanitized.upperLevelPercent,

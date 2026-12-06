@@ -362,8 +362,13 @@ centre in its own native pane.
   stop fading to 0 % towards the pane edge, and transparent stops on the other
   side so only the side that exceeds its own level can paint. Two dashed
   `IPriceLine`s mark the levels with `axisLabelVisible: false`, so only the
-  distance line's last-value badge remains on the right axis. Removal goes
-  through `chart.removeSeries`; no fixed pane index is used.
+  distance line's last-value badge remains on the right axis. The line's
+  `autoscaleInfoProvider` merges both signed levels and the 0 % anchor into
+  the data range (the RSI mechanism, widening rather than replacing the base
+  implementation), so a level outside the visible distances still draws its
+  reference row; with no data in the visible range it keeps the library's
+  `null`, so an empty pane grows no scale of its own. Removal goes through
+  `chart.removeSeries`; no fixed pane index is used.
   The pane registers the `rolling-vwap-distance` role
   (`chartPaneRoles.ts`) on its line series, so header gear, double click, single
   click selection, outside click and `Esc` use the shared paths.
