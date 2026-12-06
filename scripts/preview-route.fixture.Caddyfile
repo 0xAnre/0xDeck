@@ -1,0 +1,217 @@
+# Static fixture for scripts/preview-route.test.mjs — not a deployed configuration.
+#
+# A checked-in snapshot of the live /etc/caddy/Caddyfile (sha256
+# ee440ac5627f0e6b8d535bcec84b04a080e1ed4bbeff6ec06bc34d37acfb2698, 8265 B, mtime
+# 2026-12-06 10:27:41Z): the global options block, the unrelated webhook site and the deck
+# host are copied verbatim, including the hand-written preview routes (285, 296, 309, and
+# 287 with both a preview-backend matcher/handler pair and a static route), the reserved
+# handler and the canonical catch-all. Only the canonical :46491 site body and the Condor
+# site block are left out, because neither is part of a preview route.
+#
+# The suite runs entirely against this text: it never opens /etc/caddy/Caddyfile or
+# /srv/0xdeck-previews, so retiring a real preview route cannot break it. Keep the
+# hand-written shapes (static matcher, bare-prefix matcher, and the two-block
+# preview-backend case) when editing it, and verify it still validates:
+#   caddy validate --config scripts/preview-route.fixture.Caddyfile --adapter caddyfile
+# Content Office Linear webhook only. Do not proxy other VPS apps.
+{
+	email hostmaster@srv1888833.hstgr.cloud
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
+srv1888833.hstgr.cloud {
+	reverse_proxy 127.0.0.1:8787
+}
+
+# 0xDeck + Condor via HTTPS on 443 (added 2026-11-02, replaces Mac SSH tunnels)
+deck.72-61-140-74.sslip.io {
+	# Password gate in front of the workspace (deck-gate.service).
+	handle /login* {
+		reverse_proxy 127.0.0.1:8791
+	}
+	handle /logout* {
+		reverse_proxy 127.0.0.1:8791
+	}
+
+	# PR #285 — 3D Liquidations widget (Issue #284).
+	# Immutable preview of head a291c1085242422f47088fa3556a36c0e5edea59.
+	# A route block keeps the literal order: the gate authenticates the ORIGINAL
+	# URL first (so /login?next= returns here), then the prefix is stripped and
+	# the file lookup is confined to this immutable head directory. Hashed assets
+	# are served by a real file handler before the SPA fallback, so a missing
+	# asset is a 404 rather than index.html.
+	@pr285 path /previews/pr-285/*
+	handle @pr285 {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			root * /srv/0xdeck-previews/pr-285/8c606de192676f7372b1d6b33dd9c891aac735b7/dist
+			uri strip_prefix /previews/pr-285
+			@pr285_assets path /assets/*
+			handle @pr285_assets {
+				file_server
+			}
+			handle {
+				try_files {path} /index.html
+				file_server
+			}
+		}
+	}
+
+	# Bare prefix (no trailing slash): gate first, then the canonical slashed URL.
+	@pr285_bare path /previews/pr-285
+	handle @pr285_bare {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			redir * /previews/pr-285/ 308
+		}
+	}
+
+	# PR #287 preview-only backend (isolated, loopback, gate-protected).
+	# Serves the exact-head backend artifact; production /api/* is untouched.
+	@pr287_api path /previews/pr-287/api/*
+	handle @pr287_api {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			uri strip_prefix /previews/pr-287
+			reverse_proxy 127.0.0.1:57347
+		}
+	}
+
+	# PR #287 — single-conversation T3 Code chat widget (Issue #286).
+	# Immutable preview of head b9a3dc8829d51c66b4970922efa41b76370b34b2.
+	# The gate authenticates the ORIGINAL URL first, then the prefix is stripped and
+	# the file lookup is confined to this immutable head directory. Hashed assets
+	# are served by a real file handler before the SPA fallback, so a missing asset
+	# is a 404 rather than index.html. API calls are NOT proxied here: they are
+	# proxied by the preceding preview-only @pr287_api handler. This block only
+	# serves the static artifact, exactly like the other preview routes.
+	@pr287 path /previews/pr-287/*
+	handle @pr287 {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			root * /srv/0xdeck-previews/pr-287/b9a3dc8829d51c66b4970922efa41b76370b34b2/dist
+			uri strip_prefix /previews/pr-287
+			@pr287_assets path /assets/*
+			handle @pr287_assets {
+				file_server
+			}
+			handle {
+				try_files {path} /index.html
+				file_server
+			}
+		}
+	}
+
+	# Bare prefix (no trailing slash): gate first, then the canonical slashed URL.
+	@pr287_bare path /previews/pr-287
+	handle @pr287_bare {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			redir * /previews/pr-287/ 308
+		}
+	}
+
+	# PR #296 — Liquidation Event Marks overlay (Issue #292).
+	# Immutable preview of head 4e6933d78b4b1b382ee50aedc0ade02f0f5e78c4.
+	# The gate authenticates the ORIGINAL URL first, then the prefix is stripped and
+	# the file lookup is confined to this immutable head directory. Hashed assets
+	# are served by a real file handler before the SPA fallback, so a missing asset
+	# is a 404 rather than index.html. API/WebSocket calls stay on the existing
+	# protected upstream, exactly like every other static preview route.
+	@pr296 path /previews/pr-296/*
+	handle @pr296 {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			root * /srv/0xdeck-previews/pr-296/4e6933d78b4b1b382ee50aedc0ade02f0f5e78c4/dist
+			uri strip_prefix /previews/pr-296
+			@pr296_assets path /assets/*
+			handle @pr296_assets {
+				file_server
+			}
+			handle {
+				try_files {path} /index.html
+				file_server
+			}
+		}
+	}
+
+	# Bare prefix (no trailing slash): gate first, then the canonical slashed URL.
+	@pr296_bare path /previews/pr-296
+	handle @pr296_bare {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			redir * /previews/pr-296/ 308
+		}
+	}
+
+	# PR #309 — exchange-sourced indicators on both charts with data-source labels (Issue #306).
+	# Immutable preview of head 07b591752ff4acacc94259c5ac4d2167ecf1dd0f.
+	# The gate authenticates the ORIGINAL URL first, then the prefix is stripped and
+	# the file lookup is confined to this immutable head directory. Hashed assets
+	# are served by a real file handler before the SPA fallback, so a missing asset
+	# is a 404 rather than index.html. API/WebSocket calls stay on the existing
+	# protected upstream, exactly like every other static preview route.
+	@pr309 path /previews/pr-309/*
+	handle @pr309 {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			root * /srv/0xdeck-previews/pr-309/07b591752ff4acacc94259c5ac4d2167ecf1dd0f/dist
+			uri strip_prefix /previews/pr-309
+			@pr309_assets path /assets/*
+			handle @pr309_assets {
+				file_server
+			}
+			handle {
+				try_files {path} /index.html
+				file_server
+			}
+		}
+	}
+
+	# Bare prefix (no trailing slash): gate first, then the canonical slashed URL.
+	@pr309_bare path /previews/pr-309
+	handle @pr309_bare {
+		route {
+			forward_auth 127.0.0.1:8791 {
+				uri /auth
+			}
+			redir * /previews/pr-309/ 308
+		}
+	}
+
+	# Retired previews (Issue #260, 2026-11-22). Every per-PR preview route was removed
+	# after its PR was verified MERGED and its head was verified in production. This one
+	# protected reserved-prefix handler keeps a retired, unknown or future /previews/...
+	# URL on the same 8791 password gate and answers explicitly, so it can never fall
+	# through to the canonical SPA catch-all below.
+	@previews path /previews /previews/*
+	handle @previews {
+		forward_auth 127.0.0.1:8791 {
+			uri /auth
+		}
+		respond "Preview retired. /previews/ is reserved for per-PR previews and none is published." 410
+	}
+
+	handle {
+		forward_auth 127.0.0.1:8791 {
+			uri /auth
+		}
+		reverse_proxy 127.0.0.1:46491
+	}
+}
