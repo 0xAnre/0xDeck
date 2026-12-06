@@ -94,8 +94,27 @@ async function mockMarket(page: Page) {
   )
 }
 
+async function openApp(page: Page) {
+  const target = process.env.OXDECK_E2E_URL ?? '/'
+  const targetPath = new URL(target, 'http://localhost').pathname
+  await page.goto(target)
+  if (process.env.OXDECK_E2E_URL && page.url().includes('/login')) {
+    const user = process.env.OXDECK_E2E_USER
+    const password = process.env.OXDECK_E2E_PASSWORD
+    if (!user || !password) {
+      throw new Error(
+        'OXDECK_E2E_USER and OXDECK_E2E_PASSWORD are required for a gated preview URL',
+      )
+    }
+    await page.getByLabel('Username').fill(user)
+    await page.getByLabel('Password').fill(password)
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await page.waitForURL((url) => url.pathname.startsWith(targetPath), { timeout: 30_000 })
+  }
+}
+
 async function openChart(page: Page) {
-  await page.goto(process.env.OXDECK_E2E_URL ?? '/')
+  await openApp(page)
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'cream')
   const chart = page.getByTestId('btc-perp-chart')
   await expect(chart).toBeVisible({ timeout: 30_000 })
