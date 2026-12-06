@@ -351,7 +351,16 @@ import {
 } from '@/market/mergeCandleHistoryBuffer'
 import { parseMarketCandlePayload } from '@/market/parseMarketCandle'
 import { candleIntervalDurationSeconds } from '@/market/candleIntervalDuration'
-import { filterAggregatedLiquidationBucketsToCandles } from '@/market/aggregatedLiquidations'
+import {
+  AGGREGATED_LIQUIDATIONS_CHANNEL,
+  filterAggregatedLiquidationBucketsToCandles,
+  parseAggregatedLiquidationEvent,
+  type AggregatedLiquidationEvent,
+} from '@/market/aggregatedLiquidations'
+import {
+  AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
+  fillAggregatedLiquidationsGap,
+} from '@/market/aggregatedLiquidationsHistory'
 import {
   AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS,
   buildAggregatedLiquidationsBucketRequest,
@@ -369,6 +378,7 @@ import {
   type AggregatedLiquidationsSettings,
 } from '@/market/aggregatedLiquidationsSettings'
 import { AggregatedLiquidationsSettingsDialog } from '@/market/AggregatedLiquidationsSettingsDialog'
+import { LiquidationEventMarksSettingsDialog } from '@/market/LiquidationEventMarksSettingsDialog'
 import { PriceLevelsSettingsDialog } from '@/market/PriceLevelsSettingsDialog'
 import {
   liquidationLevelsFeed,
@@ -433,6 +443,33 @@ import {
   loadWidgetLiquidationsSettings,
   saveWidgetLiquidationsSettings,
 } from '@/liquidationsSettingsStorage'
+import {
+  describeLiquidationEventMarkScale,
+  hitTestLiquidationEventMark,
+  liquidationEventMarkPrefilterWindowMs,
+  type LiquidationEventMark,
+} from '@/market/liquidationEventMarks'
+import {
+  describeLiquidationEventMarksCoverage,
+  loadLiquidationEventMarksWindow,
+  mergeLiquidationEventMarkEvents,
+  oldestCandleTimeMs,
+  resolveLiquidationEventMarksWalkCoverage,
+} from '@/market/liquidationEventMarksData'
+import {
+  liquidationEventMarksSettingsEqual,
+  type LiquidationEventMarksSettings,
+} from '@/market/liquidationEventMarksSettings'
+import {
+  attachLiquidationEventMarksSeriesPrimitive,
+  resolveLiquidationEventMarksGeometry,
+  sliceLiquidationEventMarkEvents,
+  type LiquidationEventMarksPrimitiveContext,
+} from '@/market/liquidationEventMarksSeriesPrimitive'
+import {
+  loadWidgetLiquidationEventMarksSettings,
+  saveWidgetLiquidationEventMarksSettings,
+} from '@/liquidationEventMarksSettingsStorage'
 import type { CandleInterval, MarketCandle, MarketExchange } from '@/market/types'
 import { marketKlineChannelForInterval } from '@/market/types'
 import { isMarketChartSelectionChange } from '@/market/marketChartSelection'
@@ -467,6 +504,10 @@ import {
   candleWindowOf,
   type CandleWindow,
 } from '@/market/candleWindow.ts'
+import {
+  shouldStartLiquidationsWalk,
+  type LiquidationsWalkCoverage,
+} from '@/market/liquidationsCoverage.ts'
 import { WidgetDataStateView } from '@/widgets/components/WidgetDataStateView'
 import type { WidgetDataNotReadyState } from '@/widgets/data/types'
 import type { WidgetInstanceProps } from '@/widgets/registry/types'
@@ -888,6 +929,28 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     message: string | null
   } | null>(null)
   const [liquidationBucketsRevision, setLiquidationBucketsRevision] = useState(0)
+  /**
+   * Liquidation event marks (#292): a separate, independently hydrated event
+   * buffer, so the candle-pane overlay never inherits the Aggregated
+   * Liquidations pane's buckets path or its lifecycle.
+   */
+  const [liquidationEventMarksSettings, setLiquidationEventMarksSettings] =
+    useState<LiquidationEventMarksSettings>(() =>
+      loadWidgetLiquidationEventMarksSettings(panelId),
+    )
+  const [liquidationEventMarksSettingsOpen, setLiquidationEventMarksSettingsOpen] =
+    useState(false)
+  const [liquidationEventMarksEvents, setLiquidationEventMarksEvents] = useState<
+    AggregatedLiquidationEvent[]
+  >([])
+  const [liquidationEventMarksNotice, setLiquidationEventMarksNotice] = useState<{
+    interval: CandleInterval
+    message: string | null
+  } | null>(null)
+  const [liquidationEventMarksHistoryRevision, setLiquidationEventMarksHistoryRevision] =
+    useState(0)
+  const [hoveredLiquidationEventMark, setHoveredLiquidationEventMark] =
+    useState<LiquidationEventMark | null>(null)
   const [hoveredAccountFillState, setHoveredAccountFillState] =
     useState<HoveredAccountFillState>({
       walletKey: '',
@@ -910,12 +973,38 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * loaded range moved; it must not fire for a notice re-render (#238).
    */
   const candleWindowRef = useRef<CandleWindow>(EMPTY_CANDLE_WINDOW)
+  /** Marks buffer, settings, walk coverage and attachment (Issue #292). */
+  const liquidationEventMarksEventsRef = useRef<AggregatedLiquidationEvent[]>([])
+  const liquidationEventMarksSettingsRef = useRef<LiquidationEventMarksSettings>(
+    liquidationEventMarksSettings,
+  )
+  const liquidationEventMarksCoverageRef = useRef<LiquidationsWalkCoverage | null>(null)
+  const liquidationEventMarksSocketRevisionRef = useRef(0)
+  const newestLiquidationEventMarkTradeTimeRef = useRef<number | null>(null)
+  const liquidationEventMarksAttachmentRef = useRef<{
+    update: () => void
+    dispose: () => void
+  } | null>(null)
 
   // Aggregated Liquidations is Binance USD-M data (`MARKET_INDICATOR_EXCHANGE_ONLY`)
   // and is therefore unavailable on a Hyperliquid chart: no pane, no request.
   const liquidationsEnabled =
     activeIndicators.includes('aggregated-liquidations') &&
     isIndicatorSupportedOnExchange('aggregated-liquidations', exchange)
+
+  /**
+   * The liquidation event marks are Binance USD-M execution data, so the
+   * indicator is unavailable on another candle exchange (the menu says
+   * "Binance only") and its buffer/relay/walk are never started there.
+   */
+  const liquidationEventMarksEnabled = activeIndicators.includes(
+    'liquidation-event-marks',
+  )
+  const liquidationEventMarksSupported =
+    liquidationEventMarksEnabled &&
+    isIndicatorSupportedOnExchange('liquidation-event-marks', exchange) &&
+    isIndicatorSupportedOnInterval('liquidation-event-marks', interval)
+  const liquidationEventMarksSupportedRef = useRef(liquidationEventMarksSupported)
 
   /**
    * Live price-level profiles (Liquidation / Stop Loss / Take Profit): three
@@ -1739,6 +1828,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       setLiquidationsSettingsOpen(true)
       return
     }
+    if (target.kind === 'liquidation-event-marks') {
+      setLiquidationEventMarksSettingsOpen(true)
+      return
+    }
     if (
       target.kind === 'liquidation-levels' ||
       target.kind === 'stop-loss-levels' ||
@@ -2051,6 +2144,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         openChartObjectSettings({ kind: 'aggregated-liquidations' })
         return
       }
+      if (indicatorId === 'liquidation-event-marks') {
+        openChartObjectSettings({ kind: 'liquidation-event-marks' })
+        return
+      }
       const priceLevelKind = priceLevelKindForIndicator(indicatorId)
       if (priceLevelKind !== null) {
         openChartObjectSettings(priceLevelSettingsTarget(priceLevelKind))
@@ -2065,6 +2162,26 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     (next: AggregatedLiquidationsSettings) => {
       saveWidgetLiquidationsSettings(panelId, next)
       setLiquidationSettings(next)
+    },
+    [panelId],
+  )
+
+  /**
+   * Threshold / side / label changes are render inputs only: they persist the
+   * record and repaint the primitive. They never touch the event buffer, never
+   * refetch history and never change the viewport.
+   */
+  const handleLiquidationEventMarksSettingsChange = useCallback(
+    (next: LiquidationEventMarksSettings) => {
+      if (liquidationEventMarksSettingsEqual(liquidationEventMarksSettingsRef.current, next)) {
+        return
+      }
+      saveWidgetLiquidationEventMarksSettings(panelId, next)
+      liquidationEventMarksSettingsRef.current = next
+      setLiquidationEventMarksSettings(next)
+      // A filter/side change can remove the mark under the pointer; the readout
+      // must not outlive the mark it describes.
+      setHoveredLiquidationEventMark(null)
     },
     [panelId],
   )
@@ -2289,6 +2406,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const handleMarketIndicatorsChange = useCallback(
     (next: MarketIndicatorId[]) => {
       saveWidgetMarketIndicators(panelId, next)
+      // Disabled means zero work: drop the buffer, the coverage record and any
+      // hover readout, so re-enabling starts from a clean, honest walk.
+      if (!next.includes('liquidation-event-marks')) {
+        setLiquidationEventMarksEvents([])
+        setHoveredLiquidationEventMark(null)
+        liquidationEventMarksCoverageRef.current = null
+        setLiquidationEventMarksNotice(null)
+      }
       for (const kind of PRICE_LEVEL_PAINT_ORDER) {
         if (next.includes(PRICE_LEVEL_KIND_INDICATOR[kind])) continue
         setHoveredPriceLevel((current) =>
@@ -3392,6 +3517,147 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     rollingVwapInstances,
   ])
 
+  /**
+   * Liquidation event marks (#292): its own buffer, merge and walk, gated on its
+   * own indicator so the Aggregated Liquidations pane's behaviour is unchanged.
+   * Live relay events append into the existing buffer by event id; history is
+   * paged newest-first for the loaded candle window within the documented page
+   * budget.
+   */
+  useEffect(() => {
+    liquidationEventMarksEventsRef.current = liquidationEventMarksEvents
+    newestLiquidationEventMarkTradeTimeRef.current =
+      liquidationEventMarksEvents.length === 0
+        ? null
+        : liquidationEventMarksEvents[liquidationEventMarksEvents.length - 1].tradeTime
+    liquidationEventMarksAttachmentRef.current?.update()
+  }, [liquidationEventMarksEvents])
+
+  const mergeLiquidationEventMarkEventsIntoBuffer = useCallback(
+    (incoming: AggregatedLiquidationEvent[]) => {
+      if (incoming.length === 0) return
+      setLiquidationEventMarksEvents((current) =>
+        mergeLiquidationEventMarkEvents(current, incoming, {
+          candleTimes: candlesRef.current.map((candle) => candle.time),
+          interval: activeIntervalRef.current,
+        }),
+      )
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (!liquidationEventMarksSupported) return
+
+    // Same shared `liquidations` socket as the pane: the relay client keeps one
+    // connection per channel for the whole page, so enabling both indicators
+    // never dials twice.
+    return subscribeWidgetStream(AGGREGATED_LIQUIDATIONS_CHANNEL, {
+      onStateChange: (state) => {
+        if (state === 'open') {
+          setLiquidationEventMarksHistoryRevision((revision) => revision + 1)
+        }
+      },
+      onMessage: (message) => {
+        if (message.type !== 'event') return
+        const event = parseAggregatedLiquidationEvent(
+          (message as ServerEventMessage).payload,
+        )
+        if (!event) return
+        mergeLiquidationEventMarkEventsIntoBuffer([event])
+      },
+    })
+  }, [liquidationEventMarksSupported, mergeLiquidationEventMarkEventsIntoBuffer])
+
+  useEffect(() => {
+    if (!liquidationEventMarksSupported || !chartReady || !historyReadyRef.current) return
+    const candleTimes = candlesRef.current.map((candle) => candle.time)
+    if (candleTimes.length === 0) return
+
+    const generation = loadGenerationRef.current
+    // A loop inside the helper, not `Math.min(...candleTimes)`: a spread throws
+    // `RangeError` once the loaded array passes the engine's argument limit.
+    const oldestTimeMs = oldestCandleTimeMs(candleTimes)
+    if (oldestTimeMs === null) return
+    const socketOpened =
+      liquidationEventMarksHistoryRevision !==
+      liquidationEventMarksSocketRevisionRef.current
+    liquidationEventMarksSocketRevisionRef.current =
+      liquidationEventMarksHistoryRevision
+    const needsWalk = shouldStartLiquidationsWalk({
+      coverage: liquidationEventMarksCoverageRef.current,
+      interval,
+      requestedOldestTimeMs: oldestTimeMs,
+    })
+    if (!socketOpened && !needsWalk) return
+    const controller = new AbortController()
+
+    void (async () => {
+      try {
+        if (socketOpened) {
+          // Fill what the relay stored while this panel's socket was closed,
+          // bounded by the same page cap and stopped at the newest buffered
+          // event, so a reconnect never re-reads the loaded candle range.
+          const gapFill = await fillAggregatedLiquidationsGap({
+            sinceTradeTimeMs: newestLiquidationEventMarkTradeTimeRef.current,
+            limit: AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
+            signal: controller.signal,
+          })
+          if (controller.signal.aborted) return
+          if (generation !== loadGenerationRef.current) return
+          mergeLiquidationEventMarkEventsIntoBuffer(gapFill.events)
+          if (gapFill.truncated) {
+            liquidationEventMarksCoverageRef.current = null
+            setLiquidationEventMarksNotice({
+              interval,
+              message: describeLiquidationEventMarksCoverage(gapFill.events, true),
+            })
+          }
+        }
+
+        if (!needsWalk) return
+
+        const window = await loadLiquidationEventMarksWindow({
+          candleTimes,
+          interval,
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted) return
+        if (generation !== loadGenerationRef.current) return
+        mergeLiquidationEventMarkEventsIntoBuffer(window.events)
+        // A page-capped walk records the range it actually reached instead of
+        // being dropped: see the `liquidationsCoverage.ts` module comment.
+        liquidationEventMarksCoverageRef.current =
+          resolveLiquidationEventMarksWalkCoverage({
+            interval,
+            requestedOldestTimeMs: oldestTimeMs,
+            events: window.events,
+            truncated: window.truncated,
+          })
+        setLiquidationEventMarksNotice({
+          interval,
+          message: describeLiquidationEventMarksCoverage(
+            window.events,
+            window.truncated,
+          ),
+        })
+      } catch {
+        // History is additive evidence: a failed read leaves the live events
+        // already on screen untouched.
+      }
+    })()
+
+    return () => controller.abort()
+  }, [
+    candleRangeRevision,
+    chartReady,
+    exchange,
+    interval,
+    liquidationEventMarksHistoryRevision,
+    liquidationEventMarksSupported,
+    mergeLiquidationEventMarkEventsIntoBuffer,
+  ])
+
   // The bucket query replaces its whole array, so refreshing the live edge
   // cannot double-count. A fixed interval (rather than a per-event debounce)
   // keeps the newest bucket fresh while it is still filling.
@@ -3530,6 +3796,57 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     liquidationBuckets,
     liquidationsEnabled,
   ])
+
+  /**
+   * Liquidation event marks (#292): one series primitive on the candle series.
+   * It paints above the candles and below the crosshair, keeps no selection and
+   * owns no hit-testable geometry — marks are a data overlay, not chart objects.
+   * The context reports `enabled: false` while the indicator is off or the
+   * exchange/interval is unsupported, and the view then keeps no model at all.
+   */
+  useEffect(() => {
+    const chart = chartRef.current
+    const bundle = seriesRef.current
+    if (!chart || !bundle || !chartReady) return
+
+    const attachment = attachLiquidationEventMarksSeriesPrimitive(
+      bundle.candle,
+      (): LiquidationEventMarksPrimitiveContext => ({
+        enabled: liquidationEventMarksSupportedRef.current,
+        settings: liquidationEventMarksSettingsRef.current,
+        events: liquidationEventMarksEventsRef.current,
+        candles: candlesRef.current,
+        intervalDurationSeconds: candleIntervalDurationSeconds(
+          activeIntervalRef.current,
+        ),
+      }),
+    )
+    liquidationEventMarksAttachmentRef.current = attachment
+
+    const onVisibleRangeChange = () => attachment.update()
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onVisibleRangeChange)
+    chart.timeScale().subscribeVisibleTimeRangeChange(onVisibleRangeChange)
+    const unsubscribePaneChange = subscribeCandlePaneChange(chart, onVisibleRangeChange)
+    onVisibleRangeChange()
+
+    return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onVisibleRangeChange)
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(onVisibleRangeChange)
+      unsubscribePaneChange()
+      attachment.dispose()
+      liquidationEventMarksAttachmentRef.current = null
+    }
+  }, [chartReady])
+
+  useEffect(() => {
+    liquidationEventMarksSettingsRef.current = liquidationEventMarksSettings
+    liquidationEventMarksAttachmentRef.current?.update()
+  }, [liquidationEventMarksSettings])
+
+  useEffect(() => {
+    liquidationEventMarksSupportedRef.current = liquidationEventMarksSupported
+    liquidationEventMarksAttachmentRef.current?.update()
+  }, [liquidationEventMarksSupported])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -3870,6 +4187,81 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       setHoveredPriceLevel(null)
     }
   }, [chartReady, anyPriceLevelSupported])
+
+  /**
+   * Hover readout for liquidation event marks (#292). The pointer resolves
+   * through the same visible-bounded geometry the primitive paints, so the mark
+   * it explains is the mark on screen. A cheap event-window rejection skips the
+   * rebuild while the pointer is over a candle with no liquidations; it only
+   * reads state, so pan, zoom, crosshair and the drawing tools are untouched.
+   */
+  useEffect(() => {
+    const chart = chartRef.current
+    const bundle = seriesRef.current
+    if (!chart || !bundle || !chartReady || !liquidationEventMarksSupported) return
+
+    const handleCrosshairMove = (param: MouseEventParams) => {
+      const point = param.point
+      if (!point || typeof param.time !== 'number') {
+        setHoveredLiquidationEventMark(null)
+        return
+      }
+      const candlePaneIndex = bundle.candle.getPane().paneIndex()
+      if (param.paneIndex !== undefined && param.paneIndex !== candlePaneIndex) {
+        setHoveredLiquidationEventMark(null)
+        return
+      }
+      // The window is widened by the mark's own pointer reach, so this cheap
+      // rejection can never drop a mark the hit target would accept. Without it
+      // a 10 px target on dense candles would answer only over its own column.
+      // `param.time` is in seconds and the reach is in bars, so the helper scales
+      // it by the candle interval instead of adding bars to seconds.
+      const prefilter = liquidationEventMarkPrefilterWindowMs({
+        referenceTimeSeconds: param.time,
+        barSpacing: chart.timeScale().options().barSpacing,
+        intervalSeconds: candleIntervalDurationSeconds(
+          activeIntervalRef.current,
+        ),
+      })
+      const near = sliceLiquidationEventMarkEvents(
+        liquidationEventMarksEventsRef.current,
+        prefilter.fromMs,
+        prefilter.toMs,
+      )
+      if (near.length === 0) {
+        setHoveredLiquidationEventMark(null)
+        return
+      }
+      const geometry = resolveLiquidationEventMarksGeometry({
+        chart,
+        series: bundle.candle,
+        context: {
+          enabled: liquidationEventMarksSupportedRef.current,
+          settings: liquidationEventMarksSettingsRef.current,
+          events: liquidationEventMarksEventsRef.current,
+          candles: candlesRef.current,
+          intervalDurationSeconds: candleIntervalDurationSeconds(
+            activeIntervalRef.current,
+          ),
+        },
+      })
+      const next =
+        geometry === null || point.x < 0 || point.x > geometry.plotWidth
+          ? null
+          : hitTestLiquidationEventMark(geometry.marks, point.x, point.y)
+      setHoveredLiquidationEventMark((current) =>
+        current !== null && next !== null && current.eventId === next.eventId
+          ? current
+          : next,
+      )
+    }
+
+    chart.subscribeCrosshairMove(handleCrosshairMove)
+    return () => {
+      chart.unsubscribeCrosshairMove(handleCrosshairMove)
+      setHoveredLiquidationEventMark(null)
+    }
+  }, [chartReady, liquidationEventMarksSupported])
 
   useEffect(() => {
     const container = containerRef.current
@@ -4645,6 +5037,22 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     liquidationCoverageNotice.interval === interval
       ? liquidationCoverageNotice.message
       : null
+  // The page-budget limit is always reported, never left to be discovered on a
+  // pan: a truncated marks window names the range it really covers.
+  const activeLiquidationEventMarksNotice =
+    liquidationEventMarksSupported &&
+    liquidationEventMarksNotice !== null &&
+    liquidationEventMarksNotice.interval === interval
+      ? liquidationEventMarksNotice.message
+      : null
+  // Exchange scope is provenance, not an empty result: an indicator left active
+  // on the other venue says why it draws nothing instead of looking like a
+  // window with no liquidations.
+  const liquidationEventMarksExchangeNotice =
+    liquidationEventMarksEnabled &&
+    !isIndicatorSupportedOnExchange('liquidation-event-marks', exchange)
+      ? 'Liquidation Event Marks are Binance USD-M only; this chart uses Hyperliquid.'
+      : null
   const liquidationLevelsNotice = describeLiquidationLevelsStatus({
     enabled: priceLevelEnabled.liquidation,
     exchange,
@@ -4675,6 +5083,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     ...(activeLiquidationCoverageNotice === null
       ? []
       : [activeLiquidationCoverageNotice]),
+    ...(activeLiquidationEventMarksNotice === null
+      ? []
+      : [activeLiquidationEventMarksNotice]),
+    ...(liquidationEventMarksExchangeNotice === null
+      ? []
+      : [liquidationEventMarksExchangeNotice]),
   ]
 
   // Both VWAP dialogs are per-instance, so their descriptions name the instance
@@ -4885,10 +5299,69 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         </div>
       )}
 
+      {hoveredLiquidationEventMark !== null && liquidationEventMarksSupported && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="liquidation-event-mark-readout"
+          data-liquidation-event-mark-side={hoveredLiquidationEventMark.side}
+          data-liquidation-event-mark-notional={hoveredLiquidationEventMark.notionalUsd}
+          className="pointer-events-none absolute right-2 top-2 z-20 flex max-w-[min(22rem,80%)] flex-col gap-0.5 rounded-md border border-border bg-card/95 px-2 py-1 text-[10px] tabular-nums text-foreground shadow-sm"
+        >
+          <span className="font-medium">
+            <span
+              className={
+                hoveredLiquidationEventMark.side === 'long' ? 'text-down' : 'text-up'
+              }
+            >
+              {hoveredLiquidationEventMark.side === 'long' ? 'Long' : 'Short'}{' '}
+              liquidation
+            </span>{' '}
+            · $
+            {hoveredLiquidationEventMark.notionalUsd.toLocaleString(undefined, {
+              maximumFractionDigits: 0,
+            })}
+          </span>
+          <span>
+            {formatSeriesLabel(hoveredLiquidationEventMark.tradeTimeMs)} ·{' '}
+            {hoveredLiquidationEventMark.executionPrice.toLocaleString(undefined, {
+              maximumFractionDigits: 2,
+            })}
+          </span>
+          <span className="text-muted-foreground">
+            {describeLiquidationEventMarkScale(hoveredLiquidationEventMark)} ·{' '}
+            {hoveredLiquidationEventMark.notionalUsd <
+            liquidationEventMarksSettings.labelThresholdUsd
+              ? 'below label threshold'
+              : hoveredLiquidationEventMark.label === null
+                ? 'label hidden at this zoom'
+                : 'labelled'}
+          </span>
+          {hoveredLiquidationEventMark.executionPrice !==
+            hoveredLiquidationEventMark.price && (
+            <span className="text-muted-foreground">
+              drawn at the candle edge (
+              {hoveredLiquidationEventMark.price.toLocaleString(undefined, {
+                maximumFractionDigits: 2,
+              })}
+              )
+            </span>
+          )}
+        </div>
+      )}
+
       <div
         ref={containerRef}
         data-testid="btc-perp-chart"
         data-panel-id={panelId}
+        data-liquidation-event-marks-events={
+          liquidationEventMarksSupported ? liquidationEventMarksEvents.length : undefined
+        }
+        data-liquidation-event-marks-min-notional={
+          liquidationEventMarksSupported
+            ? liquidationEventMarksSettings.minNotionalUsd
+            : undefined
+        }
         data-liquidation-levels-phase={
           liquidationLevelSupported ? liquidationLevelsFeedState.phase : undefined
         }
@@ -5024,6 +5497,16 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           if (!open) setChartObjectSettingsTarget(null)
         }}
         onSettingsChange={handleLiquidationSettingsChange}
+      />
+      <LiquidationEventMarksSettingsDialog
+        open={liquidationEventMarksSettingsOpen}
+        settings={liquidationEventMarksSettings}
+        returnFocusId={`${panelId}-indicators`}
+        onOpenChange={(open) => {
+          setLiquidationEventMarksSettingsOpen(open)
+          if (!open) setChartObjectSettingsTarget(null)
+        }}
+        onSettingsChange={handleLiquidationEventMarksSettingsChange}
       />
       {visiblePriceLevelsDialogKind !== null && (
         <PriceLevelsSettingsDialog

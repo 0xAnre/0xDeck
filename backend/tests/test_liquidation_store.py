@@ -6,7 +6,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from app.market.liquidation_store import LiquidationStore
+from app.market.liquidation_store import LiquidationStore, _history_query
 
 BASE_TIME_MS = 1_792_000_000_000
 
@@ -198,6 +198,164 @@ class LiquidationStoreTests(unittest.TestCase):
                 "SELECT source, order_price FROM liquidation_events"
             ).fetchone()
         self.assertEqual(tuple(row), ("live", None))
+
+    def test_min_notional_includes_the_threshold_and_excludes_below(self) -> None:
+        for event_id, trade_time, notional in (
+            ("below", BASE_TIME_MS + 1_000, 99_999.0),
+            ("equal", BASE_TIME_MS + 2_000, 100_000.0),
+            ("above", BASE_TIME_MS + 3_000, 100_001.0),
+        ):
+            self.store.insert_event(
+                _event(
+                    event_id=event_id,
+                    trade_time=trade_time,
+                    price=notional,
+                    quantity=1.0,
+                )
+            )
+
+        page = self.store.read_history(min_notional=100_000.0, limit=10)
+
+        self.assertEqual(
+            [event["id"] for event in page.events], ["above", "equal"]
+        )
+
+    def test_min_notional_keyset_paging_crosses_a_threshold_boundary(self) -> None:
+        # The threshold cuts through two timestamp groups: t3 has two
+        # qualifying rows around a filtered one, t2 sits exactly on the
+        # boundary. A keyset page therefore has to survive both a shared
+        # `trade_time` and a filter gap.
+        rows = (
+            ("t0-low", BASE_TIME_MS, 10_000.0),
+            ("t1-high", BASE_TIME_MS + 1_000, 120_000.0),
+            ("t2-low", BASE_TIME_MS + 2_000, 99_999.0),
+            ("t2-equal", BASE_TIME_MS + 2_000, 100_000.0),
+            ("t3-high-a", BASE_TIME_MS + 3_000, 150_000.0),
+            ("t3-low", BASE_TIME_MS + 3_000, 50_000.0),
+            ("t3-high-b", BASE_TIME_MS + 3_000, 200_000.0),
+        )
+        for event_id, trade_time, notional in rows:
+            self.store.insert_event(
+                _event(
+                    event_id=event_id,
+                    trade_time=trade_time,
+                    price=notional,
+                    quantity=1.0,
+                )
+            )
+
+        expected = ["t3-high-b", "t3-high-a", "t2-equal", "t1-high"]
+        for limit, expected_pages in ((1, 4), (2, 2), (10, 1)):
+            seen: list[str] = []
+            page = self.store.read_history(min_notional=100_000.0, limit=limit)
+            pages = 1
+            while page.has_more:
+                seen.extend(event["id"] for event in page.events)
+                page = self.store.read_history(
+                    before=page.next_before,
+                    before_id=page.next_before_id,
+                    min_notional=100_000.0,
+                    limit=limit,
+                )
+                pages += 1
+            seen.extend(event["id"] for event in page.events)
+
+            self.assertEqual(seen, expected, f"limit={limit}")
+            self.assertEqual(len(seen), len(set(seen)), f"limit={limit}")
+            self.assertEqual(pages, expected_pages, f"limit={limit}")
+
+        # The filter also applies to the plain timestamp-only cursor form.
+        legacy = self.store.read_history(
+            before=BASE_TIME_MS + 3_000,
+            min_notional=100_000.0,
+            limit=10,
+        )
+        self.assertEqual(
+            [event["id"] for event in legacy.events], ["t2-equal", "t1-high"]
+        )
+
+    def test_min_notional_above_every_row_returns_an_empty_page(self) -> None:
+        self.store.insert_event(
+            _event(event_id="only", price=40_000.0, quantity=1.0)
+        )
+
+        page = self.store.read_history(min_notional=1_000_000.0, limit=10)
+
+        self.assertEqual(page.events, [])
+        self.assertFalse(page.has_more)
+        self.assertIsNone(page.next_before)
+        self.assertIsNone(page.next_before_id)
+
+    def test_omitting_min_notional_keeps_todays_page_contract(self) -> None:
+        for index in range(5):
+            self.store.insert_event(
+                _event(
+                    event_id=f"event-{index}",
+                    trade_time=BASE_TIME_MS + index * 1_000,
+                )
+            )
+
+        page = self.store.read_history(limit=2)
+
+        self.assertEqual(
+            [event["id"] for event in page.events], ["event-4", "event-3"]
+        )
+        self.assertTrue(page.has_more)
+        self.assertEqual(page.next_before, BASE_TIME_MS + 3_000)
+        self.assertEqual(page.next_before_id, "event-3")
+
+        # A zero threshold is the documented no-filter case: identical page.
+        self.assertEqual(self.store.read_history(min_notional=0.0, limit=2), page)
+
+    def _seed_plan_rows(self) -> None:
+        # Enough rows (and a real filter mix) that the planner has a choice.
+        self.store.insert_events(
+            [
+                _event(
+                    event_id=f"plan-{index:04d}",
+                    trade_time=BASE_TIME_MS + index * 1_000,
+                    price=150_000.0 if index % 2 else 50_000.0,
+                    quantity=1.0,
+                )
+                for index in range(600)
+            ]
+        )
+
+    def _explain(self, sql: str, params: list[object]) -> list[str]:
+        with closing(sqlite3.connect(self.db_path)) as connection:
+            return [
+                str(row[3])
+                for row in connection.execute(
+                    "EXPLAIN QUERY PLAN " + sql, params
+                ).fetchall()
+            ]
+
+    def test_keyset_query_plan_searches_the_index(self) -> None:
+        self._seed_plan_rows()
+        sql, params = _history_query(
+            before=BASE_TIME_MS + 500_000,
+            before_id="plan-0500",
+            limit=250,
+        )
+
+        plan = self._explain(sql, params)
+
+        self.assertTrue(any("SEARCH" in step for step in plan), plan)
+        self.assertFalse(any("SCAN" in step for step in plan), plan)
+
+    def test_filtered_keyset_query_plan_searches_the_index(self) -> None:
+        self._seed_plan_rows()
+        sql, params = _history_query(
+            before=BASE_TIME_MS + 500_000,
+            before_id="plan-0500",
+            min_notional=100_000.0,
+            limit=250,
+        )
+
+        plan = self._explain(sql, params)
+
+        self.assertTrue(any("SEARCH" in step for step in plan), plan)
+        self.assertFalse(any("SCAN" in step for step in plan), plan)
 
 
 if __name__ == "__main__":

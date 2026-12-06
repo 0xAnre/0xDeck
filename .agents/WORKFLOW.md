@@ -117,6 +117,17 @@ Parking is how the existing "one active task/PR per slot" rule stays true while 
 
 **Invariants.** Parking never changes task state, review state, preview retention, merge authority or the preview/verify contract. Evidence always names the head SHA, never the worktree.
 
+### Slot utilisation
+
+Keeping every configured slot busy is dispatch work, not a user request (user decision, Issue #313): an idle slot while runnable queued work exists is a workflow defect, and correcting it needs no new approval. A workflow defect never authorizes creating an Issue for work the user did not request.
+
+1. **No idle slot while queued work exists.** When a slot's task ends — its PR is opened and the Coder has reported and released the slot, its PR is parked, or the task is cancelled — the Orchestrator assigns the next queued Issue to that slot without waiting to be asked. Parking and resuming still follow [Active and parked slots](#active-and-parked-slots).
+2. **Queue priority.** User-named priority first, then dependency order (an Issue that unblocks another goes first), then FIFO for the rest. An Issue blocked on an unmerged dependency is **skipped**, not waited on, and the next runnable Issue starts.
+3. **Slot preparation on assignment.** The slot starts from current `origin/main` — or an explicitly approved dependency branch — and its worktree is verified clean and clearly owned before the task starts, under the pre-assignment checks in *Concurrent work* above.
+4. **Who assigns.** The Orchestrator. Routine dispatch is not a user decision; the user is asked only about merge decisions, cancellations, blockers, technical disagreements, and scope or product changes.
+5. **Record of state.** The queue is the set of open, unblocked GitHub Issues that state an implementation task with acceptance criteria, recorded on GitHub rather than in chat. When a slot frees, the next Issue is named in the task record it feeds — the new Issue or its PR — or in the completed PR's handback line.
+6. **No silent overlap.** One active task per slot, per the existing one-active-task rule above; a parked PR does not reserve its slot.
+
 ## Post-merge housekeeping (before each new task)
 
 Before starting a new task, the Orchestrator performs post-merge housekeeping so that implementation begins from a clean, current base. The steps below are runtime-independent; the concrete commands and locations belong to a runtime-specific adapter.

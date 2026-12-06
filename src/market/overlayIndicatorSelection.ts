@@ -220,6 +220,7 @@ export function overlayIndicatorSelectionLineSeries(
         case 'liquidation-levels':
         case 'stop-loss-levels':
         case 'take-profit-levels':
+        case 'liquidation-event-marks':
           return []
         default: {
           const unreachable: never = indicatorId

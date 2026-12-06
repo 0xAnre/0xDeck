@@ -289,8 +289,9 @@ export function buildAggregatedLiquidationsBucketRequest(
   const durationMs = durationSeconds * 1000
   const offsetMs = interval === '1w' ? MONDAY_EPOCH_OFFSET_MS : 0
   // A loop, not `Math.min(...candleTimes)`: a spread throws `RangeError` once
-  // the loaded array grows past the engine's argument limit (~65k candles on
-  // V8), and a full 1m/5m window can legitimately reach that size.
+  // the array outgrows the engine's argument limit, which is engine-version
+  // dependent (V8 in Node 22.23.4 accepted 125 000 and threw at 130 000 when
+  // measured), and a full 1m/5m window can legitimately reach that size.
   let oldestSeconds = candleTimes[0]
   let newestSeconds = candleTimes[0]
   for (const time of candleTimes) {

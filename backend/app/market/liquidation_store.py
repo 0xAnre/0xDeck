@@ -202,6 +202,49 @@ def _row_to_event(row: sqlite3.Row) -> dict[str, object]:
     }
 
 
+def _history_query(
+    *,
+    before: int | None = None,
+    before_id: str | None = None,
+    min_notional: float | None = None,
+    limit: int = DEFAULT_HISTORY_LIMIT,
+) -> tuple[str, list[object]]:
+    """Build the newest-first history page statement and its parameters.
+
+    Single source of truth for the SQL ``read_history`` executes and for the
+    ``EXPLAIN QUERY PLAN`` assertions in the tests. The keyset form is a
+    row-value comparison, which SQLite 3.15+ plans as a ``SEARCH`` on the
+    ``(trade_time DESC, id DESC)`` index; the equivalent ``OR`` form is a
+    ``SCAN``. A non-``None`` ``min_notional`` adds ``AND notional >= ?`` to
+    whichever cursor form is in use, and ``limit`` is the page size, so the
+    statement fetches ``limit + 1`` rows to tell "exactly full" from "more
+    exist" after filtering.
+    """
+    sql = """
+        SELECT id, trade_time, event_time, side, price, quantity,
+               notional, exchange, symbol
+        FROM liquidation_events
+    """
+    conditions: list[str] = []
+    params: list[object] = []
+    if before is not None:
+        if before_id is not None:
+            conditions.append("(trade_time, id) < (?, ?)")
+            params.extend((int(before), str(before_id)))
+        else:
+            conditions.append("trade_time < ?")
+            params.append(int(before))
+    if min_notional is not None:
+        conditions.append("notional >= ?")
+        params.append(float(min_notional))
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
+    sql += " ORDER BY trade_time DESC, id DESC LIMIT ?"
+    # One extra row distinguishes "exactly full page" from "more exist".
+    params.append(int(limit) + 1)
+    return sql, params
+
+
 def _table_columns(connection: sqlite3.Connection) -> set[str]:
     return {
         str(row[1])
@@ -350,36 +393,28 @@ class LiquidationStore:
         *,
         before: int | None = None,
         before_id: str | None = None,
+        min_notional: float | None = None,
         limit: int = DEFAULT_HISTORY_LIMIT,
     ) -> LiquidationHistoryPage:
         """Read newest-first events, optionally older than an exclusive cursor.
 
         ``before`` alone keeps the historical behaviour (a ``trade_time``
-        cursor). Passing ``before_id`` as well switches to a ``(trade_time,
-        id)`` keyset so a group of rows sharing one timestamp survives a page
-        boundary intact; the existing ``(trade_time DESC, id DESC)`` index
-        serves both forms.
+        cursor). Passing ``before_id`` as well switches to a row-value
+        ``(trade_time, id) < (?, ?)`` keyset so a group of rows sharing one
+        timestamp survives a page boundary intact *and* the planner seeks the
+        ``(trade_time DESC, id DESC)`` index instead of scanning it.
+
+        ``min_notional`` filters rows below the threshold before the page
+        limit applies, so ``has_more``/``next_before``/``next_before_id``
+        describe the filtered stream. The filter works with both cursor forms.
         """
         safe_limit = max(MIN_HISTORY_LIMIT, min(int(limit), MAX_HISTORY_LIMIT))
-        sql = """
-            SELECT id, trade_time, event_time, side, price, quantity,
-                   notional, exchange, symbol
-            FROM liquidation_events
-        """
-        params: list[object] = []
-        if before is not None:
-            if before_id is not None:
-                sql += (
-                    " WHERE trade_time < ?"
-                    " OR (trade_time = ? AND id < ?)"
-                )
-                params.extend((int(before), int(before), str(before_id)))
-            else:
-                sql += " WHERE trade_time < ?"
-                params.append(int(before))
-        sql += " ORDER BY trade_time DESC, id DESC LIMIT ?"
-        # One extra row distinguishes "exactly full page" from "more exist".
-        params.append(safe_limit + 1)
+        sql, params = _history_query(
+            before=before,
+            before_id=before_id,
+            min_notional=min_notional,
+            limit=safe_limit,
+        )
 
         with closing(self._connect()) as connection:
             rows = connection.execute(sql, params).fetchall()
@@ -571,12 +606,14 @@ def read_liquidation_history(
     *,
     before: int | None = None,
     before_id: str | None = None,
+    min_notional: float | None = None,
     limit: int = DEFAULT_HISTORY_LIMIT,
     store: LiquidationStore | None = None,
 ) -> LiquidationHistoryPage:
     return (store or get_liquidation_store()).read_history(
         before=before,
         before_id=before_id,
+        min_notional=min_notional,
         limit=limit,
     )
 
