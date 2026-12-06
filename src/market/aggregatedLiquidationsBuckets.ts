@@ -1,17 +1,16 @@
 /**
  * Browser → 0xDeck backend client for pre-aggregated liquidation history.
  *
- * The events endpoint is newest-first and paged, so a long chart range can only
- * reach the newest ~12k liquidations (~13 days at the time of writing). For
- * chart intervals of **30m and above** the pane therefore reads one
- * `buckets` response for the loaded candle range instead: the backend runs a
- * single SQL `GROUP BY` over the same events and returns `{time, long, short}`
- * objects, exactly the shape `aggregatedLiquidationsChartSeries` already
- * renders.
+ * Every chart interval reads **one** `buckets` response for the loaded candle
+ * range: the backend runs a single SQL `GROUP BY` over the stored events and
+ * returns `{time, long, short}` objects, exactly the shape
+ * `aggregatedLiquidationsChartSeries` renders. The pane draws one bar per
+ * candle either way, so there is no second (event-paging) path — the paged
+ * `liquidations/history` walk only reached the newest ~12k events and silently
+ * truncated long ranges (Issue #300).
  *
- * Intervals of **15m and below** keep the event path (live detail + per-event
- * merge). Nothing in this module changes the shared bucketing contract: the
- * backend mirrors `liquidationBucketTime` from `aggregatedLiquidations.ts`.
+ * Nothing in this module changes the shared bucketing contract: the backend
+ * mirrors `liquidationBucketTime` from `aggregatedLiquidations.ts`.
  */
 import { API_BASE } from '../api/apiBase.ts'
 import { createRequestCache } from '../lib/requestCache.ts'
@@ -35,11 +34,8 @@ export const AGGREGATED_LIQUIDATIONS_BUCKETS_PATH =
  */
 export const AGGREGATED_LIQUIDATIONS_BUCKETS_MAX_BUCKETS = 20_000
 
-/** Chart intervals at or above 30m use backend buckets instead of event paging. */
-export const AGGREGATED_LIQUIDATIONS_BUCKETS_MIN_INTERVAL_SECONDS = 1800
-
 /** Refresh period for the live-edge bucket window while the pane is enabled. */
-export const AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS = 15_000
+export const AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS = 5_000
 
 /**
  * How long a settled bucket window is reused, in ms.
@@ -49,13 +45,13 @@ export const AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS = 15_000
  * moment a response **settles** (tick + latency), so a TTL equal to the refresh
  * period makes the very next tick a hit
  * (`tick - settledAt = period - latency < period`) and the pane quietly refreshes
- * once per two periods. Measured on this branch before the fix: 29 297 / 30 000 ms
- * between requests instead of ~15 000 ms. At 5 s the next tick is always a miss,
- * so the live cadence stays exactly one period, while panels whose ticks land
- * inside one share window (ticks are wall-clock aligned, `nextLiveRefreshDelayMs`)
- * still pay for a single request.
+ * once per two periods. Measured before that fix: 29 297 / 30 000 ms between
+ * requests instead of ~15 000 ms. The share TTL stays far below the 5 s period,
+ * so the next tick is always a miss and the live cadence stays exactly one
+ * period, while panels whose ticks land inside one share window (ticks are
+ * wall-clock aligned, `nextLiveRefreshDelayMs`) still pay for a single request.
  */
-export const AGGREGATED_LIQUIDATIONS_BUCKETS_SHARE_TTL_MS = 5_000
+export const AGGREGATED_LIQUIDATIONS_BUCKETS_SHARE_TTL_MS = 1_000
 
 /**
  * One bucket window is one request, however many panels ask for it.
@@ -117,16 +113,6 @@ export class AggregatedLiquidationsBucketsClientError extends Error {
     this.name = 'AggregatedLiquidationsBucketsClientError'
     this.status = status
   }
-}
-
-/** `>= 30m` intervals read backend buckets; `<= 15m` keep the events path. */
-export function shouldUseAggregatedLiquidationBuckets(
-  interval: CandleInterval,
-): boolean {
-  return (
-    candleIntervalDurationSeconds(interval) >=
-    AGGREGATED_LIQUIDATIONS_BUCKETS_MIN_INTERVAL_SECONDS
-  )
 }
 
 export function aggregatedLiquidationsBucketsPath(params: {
@@ -302,9 +288,17 @@ export function buildAggregatedLiquidationsBucketRequest(
   const durationSeconds = candleIntervalDurationSeconds(interval)
   const durationMs = durationSeconds * 1000
   const offsetMs = interval === '1w' ? MONDAY_EPOCH_OFFSET_MS : 0
-  let oldestMs = Math.min(...candleTimes) * 1000
-  const newestMs = Math.max(...candleTimes) * 1000
-  const to = newestMs + durationMs
+  // A loop, not `Math.min(...candleTimes)`: a spread throws `RangeError` once
+  // the loaded array grows past the engine's argument limit (~65k candles on
+  // V8), and a full 1m/5m window can legitimately reach that size.
+  let oldestSeconds = candleTimes[0]
+  let newestSeconds = candleTimes[0]
+  for (const time of candleTimes) {
+    if (time < oldestSeconds) oldestSeconds = time
+    if (time > newestSeconds) newestSeconds = time
+  }
+  let oldestMs = oldestSeconds * 1000
+  const to = newestSeconds * 1000 + durationMs
   const cappedMax = Math.max(1, Math.trunc(maxBuckets))
 
   const lastSlot = Math.floor((to - 1 - offsetMs) / durationMs)

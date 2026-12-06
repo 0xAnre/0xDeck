@@ -23,6 +23,72 @@ type BuildParams = {
   valueToCoordinate: (value: number) => number | null
 }
 
+/** Inclusive time range in the bucket's unit (bucket open, seconds). */
+export type LiquidationBucketTimeRange = {
+  /** First visible bucket time, inclusive. */
+  from: number
+  /** Last visible bucket time, inclusive. */
+  to: number
+}
+
+const NO_BUCKETS: readonly AggregatedLiquidationBucket[] = []
+
+/** First index whose `time` is `>= time`; `buckets.length` when none. */
+function lowerBound(
+  buckets: readonly AggregatedLiquidationBucket[],
+  time: number,
+): number {
+  let low = 0
+  let high = buckets.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (buckets[middle].time < time) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+/** First index whose `time` is `> time`; `buckets.length` when none. */
+function upperBound(
+  buckets: readonly AggregatedLiquidationBucket[],
+  time: number,
+): number {
+  let low = 0
+  let high = buckets.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (buckets[middle].time <= time) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+/**
+ * The part of an ascending bucket array the time scale actually shows.
+ *
+ * The bucket path can hold `AGGREGATED_LIQUIDATIONS_BUCKETS_MAX_BUCKETS`
+ * (20 000) buckets, while a paint shows a few hundred bars. Projecting every
+ * loaded bucket on each frame is O(N) work for O(visible) pixels, so the
+ * overlay builds geometry for the visible slice only — found by binary search,
+ * never by scanning or filtering into a new array per bucket.
+ *
+ * `range === null` means "the chart cannot report a visible range yet" (no data
+ * loaded); the caller keeps the full array because nothing can be projected
+ * anyway.
+ */
+export function bucketsWithinTimeRange(
+  buckets: readonly AggregatedLiquidationBucket[],
+  range: LiquidationBucketTimeRange | null,
+): readonly AggregatedLiquidationBucket[] {
+  if (buckets.length === 0) return NO_BUCKETS
+  if (range === null) return buckets
+  const { from, to } = range
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) return NO_BUCKETS
+  const start = lowerBound(buckets, from)
+  const end = upperBound(buckets, to)
+  return end <= start ? NO_BUCKETS : buckets.slice(start, end)
+}
+
 /**
  * Split one candle's bar slot into two side-by-side halves so a bucket that
  * contains both long and short liquidations renders both, never one on top of

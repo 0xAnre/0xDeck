@@ -159,9 +159,13 @@ export function isIndicatorSupportedOnInterval(
 /**
  * Indicators whose data is bound to one exchange.
  *
- * The liquidation-level profile is MarketLens' Hyperliquid L4 book: it must
+ * The liquidation-level profiles are MarketLens' Hyperliquid L4 book: they must
  * never render on a Binance chart as if the numbers belonged to Binance, so the
  * menu shows an explicit unavailable state there instead of a toggle.
+ *
+ * Aggregated Liquidations is Binance USD-M `forceOrder` data (Issue #300): it
+ * must not draw Binance bars on Hyperliquid candles either, so it is marked
+ * Binance-only and the panel also gates its data path on this marker.
  */
 export const MARKET_INDICATOR_EXCHANGE_ONLY: Partial<
   Record<MarketIndicatorId, MarketExchange>
@@ -169,6 +173,7 @@ export const MARKET_INDICATOR_EXCHANGE_ONLY: Partial<
   'liquidation-levels': 'hyperliquid',
   'stop-loss-levels': 'hyperliquid',
   'take-profit-levels': 'hyperliquid',
+  'aggregated-liquidations': 'binance',
 }
 
 export function indicatorExchangeRequirement(

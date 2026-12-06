@@ -1,20 +1,26 @@
 import { expect, test } from '@playwright/test'
 
 /**
- * Network hygiene for the BTC Perp chart (Issue #238).
+ * Network hygiene for the BTC Perp chart (Issue #238, one bucket path #300).
  *
  * Measured on `main` before this spec existed: two panels on the same symbol +
  * interval opened two `kline` and two `liquidations` sockets, requested the same
  * `daily-context` twice, and every pan/zoom restarted the
  * `liquidations/history` walk from the newest cursor (38 requests for one page
- * load with a handful of pans, with the real 12-page cap; the three-page fixture
- * below produces proportionally fewer).
+ * load with a handful of pans).
+ *
+ * Since Issue #300 the Aggregated Liquidations pane has **one** data path: it
+ * reads `/liquidations/buckets` for the loaded candle window at every interval
+ * and never pages `/liquidations/history`. Two panels on one window share the
+ * read, so one live period costs one request and one loaded-window change costs
+ * one request.
  *
  * The backend is mocked so the assertions are about the browser's request
  * behaviour, never about collected data.
  */
 const INTERVAL = '15m'
 const BAR_SECONDS = 15 * 60
+const MAX_BUCKET_SLOTS = 20_000
 /** Fixed, bar-aligned "now" so the fixture never depends on the wall clock. */
 const NOW_SECONDS = 1_795_000_000 - (1_795_000_000 % BAR_SECONDS)
 const PANEL_A = 'btc-perpetual-chart-aaa111'
@@ -37,20 +43,6 @@ function candles(count: number, beforeSeconds?: number) {
       closed: true,
     }
   })
-}
-
-function liquidationEvent(index: number, tradeTimeMs: number) {
-  return {
-    id: `evt-${index}`,
-    exchange: 'binance',
-    symbol: 'BTCUSDT',
-    side: index % 2 === 0 ? 'long' : 'short',
-    price: 80_000,
-    quantity: 0.5,
-    notional: 40_000,
-    time: tradeTimeMs,
-    trade_time: tradeTimeMs,
-  }
 }
 
 const seedWorkspace = `(() => {
@@ -78,15 +70,19 @@ const seedWorkspace = `(() => {
   }))
 })()`
 
-test('one subscription and one history walk per page', async ({ page }) => {
+test('15m: one shared bucket window per loaded window, no event walk', async ({ page }) => {
   test.setTimeout(180_000)
   await page.addInitScript(seedWorkspace)
 
   const marketRequests: string[] = []
+  const bucketRequests: { url: string; at: number }[] = []
   page.on('request', (request) => {
     const url = request.url()
-    if (url.includes('/api/market/')) {
-      marketRequests.push(url.replace(/^https?:\/\/[^/]+/, ''))
+    if (!url.includes('/api/market/')) return
+    const path = url.replace(/^https?:\/\/[^/]+/, '')
+    marketRequests.push(path)
+    if (path.includes('/liquidations/buckets')) {
+      bucketRequests.push({ url: path, at: Date.now() })
     }
   })
 
@@ -132,32 +128,12 @@ test('one subscription and one history walk per page', async ({ page }) => {
       })
     }
     if (path.endsWith('/liquidations/history')) {
-      const beforeId = url.searchParams.get('before_id')
-      // Three newest-first pages: the newest one has no cursor.
-      if (beforeId === null) {
-        return json({
-          exchange: 'binance',
-          symbol: 'BTCUSDT',
-          events: [liquidationEvent(1, NOW_SECONDS * 1000 - 60_000)],
-          has_more: true,
-          next_before: (NOW_SECONDS - 6 * 3600) * 1000,
-          next_before_id: 'cursor-1',
-        })
-      }
-      if (beforeId === 'cursor-1') {
-        return json({
-          exchange: 'binance',
-          symbol: 'BTCUSDT',
-          events: [liquidationEvent(2, (NOW_SECONDS - 8 * 3600) * 1000)],
-          has_more: true,
-          next_before: (NOW_SECONDS - 20 * 3600) * 1000,
-          next_before_id: 'cursor-2',
-        })
-      }
+      // Must never be requested by the pane (Issue #300). Mocked as a valid
+      // empty page so the assertion, not an HTTP error, reports the regression.
       return json({
         exchange: 'binance',
         symbol: 'BTCUSDT',
-        events: [liquidationEvent(3, (NOW_SECONDS - 30 * 3600) * 1000)],
+        events: [],
         has_more: false,
         next_before: null,
         next_before_id: null,
@@ -186,16 +162,50 @@ test('one subscription and one history walk per page', async ({ page }) => {
 
   // One subscription per relay channel, however many panels render it.
   expect(socketsPerChannel(`kline.${INTERVAL}`)).toBe(1)
-  expect(socketsPerChannel('liquidations')).toBe(1)
+  // The bucket path has no event feed: the pane alone opens no `liquidations`
+  // socket (the event-marks overlay is a separate feature).
+  expect(socketsPerChannel('liquidations')).toBe(0)
 
   // One daily context read for the interval (both panels share it).
   expect(
     marketRequests.filter((url) => url.includes('/klines/daily-context')),
   ).toHaveLength(1)
 
+  // One bucket request per loaded candle window, however many panels are open:
+  // the initial context page and the first history page that extends it are two
+  // windows, and each is requested once for both panels instead of once each.
+  const loadPhaseBuckets = [...bucketRequests]
+  const loadPhaseWindows = new Set(loadPhaseBuckets.map((entry) => entry.url))
+  expect(loadPhaseWindows.size).toBeGreaterThanOrEqual(1)
+  expect(loadPhaseWindows.size).toBeLessThanOrEqual(2)
+  // `+1` allows one live-refresh repeat of the current window inside the phase.
+  // Two panels each reading both windows would be 4 requests here.
+  expect(loadPhaseBuckets.length).toBeLessThanOrEqual(loadPhaseWindows.size + 1)
+
+  // Steady state with no pan: each 5 s live tick re-reads the current window
+  // once for both panels (4 requests would mean one read per panel).
+  const steadyStart = Date.now()
+  await page.waitForTimeout(6_000)
+  const steadyBuckets = bucketRequests.filter((entry) => entry.at >= steadyStart)
+  expect(steadyBuckets.length).toBeGreaterThanOrEqual(1)
+  expect(steadyBuckets.length).toBeLessThanOrEqual(2)
+  expect(new Set(steadyBuckets.map((entry) => entry.url)).size).toBe(1)
+  expect(steadyBuckets[0].url).toBe(loadPhaseBuckets.at(-1)?.url)
+
+  const bucketWindow = new URL(`http://deck${loadPhaseBuckets[0].url}`)
+  expect(bucketWindow.searchParams.get('interval')).toBe(INTERVAL)
+  const from = Number(bucketWindow.searchParams.get('from'))
+  const to = Number(bucketWindow.searchParams.get('to'))
+  expect(Number.isFinite(from)).toBe(true)
+  expect(Number.isFinite(to)).toBe(true)
+  expect(to).toBeGreaterThan(from)
+  // The request body stays inside the backend's 20 000-slot fan-out cap.
+  expect((to - from) / (BAR_SECONDS * 1000)).toBeLessThanOrEqual(MAX_BUCKET_SLOTS)
+
   const requestCount = () => marketRequests.length
 
-  // Pan and zoom both charts: the loaded range grows, the walk must not restart.
+  // Pan and zoom both charts: each loaded-window change may issue one bucket
+  // window, and the batch stays bounded.
   for (const chart of [charts.first(), charts.nth(1)]) {
     const box = await chart.boundingBox()
     expect(box).not.toBeNull()
@@ -217,26 +227,46 @@ test('one subscription and one history walk per page', async ({ page }) => {
   }
   await page.waitForTimeout(1_500)
 
-  const historyUrls = marketRequests.filter((url) =>
-    url.includes('/liquidations/history'),
-  )
-  const cursored = historyUrls.filter((url) => url.includes('before_id='))
-  const uniqueCursored = new Set(cursored)
-  // A restarted walk re-requests the identical cursor pages; a resumed one does
-  // not. That holds inside the page cache TTL only
-  // (`AGGREGATED_LIQUIDATIONS_PAGE_CACHE_TTL_MS` in
-  // `src/market/aggregatedLiquidationsHistory.ts`, 30 s): the pans above have to
-  // finish well within it, so a machine slow enough to stretch this block past
-  // 30 s can legitimately re-read a cursor page and fail here.
-  expect(cursored.length).toBe(uniqueCursored.size)
+  // The pane never falls back to the paged event path, at any interval.
+  expect(
+    marketRequests.filter((url) => url.includes('/liquidations/history')),
+  ).toHaveLength(0)
 
-  // Nothing above multiplied the request rate while the user panned.
+  // A settled window is re-read by the 5 s live refresh, never twice at once.
+  const byWindow = new Map<string, number[]>()
+  for (const entry of bucketRequests) {
+    const times = byWindow.get(entry.url) ?? []
+    times.push(entry.at)
+    byWindow.set(entry.url, times)
+  }
+  for (const [url, times] of byWindow) {
+    for (let index = 1; index < times.length; index += 1) {
+      expect(
+        times[index] - times[index - 1],
+        `${url} requested twice inside one share window`,
+      ).toBeGreaterThan(1_000)
+    }
+  }
+
+  // Every pan/zoom window request stays inside the cap.
+  for (const entry of bucketRequests) {
+    const parsed = new URL(`http://deck${entry.url}`)
+    const span =
+      (Number(parsed.searchParams.get('to')) - Number(parsed.searchParams.get('from'))) /
+      (BAR_SECONDS * 1000)
+    expect(span).toBeLessThanOrEqual(MAX_BUCKET_SLOTS)
+  }
+
+  // One request per tick plus one per loaded-window change, not per panel and
+  // not per event.
+  expect(bucketRequests.length).toBeLessThanOrEqual(18)
   expect(requestCount()).toBeLessThan(40)
 
   // Printed so a local run (and the PR) carries the measured numbers.
   console.log(
     `[network hygiene] sockets=${sockets.length} ` +
-      `liquidations/history=${historyUrls.length} ` +
-      `cursored=${cursored.length} market requests=${requestCount()}`,
+      `liquidations/history=0 ` +
+      `bucket requests=${bucketRequests.length} windows=${byWindow.size} ` +
+      `market requests=${requestCount()}`,
   )
 })

@@ -665,9 +665,9 @@ and a library upgrade is never an unmeasured performance fix.
 
 **Current status at base `6544e96`.** Redraw lifecycle: met for the primitives that ship the counting
 tests (see [Series primitive redraw lifecycle](#series-primitive-redraw-lifecycle-must)). Visible-
-window paint bounding: met for session VWAP bands, Rolling VWAP bands and the live liquidation-level
-profile (visible price band + pane rows); not yet measured/gated for the anchored VWAP band fill and
-the Aggregated Liquidations overlay (audit risks R5/R7). Inactive-object
+window paint bounding: met for session VWAP bands, Rolling VWAP bands, the Aggregated Liquidations
+overlay (visible time range, #300) and the live liquidation-level profile (visible price band + pane
+rows); not yet measured/gated for the anchored VWAP band fill (audit risk R5). Inactive-object
 derivation: **not met** (P1). Box visibility for a start that predates loaded history is a product
 geometry decision tracked separately; it is a visibility limitation, not a performance contract.
 

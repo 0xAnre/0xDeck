@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  bucketAggregatedLiquidationEvents,
-  parseAggregatedLiquidationEvent,
-  type AggregatedLiquidationEvent,
-} from './aggregatedLiquidations.ts'
-import {
+  AGGREGATED_LIQUIDATIONS_BUCKETS_MAX_BUCKETS,
   AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS,
   AGGREGATED_LIQUIDATIONS_BUCKETS_SHARE_TTL_MS,
   aggregatedLiquidationsBucketsPath,
@@ -18,9 +14,10 @@ import {
   describeAggregatedLiquidationsBucketError,
   nextAggregatedLiquidationsBucketsAfterError,
   parseAggregatedLiquidationsBuckets,
-  shouldUseAggregatedLiquidationBuckets,
   type AggregatedLiquidationsBucketsState,
 } from './aggregatedLiquidationsBuckets.ts'
+import { candleIntervalDurationSeconds } from './candleIntervalDuration.ts'
+import { parseAggregatedLiquidationEvent, type AggregatedLiquidationEvent } from './aggregatedLiquidations.ts'
 import type { CandleInterval } from './types.ts'
 
 const MINUTE = 60_000
@@ -29,6 +26,16 @@ const BASE_SECONDS = 1_800_000_000 // divisible by 1m…1d
 const BASE_TIME_MS = BASE_SECONDS * 1000
 // 2026-11-23T00:00:00Z, a Monday, the weekly bucket origin used by the chart.
 const MONDAY_SECONDS = 1_795_392_000
+
+/** `count` contiguous bar opens, ascending, one per interval slot. */
+function barTimes(
+  interval: CandleInterval,
+  count: number,
+  startSeconds = BASE_SECONDS,
+): number[] {
+  const step = candleIntervalDurationSeconds(interval)
+  return Array.from({ length: count }, (_, index) => startSeconds + index * step)
+}
 
 function event(id: string, tradeTime: number, notional = 40_000): AggregatedLiquidationEvent {
   const parsed = parseAggregatedLiquidationEvent({
@@ -67,20 +74,6 @@ describe('aggregatedLiquidationsBucketsPath', () => {
       }),
       '/market/binance/usdm/btcusdt/liquidations/buckets?interval=1h&from=1800000000000&to=1800003600000',
     )
-  })
-})
-
-describe('shouldUseAggregatedLiquidationBuckets', () => {
-  it('uses backend buckets for 30m and above', () => {
-    for (const interval of ['30m', '1h', '2h', '4h', '1d', '1w'] as CandleInterval[]) {
-      assert.equal(shouldUseAggregatedLiquidationBuckets(interval), true, interval)
-    }
-  })
-
-  it('keeps the events path for 15m and below', () => {
-    for (const interval of ['1m', '5m', '15m'] as CandleInterval[]) {
-      assert.equal(shouldUseAggregatedLiquidationBuckets(interval), false, interval)
-    }
   })
 })
 
@@ -196,7 +189,55 @@ describe('buildAggregatedLiquidationsBucketRequest', () => {
     assert.equal(buildAggregatedLiquidationsBucketRequest([], '1h'), null)
   })
 
-  it('narrows an oversized range to its newest buckets and flags it', () => {
+  it('aligns weekly requests to the Monday bucket origin', () => {
+    const request = buildAggregatedLiquidationsBucketRequest(
+      [MONDAY_SECONDS, MONDAY_SECONDS + 604_800],
+      '1w',
+    )
+    assert.deepEqual(request, {
+      from: MONDAY_SECONDS * 1000,
+      to: (MONDAY_SECONDS + 2 * 604_800) * 1000,
+      truncated: false,
+    })
+  })
+
+  // Every interval reads buckets now (Issue #300): the three intervals that
+  // used to page individual events are requested exactly like the rest.
+  for (const interval of ['1m', '5m', '15m'] as const) {
+    it(`covers a 750-bar ${interval} window without narrowing`, () => {
+      const step = candleIntervalDurationSeconds(interval)
+      const request = buildAggregatedLiquidationsBucketRequest(
+        barTimes(interval, 750),
+        interval,
+      )
+      assert.deepEqual(request, {
+        from: BASE_TIME_MS,
+        to: (BASE_SECONDS + 750 * step) * 1000,
+        truncated: false,
+      })
+    })
+  }
+
+  it('is not narrowed at exactly the bucket cap', () => {
+    const times = barTimes('1m', AGGREGATED_LIQUIDATIONS_BUCKETS_MAX_BUCKETS)
+    const request = buildAggregatedLiquidationsBucketRequest(times, '1m')
+    assert.ok(request)
+    assert.equal(request.truncated, false)
+    assert.equal(request.from, BASE_TIME_MS)
+    assert.equal(request.to, BASE_TIME_MS + times.length * MINUTE)
+  })
+
+  it('narrows one bucket past the cap to the newest slots and flags it', () => {
+    const times = barTimes('1m', AGGREGATED_LIQUIDATIONS_BUCKETS_MAX_BUCKETS + 1)
+    const request = buildAggregatedLiquidationsBucketRequest(times, '1m')
+    assert.ok(request)
+    assert.equal(request.truncated, true)
+    // The oldest loaded bar is dropped; the newest `cap` slots stay.
+    assert.equal(request.from, BASE_TIME_MS + MINUTE)
+    assert.equal(request.to, BASE_TIME_MS + times.length * MINUTE)
+  })
+
+  it('narrows a small explicit cap to the newest slots', () => {
     const request = buildAggregatedLiquidationsBucketRequest(
       [BASE_SECONDS, BASE_SECONDS + 1800 * 5],
       '30m',
@@ -209,16 +250,29 @@ describe('buildAggregatedLiquidationsBucketRequest', () => {
     assert.equal(request.to, (BASE_SECONDS + 6 * 1800) * 1000)
   })
 
-  it('aligns weekly requests to the Monday bucket origin', () => {
-    const request = buildAggregatedLiquidationsBucketRequest(
-      [MONDAY_SECONDS, MONDAY_SECONDS + 604_800],
-      '1w',
-    )
+  it('handles a 10 000-candle array', () => {
+    const times = barTimes('5m', 10_000)
+    const request = buildAggregatedLiquidationsBucketRequest(times, '5m')
     assert.deepEqual(request, {
-      from: MONDAY_SECONDS * 1000,
-      to: (MONDAY_SECONDS + 2 * 604_800) * 1000,
+      from: BASE_TIME_MS,
+      to: (BASE_SECONDS + 10_000 * 300) * 1000,
       truncated: false,
     })
+  })
+
+  it('handles arrays past the argument-spread limit without a RangeError', () => {
+    // The former `Math.min(...candleTimes)` / `Math.max(...candleTimes)` threw
+    // `RangeError` once the array passed the engine's argument limit. 150 000
+    // 1m bars (~104 days) is a reachable bucket-path window.
+    const times = barTimes('1m', 150_000)
+    const request = buildAggregatedLiquidationsBucketRequest(times, '1m')
+    assert.ok(request)
+    assert.equal(request.truncated, true)
+    assert.equal(
+      request.from,
+      BASE_TIME_MS + (times.length - AGGREGATED_LIQUIDATIONS_BUCKETS_MAX_BUCKETS) * MINUTE,
+    )
+    assert.equal(request.to, BASE_TIME_MS + times.length * MINUTE)
   })
 })
 
@@ -226,6 +280,19 @@ describe('aggregated liquidation coverage notices', () => {
   it('stays silent when the bucket response covers the whole range', () => {
     const request = buildAggregatedLiquidationsBucketRequest([BASE_SECONDS], '1h')
     assert.ok(request)
+    assert.equal(
+      describeAggregatedLiquidationsBucketNotice(request, { truncated: false }),
+      null,
+    )
+  })
+
+  it('stays silent at exactly the bucket cap', () => {
+    const request = buildAggregatedLiquidationsBucketRequest(
+      barTimes('1m', AGGREGATED_LIQUIDATIONS_BUCKETS_MAX_BUCKETS),
+      '1m',
+    )
+    assert.ok(request)
+    assert.equal(request.truncated, false)
     assert.equal(
       describeAggregatedLiquidationsBucketNotice(request, { truncated: false }),
       null,
@@ -254,6 +321,34 @@ describe('aggregated liquidation coverage notices', () => {
     )
   })
 
+  it('reports the client-narrowed range past the cap', () => {
+    const request = buildAggregatedLiquidationsBucketRequest(
+      barTimes('1m', AGGREGATED_LIQUIDATIONS_BUCKETS_MAX_BUCKETS + 1),
+      '1m',
+    )
+    assert.ok(request)
+    const notice = describeAggregatedLiquidationsBucketNotice(request, {
+      truncated: false,
+    })
+    assert.ok(notice)
+    assert.match(
+      notice,
+      new RegExp(formatAggregatedLiquidationsCoverageTime(request.from)),
+    )
+  })
+
+  it('states the covered range when only the response was truncated', () => {
+    const request = buildAggregatedLiquidationsBucketRequest([BASE_SECONDS], '1h')
+    assert.ok(request)
+    const notice = describeAggregatedLiquidationsBucketNotice(request, {
+      truncated: true,
+    })
+    assert.ok(notice)
+    assert.match(notice, /bucket limit/)
+  })
+
+  // Retained for the event-marks work (PR #296) that still formats the range a
+  // page-capped event walk covered.
   it('states the covered event range when the event walk hit the page cap', () => {
     const events = [
       event('a', BASE_TIME_MS),
@@ -295,7 +390,7 @@ describe('nextAggregatedLiquidationsBucketsAfterError', () => {
   }
 
   it('keeps the last buckets when the same request fails again', () => {
-    // The 15 s live refresh re-issues the same request; a transient failure
+    // The 5 s live refresh re-issues the same request; a transient failure
     // must not blank the pane.
     const next = nextAggregatedLiquidationsBucketsAfterError(loaded, {
       ...query,
@@ -368,28 +463,11 @@ describe('nextAggregatedLiquidationsBucketsAfterError', () => {
   })
 })
 
-describe('<= 15m path regression', () => {
-  it('keeps the existing event bucketing output byte-for-byte', () => {
-    // Two 15m buckets, mixed sides and one event per bucket boundary. This is
-    // the exact contract the events path must keep while >= 30m switches to
-    // backend buckets.
-    const events = [
-      event('a', BASE_TIME_MS, 40_000),
-      event('b', BASE_TIME_MS + 30_000, 10_000),
-      event('c', BASE_TIME_MS + 15 * MINUTE, 5_000),
-    ]
-    assert.deepEqual(bucketAggregatedLiquidationEvents(events, '15m'), [
-      { time: BASE_SECONDS, long: 50_000, short: 0 },
-      { time: BASE_SECONDS + 900, long: 5_000, short: 0 },
-    ])
-  })
-
-  it('never routes 15m to the bucket request path', () => {
-    assert.equal(shouldUseAggregatedLiquidationBuckets('15m'), false)
-  })
-})
-
 describe('live refresh cadence', () => {
+  it('refreshes the live bucket window every 5 s', () => {
+    assert.equal(AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS, 5_000)
+  })
+
   // Regression guard for the Issue #239 review: a share TTL equal to the
   // refresh period made every second tick a cache hit, so the pane refreshed
   // every other period instead (measured 29 297 / 30 000 ms between requests
@@ -438,7 +516,9 @@ describe('live refresh cadence', () => {
     )
   })
 
-  it('shares a settled window for less than one live refresh period', () => {
+  it('shares a settled window for strictly less than one live refresh period', () => {
+    // `requestCache` starts its window when the response settles, so a TTL that
+    // reaches the period turns every second tick into a cache hit.
     assert.ok(
       AGGREGATED_LIQUIDATIONS_BUCKETS_SHARE_TTL_MS <
         AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS,

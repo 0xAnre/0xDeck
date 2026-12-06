@@ -4,6 +4,8 @@ import {
   buildMarketIndicatorOptions,
   DEFAULT_MARKET_INDICATORS,
   indicatorContextLevel,
+  indicatorExchangeRequirementLabel,
+  isIndicatorSupportedOnExchange,
   isIndicatorSupportedOnInterval,
   isMarketIndicatorId,
   MARKET_INDICATOR_BAND_FILL_IDS,
@@ -201,6 +203,19 @@ describe('aggregated-liquidations registry', () => {
     assert.equal(
       requiredVwapContextLevel(['aggregated-liquidations', 'yearly-vwap'], '1d'),
       'yearly',
+    )
+  })
+
+  it('is Binance-only, so it never draws on a Hyperliquid chart', () => {
+    // The pane's data is Binance USD-M forceOrder liquidations (Issue #300).
+    assert.equal(isIndicatorSupportedOnExchange('aggregated-liquidations', 'binance'), true)
+    assert.equal(
+      isIndicatorSupportedOnExchange('aggregated-liquidations', 'hyperliquid'),
+      false,
+    )
+    assert.equal(
+      indicatorExchangeRequirementLabel('aggregated-liquidations'),
+      'Binance only',
     )
   })
 })

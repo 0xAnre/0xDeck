@@ -22,6 +22,7 @@ import {
   resolveAggregatedLiquidationsPaneLayout,
 } from './aggregatedLiquidationsPaneLayout.ts'
 import {
+  bucketsWithinTimeRange,
   buildAggregatedLiquidationBarModels,
   type AggregatedLiquidationBarModel,
 } from './aggregatedLiquidationsRenderGeometry.ts'
@@ -125,8 +126,22 @@ class AggregatedLiquidationsPaneView implements IPrimitivePaneView {
     }
 
     const timeScale = chart.timeScale()
+    // Per-paint work is bounded by the visible window, not by the loaded bucket
+    // array (up to the 20 000-slot cap): `getVisibleRange()` returns the
+    // first/last visible bar time, so binary search drops every off-screen
+    // bucket before any coordinate conversion happens.
+    const visibleRange = timeScale.getVisibleRange()
+    const visibleBuckets =
+      visibleRange &&
+      typeof visibleRange.from === 'number' &&
+      typeof visibleRange.to === 'number'
+        ? bucketsWithinTimeRange(this._getContext().buckets, {
+            from: visibleRange.from,
+            to: visibleRange.to,
+          })
+        : this._getContext().buckets
     this._models = buildAggregatedLiquidationBarModels({
-      buckets: this._getContext().buckets,
+      buckets: visibleBuckets,
       barSpacing: timeScale.options().barSpacing,
       timeToCoordinate: (time) => timeScale.timeToCoordinate(time as UTCTimestamp),
       valueToCoordinate: (value) => series.priceToCoordinate(value),
