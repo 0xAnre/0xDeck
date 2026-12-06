@@ -11,6 +11,7 @@ import {
 import {
   Field,
   FieldDescription,
+  FieldError,
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
@@ -48,6 +49,19 @@ const AUTOMATIC_SOURCE_VALUE = '__automatic__'
 /** Select value for the explicit standalone window (`standardWindowSource`). */
 const STANDARD_WINDOW_SOURCE_VALUE = '__standard_window__'
 
+/**
+ * One-line reminder of what Automatic resolves to. The pane draws nothing (and
+ * says why) when a choice cannot resolve, so the dialog does not repeat the
+ * resolution rules.
+ */
+const AUTOMATIC_SOURCE_HINT =
+  'Automatic: first enabled instance, else standalone window.'
+
+/** One-line unavailable-source state, shown only while it is actually active. */
+const MISSING_SOURCE_HINT = 'Selected source is unavailable.'
+
+/** Transient validation message for a repaired (non-anchored) level pair. */
+const LEVEL_PAIR_RESET_MESSAGE = 'Levels must include 0%: reset to +1% / -1%.'
 
 type RollingVwapDistanceSettingsDialogProps = {
   open: boolean
@@ -86,6 +100,12 @@ function RollingVwapDistanceSettingsDialogBody({
   const [draft, setDraft] = useState<RollingVwapDistanceSettings>(() =>
     sanitizeRollingVwapDistanceSettings(savedSettings),
   )
+  /**
+   * Transient invalid-pair notice: set only when `sanitizeDraftLevels` actually
+   * repaired the pair, cleared by the next edit. It is a validation message, so
+   * it is never rendered as standing prose.
+   */
+  const [levelPairReset, setLevelPairReset] = useState(false)
   const selectedSourceId = draft.standardWindowSource ? null : draft.sourceInstanceId
   const selectedSourceValue = draft.standardWindowSource
     ? STANDARD_WINDOW_SOURCE_VALUE
@@ -100,18 +120,29 @@ function RollingVwapDistanceSettingsDialogBody({
     onCancel()
   }
 
+  /** Every draft edit clears the previous invalid-pair notice. */
+  const updateDraft = (
+    update: (current: RollingVwapDistanceSettings) => RollingVwapDistanceSettings,
+  ) => {
+    setLevelPairReset(false)
+    setDraft(update)
+  }
+
   // RSI parity: sanitizing on blur/Enter rewrites the draft only, never
   // storage, so a partially typed or inverted pair is corrected visibly before
-  // `Save` commits it.
+  // `Save` commits it. The notice appears only when the reset really fired.
   const sanitizeDraftLevels = () => {
-    setDraft((current) => {
-      const sanitized = sanitizeRollingVwapDistanceSettings(current)
-      return {
-        ...current,
-        upperLevelPercent: sanitized.upperLevelPercent,
-        lowerLevelPercent: sanitized.lowerLevelPercent,
-      }
-    })
+    const sanitized = sanitizeRollingVwapDistanceSettings(draft)
+    const repaired =
+      sanitized.upperLevelPercent !== draft.upperLevelPercent ||
+      sanitized.lowerLevelPercent !== draft.lowerLevelPercent
+    if (!repaired) return
+    setLevelPairReset(true)
+    setDraft((current) => ({
+      ...current,
+      upperLevelPercent: sanitized.upperLevelPercent,
+      lowerLevelPercent: sanitized.lowerLevelPercent,
+    }))
   }
 
   return (
@@ -125,7 +156,7 @@ function RollingVwapDistanceSettingsDialogBody({
               <Select
                 value={selectedSourceValue}
                 onValueChange={(value) => {
-                  setDraft((current) => {
+                  updateDraft((current) => {
                     if (value === STANDARD_WINDOW_SOURCE_VALUE) {
                       return {
                         ...current,
@@ -150,11 +181,9 @@ function RollingVwapDistanceSettingsDialogBody({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    <SelectItem value={AUTOMATIC_SOURCE_VALUE}>
-                      Automatic (first instance, else standard window)
-                    </SelectItem>
+                    <SelectItem value={AUTOMATIC_SOURCE_VALUE}>Automatic</SelectItem>
                     <SelectItem value={STANDARD_WINDOW_SOURCE_VALUE}>
-                      Standard window (configured below)
+                      Standard window
                     </SelectItem>
                     {instances.map((instance) => (
                       <SelectItem key={instance.id} value={instance.id}>
@@ -169,32 +198,20 @@ function RollingVwapDistanceSettingsDialogBody({
                   </SelectGroup>
                 </SelectContent>
               </Select>
-              <FieldDescription>
-                Automatic uses the first enabled Rolling VWAP instance, else the
-                first instance, and with no instance falls back to the
-                standalone window below — no overlay is added. Standard window
-                always uses that standalone window, even while instances exist.
-                A missing selected source is never replaced silently; the pane
-                shows an unavailable state until you pick one.
-              </FieldDescription>
+              <FieldDescription>{AUTOMATIC_SOURCE_HINT}</FieldDescription>
+              {selectedSourceMissing ? (
+                <FieldDescription>{MISSING_SOURCE_HINT}</FieldDescription>
+              ) : null}
             </Field>
           </section>
 
           <section className="space-y-2">
             <p className="font-medium text-foreground">Standalone window</p>
-            <FieldDescription>
-              The Rolling VWAP time window used by Automatic when no instance
-              exists, and by the Standard window source. It is the same window
-              an overlay instance would run — same controls, defaults,
-              validation and Rolling VWAP calculation — and adds no overlay.
-              With an instance source selected, the pane follows that
-              instance's own settings instead.
-            </FieldDescription>
             <RollingVwapTimeWindowFields
               idPrefix="rolling-vwap-distance"
               value={draft.standardWindowSettings}
               onChange={(window) =>
-                setDraft((current) => ({
+                updateDraft((current) => ({
                   ...current,
                   standardWindowSettings: { ...current.standardWindowSettings, ...window },
                 }))
@@ -216,7 +233,7 @@ function RollingVwapDistanceSettingsDialogBody({
                   step={0.1}
                   value={draft.upperLevelPercent}
                   onChange={(event) =>
-                    setDraft((current) => ({
+                    updateDraft((current) => ({
                       ...current,
                       upperLevelPercent: Number(event.target.value),
                     }))
@@ -238,7 +255,7 @@ function RollingVwapDistanceSettingsDialogBody({
                   step={0.1}
                   value={draft.lowerLevelPercent}
                   onChange={(event) =>
-                    setDraft((current) => ({
+                    updateDraft((current) => ({
                       ...current,
                       lowerLevelPercent: Number(event.target.value),
                     }))
@@ -249,31 +266,29 @@ function RollingVwapDistanceSettingsDialogBody({
                   }}
                 />
               </Field>
-              <Field orientation="horizontal">
-                <input
-                  id="rolling-vwap-distance-threshold-glow"
-                  type="checkbox"
-                  checked={draft.thresholdGlow}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      thresholdGlow: event.target.checked,
-                    }))
-                  }
-                />
-                <FieldLabel htmlFor="rolling-vwap-distance-threshold-glow">
-                  Threshold Glow
-                </FieldLabel>
-              </Field>
             </FieldGroup>
-            <FieldDescription>
-              The distance is signed: positive above the Rolling VWAP centre,
-              negative below it. At or above the upper level the line and its
-              wash are green, at or below the lower level they are red, and the
-              band between them — anchored at 0% — stays neutral. Each dashed
-              line marks its level. An invalid pair resets to the default +1% /
-              -1%.
-            </FieldDescription>
+            {levelPairReset ? (
+              <FieldError>{LEVEL_PAIR_RESET_MESSAGE}</FieldError>
+            ) : null}
+          </section>
+
+          <section>
+            <Field orientation="horizontal">
+              <input
+                id="rolling-vwap-distance-threshold-glow"
+                type="checkbox"
+                checked={draft.thresholdGlow}
+                onChange={(event) =>
+                  updateDraft((current) => ({
+                    ...current,
+                    thresholdGlow: event.target.checked,
+                  }))
+                }
+              />
+              <FieldLabel htmlFor="rolling-vwap-distance-threshold-glow">
+                Threshold Glow
+              </FieldLabel>
+            </Field>
           </section>
 
           <section className="space-y-2">
@@ -285,20 +300,20 @@ function RollingVwapDistanceSettingsDialogBody({
               opacityPercent={draft.lineOpacity}
               lineStyle={draft.lineStyle}
               onColorChange={(lineColor) =>
-                setDraft((current) => ({ ...current, lineColor }))
+                updateDraft((current) => ({ ...current, lineColor }))
               }
               onOpacityChange={(lineOpacity) =>
-                setDraft((current) => ({ ...current, lineOpacity }))
+                updateDraft((current) => ({ ...current, lineOpacity }))
               }
               onLineStyleChange={(lineStyle) =>
-                setDraft((current) => ({ ...current, lineStyle }))
+                updateDraft((current) => ({ ...current, lineStyle }))
               }
             />
             <LineChartStrokeSelectFields
               widthId="rolling-vwap-distance-line-width"
               lineWidth={draft.lineWidth}
               onLineWidthChange={(lineWidth) =>
-                setDraft((current) => ({ ...current, lineWidth }))
+                updateDraft((current) => ({ ...current, lineWidth }))
               }
             />
           </section>
@@ -342,10 +357,11 @@ export function RollingVwapDistanceSettingsDialog({
         }}
       >
         <DialogHeader className="shrink-0">
-          <DialogTitle>Rolling VWAP distance settings</DialogTitle>
-          <DialogDescription>
-            Signed distance between each close and the selected Rolling VWAP
-            centre, in its own pane, with an upper and a lower percentage level.
+          <DialogTitle>Rolling VWAP distance</DialogTitle>
+          {/* Radix needs an accessible description; keeping it screen-reader
+              only leaves the dialog free of standing prose. */}
+          <DialogDescription className="sr-only">
+            Signed distance from the selected Rolling VWAP centre.
           </DialogDescription>
         </DialogHeader>
         {open ? (
