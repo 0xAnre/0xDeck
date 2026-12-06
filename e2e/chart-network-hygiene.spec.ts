@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { capturePaneCanvasText, panePaints } from './paneCanvasText'
 
 /**
@@ -49,6 +49,75 @@ function candles(
       closed: true,
     }
   })
+}
+
+/**
+ * Three non-empty Binance buckets on the newest candles (long only, short only
+ * and both sides), so the Hyperliquid-chart test can assert the pane's *paint*,
+ * not only its label (PR #309 review F3).
+ */
+const liquidationBuckets = [
+  { time: NOW_SECONDS - 3 * BAR_SECONDS, long: 0, short: 62_500 },
+  { time: NOW_SECONDS - 2 * BAR_SECONDS, long: 81_000, short: 0 },
+  { time: NOW_SECONDS - BAR_SECONDS, long: 40_000, short: 12_500 },
+]
+
+/** Fixed bar colours from `src/market/aggregatedLiquidationsColors.ts`. */
+const LIQUIDATION_BAR_COLORS = { long: '#ef4444', short: '#22c55e' }
+
+type LiquidationBarInk = { long: number; short: number; panes: number }
+
+/**
+ * Exact-colour pixel counts inside the last (Bottom) chart pane. The pane is
+ * canvas-only and its label is painted over the bars, so this is the pane's
+ * paint evidence: a label with a primitive that drew nothing would still satisfy
+ * a text-only assertion.
+ */
+async function readLiquidationBarInk(page: Page): Promise<LiquidationBarInk> {
+  return page.evaluate((colors) => {
+    const parseHex = (hex: string) => [
+      Number.parseInt(hex.slice(1, 3), 16),
+      Number.parseInt(hex.slice(3, 5), 16),
+      Number.parseInt(hex.slice(5, 7), 16),
+    ]
+    const longColor = parseHex(colors.long)
+    const shortColor = parseHex(colors.short)
+    const root = document.querySelector('[data-testid="btc-perp-chart"]')
+    const table = root?.querySelector('table')
+    if (!(table instanceof HTMLTableElement)) {
+      return { long: 0, short: 0, panes: 0 }
+    }
+    const paneRows = Array.from(table.rows).filter(
+      (row) => row.style.height !== '1px' && row.getBoundingClientRect().height > 40,
+    )
+    const pane = paneRows[paneRows.length - 1]
+    const canvases = Array.from(pane?.cells[1]?.querySelectorAll('canvas') ?? [])
+    let long = 0
+    let short = 0
+    for (const canvas of canvases) {
+      if (!(canvas instanceof HTMLCanvasElement)) continue
+      const context = canvas.getContext('2d')
+      if (!context) continue
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+      for (let index = 0; index < data.length; index += 4) {
+        if (data[index + 3] === 0) continue
+        if (
+          data[index] === longColor[0] &&
+          data[index + 1] === longColor[1] &&
+          data[index + 2] === longColor[2]
+        ) {
+          long += 1
+        } else if (
+          data[index] === shortColor[0] &&
+          data[index + 1] === shortColor[1] &&
+          data[index + 2] === shortColor[2]
+        ) {
+          short += 1
+        }
+      }
+    }
+    return { long, short, panes: paneRows.length }
+  }, LIQUIDATION_BAR_COLORS)
 }
 
 const seedWorkspace = `(() => {
@@ -383,7 +452,7 @@ test('hyperliquid chart: Aggregated Liquidations reads only Binance buckets', as
         exchange: 'binance',
         symbol: 'BTCUSDT',
         interval: INTERVAL,
-        buckets: [],
+        buckets: liquidationBuckets,
         truncated: false,
       })
     }
@@ -440,6 +509,24 @@ test('hyperliquid chart: Aggregated Liquidations reads only Binance buckets', as
   expect(
     (await paneCanvas.texts()).some((text) => /^AGG LIQ · HYPERLIQUID/.test(text)),
   ).toBe(false)
+  // The pane really paints the Binance bars, not only their label: the fixed
+  // long/short bar colours are present as pixels inside the Aggregated
+  // Liquidations pane (PR #309 review F3). The non-empty fixture above gives it
+  // long-only, short-only and two-sided buckets.
+  await expect
+    .poll(
+      async () => {
+        const ink = await readLiquidationBarInk(page)
+        return ink.long > 20 && ink.short > 20
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true)
+  const barInk = await readLiquidationBarInk(page)
+  expect(barInk.panes, 'candle pane + Aggregated Liquidations pane').toBe(2)
+  expect(barInk.long, 'long-liquidation bar pixels').toBeGreaterThan(20)
+  expect(barInk.short, 'short-liquidation bar pixels').toBeGreaterThan(20)
+
   // Printed so a local run (and the PR) carries the text actually painted.
   console.log(
     `[hyperliquid liquidations] pane labels=${JSON.stringify(
@@ -450,6 +537,7 @@ test('hyperliquid chart: Aggregated Liquidations reads only Binance buckets', as
   console.log(
     `[hyperliquid liquidations] sockets=${sockets.length} ` +
       `bucket requests=${bucketRequests.length} ` +
-      `market requests=${marketRequests.length}`,
+      `market requests=${marketRequests.length} ` +
+      `bar ink=${JSON.stringify(barInk)}`,
   )
 })
