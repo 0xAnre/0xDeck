@@ -222,6 +222,7 @@ export function applyMarketIndicatorPresentationToBundle(
           color: rsiNeutralBandLineColor(
             bundle.rsi.lineColor,
             bundle.rsi.lineOpacityPercent,
+            bundle.rsi.renderContext,
           ),
         }
         if (presentation.lineWidth !== undefined) {

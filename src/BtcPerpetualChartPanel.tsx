@@ -321,6 +321,7 @@ import {
   syncWidgetMarketIndicatorPresentations,
 } from '@/market/marketIndicatorPresentationApply'
 import {
+  applyRsiPaneRenderContext,
   applyRsiPaneSettings,
   clearRsiPaneData,
   createRsiChartPane,
@@ -541,7 +542,7 @@ import {
 import { formatSeriesLabel } from '@/lib/formatTime'
 import { chartPaneLayoutOptions } from '@/market/chartPaneChrome'
 
-/** Theme tokens only drive chart text/background; indicator defaults come from the palette. */
+/** Theme tokens drive chart chrome and the fixed RSI in-band contrast floor; indicator defaults come from the palette. */
 function readThemeColors() {
   const style = getComputedStyle(document.documentElement)
   return {
@@ -549,6 +550,13 @@ function readThemeColors() {
     // Cream paints a distinctly darker cream chart pane than the page. No per-widget override.
     background: resolveThemeCssColor(style.getPropertyValue('--chart-background'), 'transparent'),
     text: resolveThemeCssColor(style.getPropertyValue('--foreground'), '#d4d4d8'),
+    // Actual backdrop behind the pane for the fixed RSI in-band contrast floor:
+    // dark themes paint a transparent canvas so the card shows through, and
+    // Cream paints the same colour as its card.
+    paneBackground: resolveThemeCssColor(
+      style.getPropertyValue('--card'),
+      style.getPropertyValue('--background'),
+    ),
     ema: MARKET_STYLE_MULTI_LINE_SHADES,
     ema100: MARKET_STYLE_DUAL_LINE_SHADES[0],
     ema200: MARKET_STYLE_DUAL_LINE_SHADES[1],
@@ -573,6 +581,15 @@ function themeChartOptions(colors: ReturnType<typeof readThemeColors>) {
     },
     crosshair: btcPerpetualCrosshairOptions(colors.text),
   }
+}
+
+/**
+ * Fixed RSI in-band treatment context: the pane's actual backdrop plus the
+ * theme text colour the contrast floor blends toward. Derived from CSS tokens
+ * at render time and never persisted.
+ */
+function themeRsiRenderContext(colors: ReturnType<typeof readThemeColors>) {
+  return { backgroundColor: colors.paneBackground, foregroundColor: colors.text }
 }
 
 /** Fixed account-marker colors (same in every theme, both wallet exchanges). */
@@ -2470,6 +2487,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         chart,
         rsiSettingsRef.current,
         rsiPaneHeightShareRef.current,
+        themeRsiRenderContext(readThemeColors()),
       )
       // A new pane is appended after every existing pane, which would leave the
       // `Position: Bottom` liquidations pane above it. Move the RSI pane above
@@ -4482,7 +4500,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       const rsi =
         activeIndicatorsRef.current.includes('rsi') &&
         isIndicatorSupportedOnInterval('rsi', activeIntervalRef.current)
-          ? createRsiChartPane(chart!, rsiSettingsRef.current)
+          ? createRsiChartPane(
+              chart!,
+              rsiSettingsRef.current,
+              null,
+              themeRsiRenderContext(colors),
+            )
           : null
       const rollingVwapDistance =
         activeIndicatorsRef.current.includes('rolling-vwap-distance') &&
@@ -4572,8 +4595,9 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   /**
    * Re-apply theme-derived chrome when the palette changes while this chart is mounted.
    * `applyOptions` repaints the existing chart instance: no re-creation, no history refetch,
-   * no viewport reset and no series/candle/indicator color changes. Only chart chrome follows the
-   * theme (text, background, pane separators, crosshair).
+   * no viewport reset and no series/candle colour changes, except the RSI line's fixed in-band
+   * contrast floor, which is derived from the same theme tokens. Chart chrome (text,
+   * background, pane separators, crosshair) follows the theme.
    */
   useEffect(() => {
     const root = document.documentElement
@@ -4586,6 +4610,8 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       // Current-price line/label is series-level chrome derived from the same text token.
       // Only the price-line keys are applied; candle colors and every other series option stay.
       seriesRef.current?.candle.applyOptions(btcPerpetualCurrentPriceLineOptions(colors.text))
+      const rsi = seriesRef.current?.rsi
+      if (rsi) applyRsiPaneRenderContext(rsi, themeRsiRenderContext(colors))
     }
     const observer = new MutationObserver(() => {
       if (root.dataset.theme === appliedTheme) return

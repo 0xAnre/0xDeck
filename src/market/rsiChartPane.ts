@@ -30,6 +30,7 @@ import {
   rsiNeutralBandLineColor,
   toRsiLineData,
   toRsiLineDataPoint,
+  type RsiNeutralBandRenderContext,
 } from './rsiLineColors.ts'
 import type { MarketCandle } from './types.ts'
 
@@ -123,6 +124,12 @@ export type RsiChartPaneBundle = {
   lineColor: string
   /** RSI-line presentation opacity percent before the fixed band fade. */
   lineOpacityPercent: number
+  /**
+   * Resolved theme tokens for the fixed in-band contrast floor. Computed at
+   * render time from the active theme, never persisted; absent in pure callers
+   * that only exercise the fade.
+   */
+  renderContext?: RsiNeutralBandRenderContext
 }
 
 /** Semantic threshold color folded with the fixed fill opacity. */
@@ -230,6 +237,7 @@ export function createRsiChartPane(
   chart: IChartApi,
   settings: RsiSettings,
   rememberedShare: number | null = null,
+  renderContext?: RsiNeutralBandRenderContext,
 ): RsiChartPaneBundle {
   const sanitized = sanitizeRsiSettings(settings)
   // Measure the other panes before adding this one: `chart.addPane()` appends a
@@ -247,7 +255,11 @@ export function createRsiChartPane(
     // In-band points omit a per-point color, so the series color is the faded
     // neutral-band stroke; outside the band each point carries the full
     // semantic threshold color.
-    color: rsiNeutralBandLineColor(lineDefault.color, lineDefault.opacityPercent),
+    color: rsiNeutralBandLineColor(
+      lineDefault.color,
+      lineDefault.opacityPercent,
+      renderContext,
+    ),
     lineWidth: 1,
     priceLineVisible: false,
     lastValueVisible: true,
@@ -288,7 +300,27 @@ export function createRsiChartPane(
     settings: sanitized,
     lineColor: lineDefault.color,
     lineOpacityPercent: lineDefault.opacityPercent,
+    renderContext,
   }
+}
+
+/**
+ * Re-apply the fixed in-band treatment after a theme change. The series base
+ * colour is the only thing that moves; every threshold point keeps its full
+ * semantic colour and no history is re-sent.
+ */
+export function applyRsiPaneRenderContext(
+  bundle: RsiChartPaneBundle,
+  renderContext: RsiNeutralBandRenderContext,
+): void {
+  bundle.renderContext = renderContext
+  bundle.series.applyOptions({
+    color: rsiNeutralBandLineColor(
+      bundle.lineColor,
+      bundle.lineOpacityPercent,
+      renderContext,
+    ),
+  })
 }
 
 /** Update the overbought/oversold reference lines. */

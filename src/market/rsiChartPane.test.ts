@@ -9,6 +9,7 @@ import type {
   PriceLineOptions,
 } from 'lightweight-charts'
 import {
+  applyRsiPaneRenderContext,
   applyRsiPaneSettings,
   clearRsiPaneData,
   computeRsiPaneStretchFactor,
@@ -339,10 +340,39 @@ describe('createRsiChartPane', () => {
     const bundle = createRsiChartPane(harness.chart, DEFAULTS)
 
     assert.equal(harness.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
-    assert.equal(harness.createdSeriesOptions().color, 'rgba(212, 212, 212, 0.4)')
+    assert.equal(harness.createdSeriesOptions().color, 'rgba(212, 212, 212, 0.6)')
     assert.equal(bundle.lineColor, MARKET_STYLE_DEFAULTS.primaryLine.color)
     assert.equal(bundle.lineOpacityPercent, MARKET_STYLE_DEFAULTS.primaryLine.opacityPercent)
-    assert.equal(RSI_NEUTRAL_BAND_LINE_OPACITY_PERCENT, 40)
+    assert.equal(RSI_NEUTRAL_BAND_LINE_OPACITY_PERCENT, 60)
+  })
+
+  it('applies the fixed theme contrast floor and recomputes it on a theme change', () => {
+    const dark = makeChart()
+    createRsiChartPane(dark.chart, DEFAULTS, null, {
+      backgroundColor: 'rgb(0, 0, 0)',
+      foregroundColor: 'rgb(250, 250, 250)',
+    })
+    assert.equal(dark.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
+
+    const cream = makeChart()
+    const creamBundle = createRsiChartPane(cream.chart, DEFAULTS, null, {
+      backgroundColor: 'rgb(253, 246, 227)',
+      foregroundColor: 'rgb(47, 36, 28)',
+    })
+    assert.notEqual(cream.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
+    assert.deepEqual(creamBundle.renderContext, {
+      backgroundColor: 'rgb(253, 246, 227)',
+      foregroundColor: 'rgb(47, 36, 28)',
+    })
+
+    // A theme change only re-applies the in-band series colour: no history is re-sent.
+    const setDataBefore = cream.seriesBundle.setDataCalls.length
+    applyRsiPaneRenderContext(creamBundle, {
+      backgroundColor: 'rgb(0, 0, 0)',
+      foregroundColor: 'rgb(250, 250, 250)',
+    })
+    assert.equal(cream.seriesBundle.applyOptionsCalls.at(-1)?.color, DEFAULT_IN_BAND_COLOR)
+    assert.equal(cream.seriesBundle.setDataCalls.length, setDataBefore)
   })
 
   it('paints the overbought side green and the oversold side red across wash, level line and points', () => {
@@ -655,9 +685,9 @@ describe('RSI pane data', () => {
       lineStyle: 'dotted',
     })
 
-    // Presentation opacity and the fixed band fade multiply: 50 % * 40 % = 20 %.
+    // Presentation opacity and the fixed band fade multiply: 50 % * 60 % = 30 %.
     assert.deepEqual(harness.seriesBundle.applyOptionsCalls.at(-1), {
-      color: 'rgba(17, 34, 51, 0.2)',
+      color: 'rgba(17, 34, 51, 0.3)',
       lineWidth: 2,
       lineStyle: LineStyle.Dotted,
     })
@@ -675,7 +705,7 @@ describe('RSI pane data', () => {
     applyMarketIndicatorPresentationToBundle(chartBundle, 'rsi', { opacity: 25 })
     assert.equal(
       harness.seriesBundle.applyOptionsCalls.at(-1)?.color,
-      'rgba(17, 34, 51, 0.1)',
+      'rgba(17, 34, 51, 0.15)',
     )
     assert.equal(harness.seriesBundle.setDataCalls.length, setDataCallsBefore)
   })
