@@ -9,8 +9,10 @@ import {
   indicatorExchangeRequirement,
   indicatorExchangeRequirementLabel,
   isIndicatorSupportedOnExchange,
+  indicatorDataSourceToken,
   isIndicatorSupportedOnInterval,
   isMarketIndicatorId,
+  MARKET_EXCHANGE_SOURCE_TOKEN,
   MARKET_INDICATOR_BAND_FILL_IDS,
   MARKET_INDICATOR_DATA_SOURCE,
   MARKET_INDICATOR_DEFINITIONS,
@@ -196,7 +198,7 @@ describe('aggregated-liquidations registry', () => {
         isIndicatorSupportedOnInterval('aggregated-liquidations', interval),
         true,
       )
-      const option = buildMarketIndicatorOptions(interval, 'binance').find(
+      const option = buildMarketIndicatorOptions(interval, 'hyperliquid').find(
         (item) => item.value === 'aggregated-liquidations',
       )
       assert.equal(option?.label, 'Aggregated Liquidations · Binance data')
@@ -234,22 +236,19 @@ const AVAILABLE_ON_BOTH_CHARTS: readonly MarketIndicatorId[] = [
   'rolling-vwap-distance',
 ]
 
-describe('indicator availability across candle exchanges (Issue #306)', () => {
-  it('offers every formerly exchange-scoped indicator on binance and hyperliquid', () => {
+describe('indicator availability (Issue #306)', () => {
+  it('offers every formerly exchange-scoped indicator on both chart exchanges', () => {
     for (const exchange of MARKET_EXCHANGES) {
       for (const interval of CANDLE_INTERVALS) {
         // This is the exact builder `useMarketWidgetSettings` registers as the
-        // header menu's `marketIndicatorOptions`, and it receives the chart
-        // exchange. A reintroduced per-chart gate (the removed
-        // `MARKET_INDICATOR_EXCHANGE_ONLY` behaviour) therefore disables a row
-        // here instead of passing silently.
+        // header menu's `marketIndicatorOptions`. The four source-labelled
+        // indicators are enabled on both candle exchanges at every interval;
+        // the chart exchange only adds the menu source suffix where an
+        // indicator reads another venue's feed.
         const options = buildMarketIndicatorOptions(interval, exchange)
         for (const indicatorId of AVAILABLE_ON_BOTH_CHARTS) {
           const option = options.find((item) => item.value === indicatorId)
-          assert.ok(
-            option,
-            `${indicatorId} must be listed on ${exchange} at ${interval}`,
-          )
+          assert.ok(option, `${indicatorId} must be listed at ${interval}`)
           assert.equal(
             option.disabled,
             false,
@@ -261,7 +260,7 @@ describe('indicator availability across candle exchanges (Issue #306)', () => {
     }
   })
 
-  it('labels each source-bound indicator on both charts', () => {
+  it('labels each source-bound indicator', () => {
     const expected: Array<[MarketIndicatorId, string]> = [
       ['aggregated-liquidations', 'Aggregated Liquidations · Binance data'],
       ['liquidation-levels', 'Liquidation Levels · Hyperliquid data'],
@@ -276,7 +275,7 @@ describe('indicator availability across candle exchanges (Issue #306)', () => {
           assert.equal(
             options.find((item) => item.value === indicatorId)?.label,
             label,
-            `${indicatorId} label on ${exchange}`,
+            `${indicatorId} label on ${exchange} at ${interval}`,
           )
           assert.equal(marketIndicatorListLabel(indicatorId), label)
         }
@@ -354,5 +353,28 @@ describe('liquidation-event-marks registry', () => {
       requiredVwapContextLevel(['liquidation-event-marks', 'yearly-vwap'], '1d'),
       'yearly',
     )
+  })
+})
+
+describe('pane-label data-source tokens (Issue #306)', () => {
+  it('spells each venue once and keeps a narrow-pane fallback', () => {
+    assert.deepEqual(MARKET_EXCHANGE_SOURCE_TOKEN, {
+      binance: { label: 'BINANCE', compactLabel: 'BIN' },
+      hyperliquid: { label: 'HYPERLIQUID', compactLabel: 'HL' },
+    })
+  })
+
+  it('tokens the feed of every source-bound indicator and nothing else', () => {
+    for (const indicatorId of SOURCE_LABELLED_INDICATORS) {
+      const source = indicatorDataSource(indicatorId)
+      assert.ok(source)
+      // The pane label and the menu suffix name the same feed.
+      assert.deepEqual(indicatorDataSourceToken(indicatorId), MARKET_EXCHANGE_SOURCE_TOKEN[source])
+      assert.match(marketIndicatorListLabel(indicatorId), new RegExp(`· ${indicatorDataSourceLabel(indicatorId)}$`))
+    }
+    // Chart-derived data carries no venue token, so no pane can claim one.
+    assert.equal(indicatorDataSourceToken('rolling-vwap-distance'), null)
+    assert.equal(indicatorDataSourceToken('rsi'), null)
+    assert.equal(indicatorDataSourceToken('daily-vwap'), null)
   })
 })

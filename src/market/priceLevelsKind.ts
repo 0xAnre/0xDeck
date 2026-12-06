@@ -15,7 +15,12 @@
  * The profiles are independent indicators (own toggle, settings, storage and
  * feed channel) but one TPSL socket serves both trigger-order kinds.
  */
-import type { MarketIndicatorId } from './indicators.ts'
+import {
+  MARKET_EXCHANGE_SOURCE_TOKEN,
+  type MarketIndicatorId,
+  type MarketSourceToken,
+} from './indicators.ts'
+import type { MarketExchange } from './types.ts'
 
 export type PriceLevelKind = 'liquidation' | 'stop-loss' | 'take-profit'
 
@@ -55,7 +60,7 @@ export const PRICE_LEVEL_KIND_LABEL: Record<PriceLevelKind, string> = {
   'take-profit': 'Take Profit Levels',
 }
 
-/** Short on-chart label, e.g. `SL · LIVE 4s ago`. */
+/** Short pane-label title, e.g. `SL · HYPERLIQUID · LIVE 4s ago`. */
 export const PRICE_LEVEL_KIND_SHORT_LABEL: Record<PriceLevelKind, string> = {
   liquidation: 'LEV LIQ',
   'stop-loss': 'SL',
@@ -75,10 +80,33 @@ export const PRICE_LEVEL_SETTINGS_STORAGE_KEY: Record<PriceLevelKind, string> = 
   'take-profit': '0xdeck-widget-take-profit-levels-settings',
 }
 
+/**
+ * Venue every profile reads. The full provenance below, the short pane token and
+ * the menu suffix (`indicators.ts` → `MARKET_INDICATOR_DATA_SOURCE`) all name
+ * this one feed, so the settings dialog, gear label, hover read-out and on-chart
+ * label can never disagree about where the numbers come from.
+ */
+export const PRICE_LEVEL_DATA_EXCHANGE: MarketExchange = 'hyperliquid'
+
+/**
+ * Full provenance sentence: the settings dialog, the notice and the hover
+ * read-out spell the feed out here instead of restating it.
+ */
 export const PRICE_LEVEL_KIND_SOURCE: Record<PriceLevelKind, string> = {
   liquidation: 'MarketLens Hyperliquid L4 · open positions (BTC)',
   'stop-loss': 'MarketLens Hyperliquid L4 · resting stop-loss trigger orders (BTC)',
   'take-profit': 'MarketLens Hyperliquid L4 · resting take-profit trigger orders (BTC)',
+}
+
+/**
+ * Short source token of one profile's on-chart pane label (`HYPERLIQUID`, with
+ * `HL` as the narrow-pane fallback). Taken from the one venue table, so the pane
+ * label uses the same spelling as any other pane that reads this feed.
+ */
+export const PRICE_LEVEL_KIND_SOURCE_TOKEN: Record<PriceLevelKind, MarketSourceToken> = {
+  liquidation: MARKET_EXCHANGE_SOURCE_TOKEN[PRICE_LEVEL_DATA_EXCHANGE],
+  'stop-loss': MARKET_EXCHANGE_SOURCE_TOKEN[PRICE_LEVEL_DATA_EXCHANGE],
+  'take-profit': MARKET_EXCHANGE_SOURCE_TOKEN[PRICE_LEVEL_DATA_EXCHANGE],
 }
 
 export const PRICE_LEVEL_KIND_DESCRIPTION: Record<PriceLevelKind, string> = {

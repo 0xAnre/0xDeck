@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { capturePaneCanvasText, panePaints } from './paneCanvasText'
 
 /**
  * Network hygiene for the BTC Perp chart (Issue #238, one bucket path #300).
@@ -284,7 +285,9 @@ test('15m: one shared bucket window per loaded window, no event walk', async ({ 
  * Issue #306: Aggregated Liquidations is offered on a Hyperliquid chart, and its
  * data path is unchanged — the pane still reads only the Binance USD-M bucket
  * store. It never opens a Hyperliquid liquidation read or a `liquidations`
- * socket, and its menu row states the source on that chart.
+ * socket, its menu row states the source, and so does the pane itself: the pane
+ * used to paint bars only, so a Hyperliquid chart showed Binance bars with
+ * nothing saying so (PR #309 review F1).
  */
 test('hyperliquid chart: Aggregated Liquidations reads only Binance buckets', async ({
   page,
@@ -311,6 +314,8 @@ test('hyperliquid chart: Aggregated Liquidations reads only Binance buckets', as
       '${PANEL_A}': ['aggregated-liquidations'],
     }))
   })()`)
+
+  const paneCanvas = await capturePaneCanvasText(page)
 
   const marketRequests: string[] = []
   const bucketRequests: string[] = []
@@ -421,6 +426,26 @@ test('hyperliquid chart: Aggregated Liquidations reads only Binance buckets', as
   ).toHaveLength(0)
   expect(sockets.filter((url) => url.endsWith('liquidations'))).toHaveLength(0)
   expect(sockets.filter((url) => url.includes(`kline.${INTERVAL}`)).length).toBe(1)
+
+  // The pane states its Binance source on the chart body, not only in the menu:
+  // `AGG LIQ · BINANCE · LIVE <n>s ago`, painted right-aligned at the top of the
+  // pane. The pane is canvas-only, so the canvas recording is the evidence.
+  await expect
+    .poll(
+      () => panePaints(paneCanvas, /^AGG LIQ · BINANCE · (LIVE \d+s ago|SYNCING)$/),
+      { timeout: 30_000 },
+    )
+    .toBe(true)
+  // It never claims the chart's own exchange.
+  expect(
+    (await paneCanvas.texts()).some((text) => /^AGG LIQ · HYPERLIQUID/.test(text)),
+  ).toBe(false)
+  // Printed so a local run (and the PR) carries the text actually painted.
+  console.log(
+    `[hyperliquid liquidations] pane labels=${JSON.stringify(
+      (await paneCanvas.texts()).filter((text) => text.startsWith('AGG LIQ')),
+    )}`,
+  )
 
   console.log(
     `[hyperliquid liquidations] sockets=${sockets.length} ` +

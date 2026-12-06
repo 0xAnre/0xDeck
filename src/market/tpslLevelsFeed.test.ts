@@ -319,7 +319,11 @@ describe('shared tpsl feed', () => {
         ready: h.feed.status().channels.take_profits.ready,
         nowMs: 2_000,
       }),
-      { text: 'TP · SYNCING', tone: 'pending' },
+      {
+        text: 'TP · HYPERLIQUID · SYNCING',
+        compactText: 'TP · HL · SYNCING',
+        tone: 'pending',
+      },
     )
 
     // A valid empty snapshot still makes the channel ready (empty, not missing).

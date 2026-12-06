@@ -21,7 +21,7 @@ price. The three are independent (own toggle, own settings, own storage) and can
 | Endpoint | `wss://api.marketlens.app/data/hyperliquid/l4/liquidations/BTC` |
 | Payload | one Snappy-compressed Parquet file per binary WebSocket message |
 | Public docs | <https://marketlens.app/api/l4/> |
-| Chart availability | Offered on **both** candle charts. The numbers are always MarketLens Hyperliquid BTC L4 data and the menu row says `· Hyperliquid data` on either chart; a Binance chart never disables the profile (Issue #306). |
+| Chart availability | Offered on **both** candle charts. The numbers are always MarketLens Hyperliquid BTC L4 data and the menu row says `· Hyperliquid data` on either chart; a Binance chart never disables the profile (Issue #306). The chart body says the same thing on its own: the pane label reads `LEV LIQ · HYPERLIQUID · LIVE <n>s ago` (`LEV LIQ · HL · …` in a narrow pane). |
 | Row meaning | one open position with a liquidation price, keyed by the account address: `price` (liquidation price), `size` (signed; positive long, negative short), `ts` |
 | File head | Parquet key-value metadata: `snapshot` (`true`/`false`), `channel`, `coin`, `epoch`, `seq`, `ts` |
 | Snapshot | replaces the whole book. Its `seq` is the producer's current counter and is **not** necessarily 0 (the live stream has been observed around 28 356 and 44 800), so the next delta continues from it. |
@@ -30,8 +30,10 @@ price. The three are independent (own toggle, own settings, own storage) and can
 | Ping/pong | a text frame `{"ping": n}` is answered with `{"pong": n}`. Pings count as activity but never as data. |
 | Freshness | no data for 6 s → `stale`; no frame (not even a ping) for 30 s → reconnect with exponential backoff (500 ms → 15 s, ±20 % jitter). |
 
-The panel shows the state instead of lying about it: `LEV LIQ · LIVE <n>s ago`, `LEV LIQ · SYNCING`,
-`LEV LIQ · STALE <n>s` are painted at the top of the bar column, and the notice row adds
+The panel shows the state instead of lying about it: `LEV LIQ · HYPERLIQUID · LIVE <n>s ago`,
+`LEV LIQ · HYPERLIQUID · SYNCING`, `LEV LIQ · HYPERLIQUID · STALE <n>s` are painted at the top of
+the bar column by the shared pane-label painter (which shortens the source to `HL` when the pane is
+too narrow for the full token), and the notice row adds
 "connecting / reconnecting / stale — last update HH:MM:SS / resyncing for a fresh snapshot" as
 needed. The label is painted even when the visible price window holds no positions, so an empty
 window reads as "live profile, nothing at this price" instead of an indicator that looks off.
@@ -103,8 +105,8 @@ Trigger orders are not guaranteed executable liquidity and the tooltip never cla
   rebuilds the price→row conversion from the chart's current state — no coordinate is cached across
   frames.
 - The profile is a **current** profile: panning to old candles keeps showing today's book. The
-  on-chart label says so (`LEV LIQ · LIVE`), there is no fake time axis for it and no candle data is
-  written.
+  on-chart label says so (`LEV LIQ · HYPERLIQUID · LIVE`), there is no fake time axis for it and no
+  candle data is written.
 - The primitive reports **no `autoscaleInfo`**: it never expands or distorts the candle price scale.
 - Prices are never clamped or invented; a position that is off-screen is simply not drawn.
 
@@ -114,8 +116,8 @@ All three profiles share the same right anchor and the same candle price scale, 
 design. The render/hit contract is deterministic:
 
 - **Paint order** is fixed: liquidation (bottom), stop loss, take profit (top). Each profile has its
-  own status label line at the top of the column (LIQ, SL, TP), stacked by kind, so three enabled
-  profiles never fight over one status line.
+  own status label line at the top of the column (LEV LIQ, SL, TP), stacked by kind and each naming
+  the same Hyperliquid source, so three enabled profiles never fight over one status line.
 - **Hit order** is the reverse (take profit, stop loss, liquidation): a pointer resolves the profile
   that is painted on top at that price row. Every profile also keeps its own header gear row, so a
   profile hidden behind a longer bar is still reachable for settings.

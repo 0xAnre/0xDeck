@@ -246,6 +246,31 @@ export function indicatorDataSourceLabel(indicatorId: MarketIndicatorId): string
 }
 
 /**
+ * Upper-case venue token for on-chart pane labels, so the chart body states the
+ * feed with the Indicators menu closed (Issue #306). One table spells a venue,
+ * whatever pane paints it.
+ */
+export type MarketSourceToken = {
+  /** Pane-label token, e.g. `HYPERLIQUID`. */
+  label: string
+  /** Narrow-pane fallback for `label`, e.g. `HL`. */
+  compactLabel: string
+}
+
+export const MARKET_EXCHANGE_SOURCE_TOKEN: Record<MarketExchange, MarketSourceToken> = {
+  binance: { label: 'BINANCE', compactLabel: 'BIN' },
+  hyperliquid: { label: 'HYPERLIQUID', compactLabel: 'HL' },
+}
+
+/** Pane-label token of an indicator's feed, or `null` for chart-derived data. */
+export function indicatorDataSourceToken(
+  indicatorId: MarketIndicatorId,
+): MarketSourceToken | null {
+  const source = indicatorDataSource(indicatorId)
+  return source === null ? null : MARKET_EXCHANGE_SOURCE_TOKEN[source]
+}
+
+/**
  * Label used wherever an indicator is listed or enabled: its name plus the
  * data-source suffix. The suffix is identical on Binance and Hyperliquid charts
  * because it names the feed, not the candle exchange.
@@ -257,14 +282,19 @@ export function marketIndicatorListLabel(indicatorId: MarketIndicatorId): string
 }
 
 /**
- * Header menu options for one candle interval on one candle exchange.
+ * Header menu options for one candle interval and chart exchange.
  *
- * `exchange` is part of the contract because availability is decided here, but
- * it never filters or disables a row: Issue #306 requires every indicator on
- * both charts and states the feed in the label instead. A reintroduced
- * per-chart gate (the removed `MARKET_INDICATOR_EXCHANGE_ONLY` behaviour) would
- * have to go through this builder, where `indicators.test.ts` asserts every row
- * is enabled for every exchange.
+ * Issue #306 removed the chart-exchange gate for the source-labelled indicators:
+ * Aggregated Liquidations and the three price-level profiles are offered on both
+ * candle exchanges and their label states the feed instead. The one remaining
+ * exchange-scoped row is the Binance USD-M Liquidation Event Marks overlay
+ * (Issue #292), which is disabled and suffixed `· Binance only` on a Hyperliquid
+ * chart. `indicators.test.ts` pins the row set, the exact labels and both rules
+ * for every interval; `useMarketWidgetSettings` registers this builder's array
+ * unchanged as `marketIndicatorOptions`. The consumer path is covered by the
+ * browser specs: `e2e/price-levels-app.spec.ts` (three profiles on a Binance
+ * chart) and `e2e/chart-network-hygiene.spec.ts` (Aggregated Liquidations on a
+ * Hyperliquid chart, row enabled and source-labelled).
  */
 export function buildMarketIndicatorOptions(
   interval: CandleInterval,
