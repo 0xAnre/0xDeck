@@ -178,6 +178,8 @@ All three slots load the same project context and shared contract: `AGENTS.md`, 
 
 A parked slot — detached at `origin/main` after its PR was pushed and its evidence recorded — is reusable for a new task. Parking and resume rules are shared in [Active and parked slots](../WORKFLOW.md#active-and-parked-slots); this adapter does not repeat them.
 
+The Orchestrator keeps these slots busy: when a slot's task ends it assigns the next queued Issue and brings the slot to current `origin/main` before the task starts. That rule and its queue priority are shared in [Slot utilisation](../WORKFLOW.md#slot-utilisation); this adapter does not repeat them.
+
 ### Launcher and role loading
 
 - `/usr/local/bin/deck-role <role>` (755; installed 2026-11-03 03:26, model block edited 2026-11-14T03:44:07Z) maps `orchestrator|reviewer|principal-engineer` → `/srv/0xdeck` and `coder-1|coder-2|coder-3` → `/srv/0xdeck-wt1|wt2|wt3`; an unknown role exits 2.
