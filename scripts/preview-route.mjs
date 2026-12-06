@@ -686,25 +686,29 @@ const SAFE_DIR_CHARS_RE = /^\/[A-Za-z0-9._/-]*$/
 
 function resolveArtifactDir(opts) {
   const allowedRoot = `${PREVIEW_ROOT}/pr-${opts.pr}`
-  if (opts.dir === null) return `${allowedRoot}/${opts.sha}/dist`
-  if (!path.isAbsolute(opts.dir)) throw usageError('--dir must be an absolute path')
-  // Character whitelist FIRST: the value is interpolated into the `root *` line, so a
-  // newline plus indentation would otherwise produce a candidate that validates and
-  // injects Caddyfile lines. Whitespace, '#', tabs and newlines are rejected here, before
-  // anything is read or written.
-  if (!SAFE_DIR_CHARS_RE.test(opts.dir)) {
-    throw usageError('--dir may only contain A-Z a-z 0-9 . _ / - (no whitespace, "#", tabs or newlines)', {
-      dir: opts.dir,
-    })
+  let requested = `${allowedRoot}/${opts.sha}/dist`
+  if (opts.dir !== null) {
+    requested = opts.dir
+    if (!path.isAbsolute(requested)) throw usageError('--dir must be an absolute path')
+    // Character whitelist FIRST: the value is interpolated into the `root *` line, so a
+    // newline plus indentation would otherwise produce a candidate that validates and
+    // injects Caddyfile lines. Whitespace, '#', tabs and newlines are rejected here, before
+    // anything is read or written.
+    if (!SAFE_DIR_CHARS_RE.test(requested)) {
+      throw usageError('--dir may only contain A-Z a-z 0-9 . _ / - (no whitespace, "#", tabs or newlines)', {
+        dir: requested,
+      })
+    }
+    if (requested.includes('..')) throw refuse('--dir must not contain ".." segments')
   }
-  if (opts.dir.includes('..')) throw refuse('--dir must not contain ".." segments')
-  const resolved = path.resolve(opts.dir).replace(/\/+$/, '')
+  const resolved = path.resolve(requested).replace(/\/+$/, '')
   if (!resolved.startsWith(`${allowedRoot}/`)) {
     throw refuse(`--dir must stay inside ${allowedRoot}/ (it resolves to ${resolved})`, { allowedRoot })
   }
   // Follow symlinks on the deepest existing ancestor and confine the *resolved* path: the
   // retirement side of the adapter already requires `realpath -e`, so a symlinked
-  // subdirectory must not pass the string check while `root *` lands somewhere else.
+  // subdirectory must not pass the string check while `root *` lands somewhere else. The
+  // default path goes through the same checks, so the shortcut cannot be a back door.
   const realRoot = realpathOfDeepestAncestor(allowedRoot)
   const expectedRoot = `${realpathOfDeepestAncestor(PREVIEW_ROOT)}/pr-${opts.pr}`
   if (realRoot !== expectedRoot) {
@@ -715,7 +719,7 @@ function resolveArtifactDir(opts) {
   }
   const real = realpathOfDeepestAncestor(resolved)
   if (!SAFE_DIR_CHARS_RE.test(real) || !real.startsWith(`${realRoot}/`)) {
-    throw refuse(`--dir resolves outside ${allowedRoot}/ through a symlink (${resolved} → ${real})`, {
+    throw refuse(`the artifact directory resolves outside ${allowedRoot}/ through a symlink (${resolved} → ${real})`, {
       allowedRoot,
       resolved: real,
     })
