@@ -1,0 +1,469 @@
+/**
+ * Lightweight Charts series primitive for liquidation event marks (Issue #292).
+ *
+ * One primitive is attached to the candle series, so the marks always paint in
+ * the pane that owns the candles and follow pane reordering, resizing, panning
+ * and manual price scales. Marks are drawn **above the candles and below the
+ * crosshair** (`zOrder: 'normal'`): they carry no selection, drag, lock or
+ * settings double-click target, because they are a data overlay, not an
+ * editable chart object.
+ *
+ * Paint contract (project standard):
+ *  - `updateAllViews()` rebuilds the visible model from the current chart state
+ *    and never requests a repaint; every coordinate conversion is recomputed
+ *    per paint, nothing is cached across frames;
+ *  - work is bounded by the visible window: candles and events are sliced by
+ *    the chart's own visible time range (binary search) plus one neighbour, so
+ *    an off-screen candle or event is never converted, and the loaded history
+ *    is never walked per paint;
+ *  - `invalidate()` is called once per external change (new events, settings,
+ *    visibility) and `detached()` clears every reference so disposal stops
+ *    scheduling.
+ */
+import type { CanvasRenderingTarget2D } from 'fancy-canvas'
+import type {
+  IChartApi,
+  IPrimitivePaneRenderer,
+  IPrimitivePaneView,
+  ISeriesApi,
+  ISeriesPrimitive,
+  SeriesType,
+  Time,
+  UTCTimestamp,
+} from 'lightweight-charts'
+import type { AggregatedLiquidationEvent } from './aggregatedLiquidations.ts'
+import {
+  LIQUIDATION_EVENT_MARK_LABEL_FONT_PX,
+  buildLiquidationEventMarks,
+  liquidationEventMarkColor,
+  type LiquidationEventMark,
+  type LiquidationEventMarkCandle,
+} from './liquidationEventMarks.ts'
+import type { LiquidationEventMarksSettings } from './liquidationEventMarksSettings.ts'
+import {
+  MARKET_STYLE_PALETTE,
+  marketStyleColorWithOpacity,
+} from './marketStylePalette.ts'
+
+export type LiquidationEventMarksPrimitiveContext = {
+  /**
+   * Whole-object visibility. False means zero work: the view keeps no model and
+   * paints nothing, and the panel does not hydrate events either.
+   */
+  enabled: boolean
+  settings: LiquidationEventMarksSettings
+  /** Id-deduplicated, time-ascending event buffer of the loaded candle range. */
+  events: readonly AggregatedLiquidationEvent[]
+  /** Loaded candles, ascending by open time. */
+  candles: readonly LiquidationEventMarkCandle[]
+  intervalDurationSeconds: number
+}
+
+export type LiquidationEventMarksPrimitiveStats = {
+  visibleCandles: number
+  visibleEvents: number
+  marks: number
+  labels: number
+}
+
+const EMPTY_STATS: LiquidationEventMarksPrimitiveStats = {
+  visibleCandles: 0,
+  visibleEvents: 0,
+  marks: 0,
+  labels: 0,
+}
+
+const LABEL_TEXT_OPACITY_PERCENT = 90
+/** Fallback when the chart has no theme text color configured. */
+const FALLBACK_LABEL_TEXT_COLOR = MARKET_STYLE_PALETTE.light
+
+function resolveLabelTextColor(chart: IChartApi): string {
+  const textColor = chart.options().layout?.textColor
+  return typeof textColor === 'string' && textColor.trim() !== ''
+    ? textColor
+    : FALLBACK_LABEL_TEXT_COLOR
+}
+
+function numericTime(time: Time | null | undefined): number | null {
+  return typeof time === 'number' && Number.isFinite(time) ? time : null
+}
+
+/** Candle pane plot width (pane width minus both price scales) in CSS px. */
+export function resolveLiquidationEventMarksPlotWidth(
+  chart: IChartApi,
+  series: ISeriesApi<SeriesType, Time>,
+): number | null {
+  const pane = series.getPane()
+  let element: HTMLElement | null
+  try {
+    element = pane.getHTMLElement()
+  } catch {
+    element = null
+  }
+  const totalWidth =
+    element && element.clientWidth > 0 ? element.clientWidth : chart.timeScale().width()
+  if (!Number.isFinite(totalWidth) || totalWidth <= 0) return null
+  let rightWidth: number
+  try {
+    rightWidth = series.priceScale().width()
+  } catch {
+    rightWidth = 0
+  }
+  let leftWidth: number
+  try {
+    leftWidth = chart.priceScale('left').width()
+  } catch {
+    leftWidth = 0
+  }
+  const plotWidth = totalWidth - rightWidth - leftWidth
+  if (!Number.isFinite(plotWidth) || plotWidth <= 0) return null
+  return plotWidth
+}
+
+function lowerBoundCandleTime(
+  candles: readonly LiquidationEventMarkCandle[],
+  time: number,
+): number {
+  let low = 0
+  let high = candles.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (candles[mid].time < time) low = mid + 1
+    else high = mid
+  }
+  return low
+}
+
+function upperBoundCandleTime(
+  candles: readonly LiquidationEventMarkCandle[],
+  time: number,
+): number {
+  let low = 0
+  let high = candles.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (candles[mid].time <= time) low = mid + 1
+    else high = mid
+  }
+  return low
+}
+
+/**
+ * Candles intersecting `[fromTime, toTime]` plus one neighbour each side.
+ *
+ * The neighbours keep the first/last visible bar's mark and label geometry exact
+ * when a label extends past the pane edge; nothing further is ever converted.
+ */
+export function sliceLiquidationEventMarkCandles(
+  candles: readonly LiquidationEventMarkCandle[],
+  fromTime: number,
+  toTime: number,
+): LiquidationEventMarkCandle[] {
+  if (candles.length === 0) return []
+  const firstVisible = Math.max(0, lowerBoundCandleTime(candles, fromTime) - 1)
+  const afterLast = Math.min(candles.length, upperBoundCandleTime(candles, toTime) + 1)
+  if (afterLast <= firstVisible) return []
+  return candles.slice(firstVisible, afterLast)
+}
+
+/**
+ * Events whose trade time falls inside the sliced candle window.
+ *
+ * Events are ascending, so two binary searches give the visible run; the whole
+ * retained buffer is never scanned.
+ */
+export function sliceLiquidationEventMarkEvents(
+  events: readonly AggregatedLiquidationEvent[],
+  fromTimeMs: number,
+  toTimeMs: number,
+): AggregatedLiquidationEvent[] {
+  if (events.length === 0 || toTimeMs <= fromTimeMs) return []
+  let low = 0
+  let high = events.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (events[mid].tradeTime < fromTimeMs) low = mid + 1
+    else high = mid
+  }
+  const start = low
+  low = start
+  high = events.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (events[mid].tradeTime <= toTimeMs) low = mid + 1
+    else high = mid
+  }
+  const end = low
+  if (end <= start) return []
+  return events.slice(start, end)
+}
+
+export type LiquidationEventMarksGeometry = {
+  marks: LiquidationEventMark[]
+  plotWidth: number
+  stats: LiquidationEventMarksPrimitiveStats
+}
+
+/**
+ * Rebuild the visible marks from the chart's live conversions.
+ *
+ * Shared by the pane view and the panel's hover hit test, so the marks the
+ * pointer explains are exactly the marks that were painted. Returns `null` when
+ * the object is disabled or the pane has no usable plot area.
+ */
+export function resolveLiquidationEventMarksGeometry(params: {
+  chart: IChartApi
+  series: ISeriesApi<SeriesType, Time>
+  context: LiquidationEventMarksPrimitiveContext
+}): LiquidationEventMarksGeometry | null {
+  const { chart, series, context } = params
+  if (!context.enabled) return null
+  const timeScale = chart.timeScale()
+  const range = timeScale.getVisibleRange()
+  const fromTime = numericTime(range?.from)
+  const toTime = numericTime(range?.to)
+  if (fromTime === null || toTime === null) return null
+  const plotWidth = resolveLiquidationEventMarksPlotWidth(chart, series)
+  if (plotWidth === null) return null
+  const barSpacing = timeScale.options().barSpacing
+  if (!Number.isFinite(barSpacing) || barSpacing <= 0) return null
+  if (!Number.isFinite(context.intervalDurationSeconds) || context.intervalDurationSeconds <= 0) {
+    return null
+  }
+
+  const candles = sliceLiquidationEventMarkCandles(context.candles, fromTime, toTime)
+  if (candles.length === 0) {
+    return { marks: [], plotWidth, stats: EMPTY_STATS }
+  }
+  const windowFromMs = Math.min(candles[0].time, fromTime) * 1000
+  const windowToMs =
+    (Math.max(candles[candles.length - 1].time, toTime) +
+      context.intervalDurationSeconds) *
+    1000
+  const events = sliceLiquidationEventMarkEvents(
+    context.events,
+    windowFromMs,
+    windowToMs,
+  )
+
+  const marks = buildLiquidationEventMarks({
+    events,
+    candles,
+    settings: context.settings,
+    intervalDurationSeconds: context.intervalDurationSeconds,
+    barSpacing,
+    plotWidth,
+    priceToY: (price) => series.priceToCoordinate(price),
+    timeToX: (time) => timeScale.timeToCoordinate(time as UTCTimestamp),
+  })
+  let labels = 0
+  for (const mark of marks) {
+    if (mark.label !== null) labels += 1
+  }
+  return {
+    marks,
+    plotWidth,
+    stats: {
+      visibleCandles: candles.length,
+      visibleEvents: events.length,
+      marks: marks.length,
+      labels,
+    },
+  }
+}
+
+class LiquidationEventMarksRenderer implements IPrimitivePaneRenderer {
+  private readonly _marks: readonly LiquidationEventMark[]
+  private readonly _labelColor: string
+
+  constructor(marks: readonly LiquidationEventMark[], labelColor: string) {
+    this._marks = marks
+    this._labelColor = labelColor
+  }
+
+  draw(target: CanvasRenderingTarget2D): void {
+    if (this._marks.length === 0) return
+
+    // Marks are crisp geometry: bitmap space, integer pixels, ×DPR widths.
+    target.useBitmapCoordinateSpace((scope) => {
+      const { context, horizontalPixelRatio, verticalPixelRatio, bitmapSize } = scope
+      context.save()
+      context.beginPath()
+      context.rect(0, 0, bitmapSize.width, bitmapSize.height)
+      context.clip()
+
+      for (const mark of this._marks) {
+        const left = Math.round((mark.centerX - mark.lengthPx / 2) * horizontalPixelRatio)
+        const width = Math.max(1, Math.round(mark.lengthPx * horizontalPixelRatio))
+        const top = Math.round((mark.y - mark.thicknessPx / 2) * verticalPixelRatio)
+        const height = Math.max(1, Math.round(mark.thicknessPx * verticalPixelRatio))
+        context.fillStyle = marketStyleColorWithOpacity(
+          liquidationEventMarkColor(mark.side),
+          mark.opacityPercent,
+        )
+        context.fillRect(left, top, width, height)
+      }
+
+      context.restore()
+    })
+
+    // Labels are text: CSS-pixel space, never scaled by DPR.
+    const hasLabel = this._marks.some((mark) => mark.label !== null)
+    if (!hasLabel) return
+    target.useMediaCoordinateSpace((scope) => {
+      const { context } = scope
+      context.save()
+      context.font = `${LIQUIDATION_EVENT_MARK_LABEL_FONT_PX}px system-ui, sans-serif`
+      context.textBaseline = 'top'
+      // Labels take the theme's chart text color, so the cream theme stays
+      // readable instead of painting a light gray on a light background.
+      context.fillStyle = marketStyleColorWithOpacity(
+        this._labelColor,
+        LABEL_TEXT_OPACITY_PERCENT,
+      )
+      for (const mark of this._marks) {
+        const label = mark.label
+        if (label === null) continue
+        context.textAlign = label.align
+        context.fillText(label.text, label.x, label.y)
+      }
+      context.restore()
+    })
+  }
+}
+
+class LiquidationEventMarksPaneView implements IPrimitivePaneView {
+  private readonly _getChart: () => IChartApi | null
+  private readonly _getSeries: () => ISeriesApi<SeriesType, Time> | null
+  private readonly _getContext: () => LiquidationEventMarksPrimitiveContext
+  private readonly _onStats: (stats: LiquidationEventMarksPrimitiveStats) => void
+  private _marks: readonly LiquidationEventMark[] = []
+  private _labelColor = FALLBACK_LABEL_TEXT_COLOR
+
+  constructor(
+    getChart: () => IChartApi | null,
+    getSeries: () => ISeriesApi<SeriesType, Time> | null,
+    getContext: () => LiquidationEventMarksPrimitiveContext,
+    onStats: (stats: LiquidationEventMarksPrimitiveStats) => void,
+  ) {
+    this._getChart = getChart
+    this._getSeries = getSeries
+    this._getContext = getContext
+    this._onStats = onStats
+  }
+
+  zOrder(): 'normal' {
+    return 'normal'
+  }
+
+  update(): void {
+    const chart = this._getChart()
+    const series = this._getSeries()
+    if (!chart || !series) {
+      this._marks = []
+      this._onStats(EMPTY_STATS)
+      return
+    }
+    const geometry = resolveLiquidationEventMarksGeometry({
+      chart,
+      series,
+      context: this._getContext(),
+    })
+    if (geometry === null) {
+      this._marks = []
+      this._onStats(EMPTY_STATS)
+      return
+    }
+    this._marks = geometry.marks
+    this._labelColor = resolveLabelTextColor(chart)
+    this._onStats(geometry.stats)
+  }
+
+  renderer(): IPrimitivePaneRenderer | null {
+    return this._marks.length === 0
+      ? null
+      : new LiquidationEventMarksRenderer(this._marks, this._labelColor)
+  }
+}
+
+export class LiquidationEventMarksSeriesPrimitive implements ISeriesPrimitive<Time> {
+  private _chart: IChartApi | null = null
+  private _series: ISeriesApi<SeriesType, Time> | null = null
+  private _requestUpdate: (() => void) | null = null
+  private _getContext: () => LiquidationEventMarksPrimitiveContext
+  private _stats: LiquidationEventMarksPrimitiveStats = EMPTY_STATS
+  private readonly _view: LiquidationEventMarksPaneView
+
+  constructor(getContext: () => LiquidationEventMarksPrimitiveContext) {
+    this._getContext = getContext
+    this._view = new LiquidationEventMarksPaneView(
+      () => this._chart,
+      () => this._series,
+      () => this._getContext(),
+      (stats) => {
+        this._stats = stats
+      },
+    )
+  }
+
+  setContextProvider(getContext: () => LiquidationEventMarksPrimitiveContext): void {
+    this._getContext = getContext
+    this.invalidate()
+  }
+
+  /** Diagnostics for the visible-window bound and the redraw counting tests. */
+  stats(): LiquidationEventMarksPrimitiveStats {
+    return this._stats
+  }
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this._view]
+  }
+
+  updateAllViews(): void {
+    this._view.update()
+  }
+
+  /** Explicit data/style/visibility change: one request per change. */
+  invalidate(): void {
+    this._requestUpdate?.()
+  }
+
+  attached(param: {
+    chart: IChartApi
+    series: ISeriesApi<SeriesType, Time>
+    requestUpdate: () => void
+  }): void {
+    this._chart = param.chart
+    this._series = param.series
+    this._requestUpdate = param.requestUpdate
+    this.invalidate()
+  }
+
+  detached(): void {
+    this._chart = null
+    this._series = null
+    this._requestUpdate = null
+    this._stats = EMPTY_STATS
+  }
+}
+
+export function attachLiquidationEventMarksSeriesPrimitive(
+  series: ISeriesApi<'Candlestick', Time>,
+  getContext: () => LiquidationEventMarksPrimitiveContext,
+): {
+  primitive: LiquidationEventMarksSeriesPrimitive
+  dispose: () => void
+  update: () => void
+} {
+  const primitive = new LiquidationEventMarksSeriesPrimitive(getContext)
+  series.attachPrimitive(primitive)
+  return {
+    primitive,
+    update: () => primitive.invalidate(),
+    dispose: () => {
+      series.detachPrimitive(primitive)
+      primitive.detached()
+    },
+  }
+}

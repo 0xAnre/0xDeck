@@ -215,6 +215,9 @@ export function applyMarketIndicatorPresentationToBundle(
     case 'aggregated-liquidations':
       // The liquidation pane owns fixed long/short colors, not line styles.
       return
+    case 'liquidation-event-marks':
+      // Fixed semantic side colours and notional-encoded geometry: never styled.
+      return
     case 'liquidation-levels':
     case 'stop-loss-levels':
     case 'take-profit-levels':

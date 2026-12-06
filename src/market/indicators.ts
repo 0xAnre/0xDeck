@@ -15,6 +15,7 @@ export const MARKET_INDICATOR_IDS = [
   'liquidation-levels',
   'stop-loss-levels',
   'take-profit-levels',
+  'liquidation-event-marks',
 ] as const
 
 export type MarketIndicatorId = (typeof MARKET_INDICATOR_IDS)[number]
@@ -135,6 +136,14 @@ export const MARKET_INDICATOR_DEFINITIONS: Record<MarketIndicatorId, MarketIndic
     supportedIntervals: ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'],
     contextLevel: null,
   },
+  'liquidation-event-marks': {
+    // Executed Binance USD-M liquidation events drawn inside their own candle
+    // (Issue #292). Event history is paged per loaded window and the live relay
+    // appends new events, so the object is available on every candle interval.
+    label: 'Liquidation Event Marks',
+    supportedIntervals: ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'],
+    contextLevel: null,
+  },
 }
 
 export const MARKET_INDICATOR_LABELS: Record<MarketIndicatorId, string> = Object.fromEntries(
@@ -165,7 +174,9 @@ export function isIndicatorSupportedOnInterval(
  *
  * Aggregated Liquidations is Binance USD-M `forceOrder` data (Issue #300): it
  * must not draw Binance bars on Hyperliquid candles either, so it is marked
- * Binance-only and the panel also gates its data path on this marker.
+ * Binance-only and the panel also gates its data path on this marker. The
+ * liquidation event marks are the mirror image: they are real Binance USD-M
+ * `forceOrder` executions, so they never render on a Hyperliquid chart.
  */
 export const MARKET_INDICATOR_EXCHANGE_ONLY: Partial<
   Record<MarketIndicatorId, MarketExchange>
@@ -174,6 +185,7 @@ export const MARKET_INDICATOR_EXCHANGE_ONLY: Partial<
   'stop-loss-levels': 'hyperliquid',
   'take-profit-levels': 'hyperliquid',
   'aggregated-liquidations': 'binance',
+  'liquidation-event-marks': 'binance',
 }
 
 export function indicatorExchangeRequirement(

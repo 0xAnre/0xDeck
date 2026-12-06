@@ -4,6 +4,8 @@ import {
   buildMarketIndicatorOptions,
   DEFAULT_MARKET_INDICATORS,
   indicatorContextLevel,
+  indicatorExchangeRequirement,
+  indicatorExchangeRequirementLabel,
   indicatorExchangeRequirementLabel,
   isIndicatorSupportedOnExchange,
   isIndicatorSupportedOnInterval,
@@ -216,6 +218,57 @@ describe('aggregated-liquidations registry', () => {
     assert.equal(
       indicatorExchangeRequirementLabel('aggregated-liquidations'),
       'Binance only',
+    )
+  })
+})
+
+describe('liquidation-event-marks registry', () => {
+  it('is registered, selectable on every interval and needs no VWAP context', () => {
+    assert.equal(isMarketIndicatorId('liquidation-event-marks'), true)
+    const def = MARKET_INDICATOR_DEFINITIONS['liquidation-event-marks']
+    assert.equal(def.label, 'Liquidation Event Marks')
+    assert.equal(def.contextLevel, null)
+    assert.equal(indicatorContextLevel('liquidation-event-marks'), null)
+    for (const interval of CANDLE_INTERVALS) {
+      assert.equal(
+        isIndicatorSupportedOnInterval('liquidation-event-marks', interval),
+        true,
+      )
+      const option = buildMarketIndicatorOptions(interval).find(
+        (item) => item.value === 'liquidation-event-marks',
+      )
+      assert.equal(option?.label, 'Liquidation Event Marks')
+      assert.equal(option?.disabled, false)
+    }
+  })
+
+  it('is Binance USD-M only, so the menu names Binance on Hyperliquid', () => {
+    assert.equal(
+      indicatorExchangeRequirement('liquidation-event-marks'),
+      'binance',
+    )
+    assert.equal(
+      indicatorExchangeRequirementLabel('liquidation-event-marks'),
+      'Binance only',
+    )
+    assert.equal(
+      isIndicatorSupportedOnExchange('liquidation-event-marks', 'binance'),
+      true,
+    )
+    assert.equal(
+      isIndicatorSupportedOnExchange('liquidation-event-marks', 'hyperliquid'),
+      false,
+    )
+  })
+
+  it('does not widen the required VWAP context', () => {
+    assert.equal(
+      requiredVwapContextLevel(['liquidation-event-marks'], '1m'),
+      'daily',
+    )
+    assert.equal(
+      requiredVwapContextLevel(['liquidation-event-marks', 'yearly-vwap'], '1d'),
+      'yearly',
     )
   })
 })

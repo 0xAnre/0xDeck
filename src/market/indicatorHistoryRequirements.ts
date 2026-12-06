@@ -208,6 +208,10 @@ export function resolveIndicatorHistoryRequirements(
       case 'take-profit-levels':
         // Live-only panes; no historical warmup or context requirement.
         break
+      case 'liquidation-event-marks':
+        // Pages its own liquidation-event history for the loaded window; it
+        // needs no candle warmup and no VWAP context.
+        break
       default: {
         const unreachable: never = indicatorId
         return unreachable
