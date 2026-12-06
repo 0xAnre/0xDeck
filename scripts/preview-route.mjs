@@ -111,6 +111,10 @@ Options
   --dry-run            compute and validate the candidate, change nothing
   -h, --help           this text
 
+Runtime
+  Node >= 22.18 or >= 24.2 (import.meta.main). An older runtime is refused with exit 3
+  and a JSON error instead of exiting 0 without printing a result.
+
 The result is printed as one JSON object on stdout. Exit codes: 0 ok, 2 usage,
 3 environment, 4 refused (wrong state or disallowed target), 5 lock timeout,
 6 validation failed, 7 install/reload/verification failed (6 and 7 leave the file
@@ -1227,9 +1231,29 @@ function main(argv) {
   }
 }
 
-// Only a direct `node scripts/preview-route.mjs …` invocation runs the CLI. The tests
-// import `run` instead, which is how they can force the post-install verification failure
-// this helper can otherwise not reach from the command line.
-if (import.meta.main) process.exitCode = main(process.argv.slice(2))
+// `import.meta.main` exists from Node 22.18 / 24.2 on. An older runtime would otherwise run
+// to the end of this module without executing the CLI: exit 0, no JSON, nothing changed —
+// the worst possible answer from a retirement tool. Fail loudly instead.
+if (!('main' in import.meta)) {
+  process.stdout.write(
+    `${JSON.stringify(
+      {
+        ok: false,
+        error: {
+          code: 'environment',
+          message: `this helper needs Node >= 22.18 or >= 24.2 (import.meta.main); this is ${process.version}, so nothing was changed`,
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  )
+  process.exitCode = EXIT.environment
+} else if (import.meta.main) {
+  // Only a direct `node scripts/preview-route.mjs …` invocation runs the CLI. The tests
+  // import `run` instead, which is how they can force the post-install verification failure
+  // this helper can otherwise not reach from the command line.
+  process.exitCode = main(process.argv.slice(2))
+}
 
 export { run }

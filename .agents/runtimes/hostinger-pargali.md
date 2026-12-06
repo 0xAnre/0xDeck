@@ -68,6 +68,8 @@ sudo node scripts/preview-route.mjs remove <pr>
 sudo node scripts/preview-route.mjs remove <pr> --remove-backend-route
 ```
 
+The helper needs `Node >= 22.18 or >= 24.2` (`import.meta.main`) and the `caddy` binary on `PATH`. An older runtime is refused with exit `3` and a JSON error instead of exiting `0` without a result.
+
 A preview route is **never** edited by hand, and never re-pointed or removed by a process that did not take the lock. `add`/`repoint`/`remove` are the only supported path; hand-writing a `Caddyfile.candidate-*` and installing it is not a preview procedure.
 
 A PR may publish a second, separate `@pr<N>_api` route in front of an isolated preview backend (`pr-287` does, for `127.0.0.1:57347`). `remove` then **refuses** (exit `4`, naming the `@pr<N>_api` matcher line) instead of deleting only the static route and leaving a live gated preview-backend route behind while the record says the preview was retired. `add` and `repoint` keep such a route and record it under `warnings`. Retire it only once the backend service is confirmed stopped, by re-running the retirement with the explicit `--remove-backend-route` opt-in, which takes that PR's `@pr<N>_api` matcher, its handler and its comment together with the static route.

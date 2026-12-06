@@ -745,11 +745,18 @@ test('the --dir override must stay inside the PR artifact root', (t) => {
 
 test('--help prints the contract without touching anything', (t) => {
   const box = sandbox(t)
-  const res = spawnSync(process.execPath, [SCRIPT, '--help'], { encoding: 'utf8' })
+  // An empty override falls back to the production default, so --help still names it; --help
+  // exits before anything is read, so asserting the literal root touches no filesystem.
+  const res = spawnSync(process.execPath, [SCRIPT, '--help'], {
+    encoding: 'utf8',
+    env: { ...process.env, OXDECK_PREVIEW_ROOT: '' },
+  })
   assert.equal(res.status, 0)
   assert.match(res.stdout, /add\/repoint\/remove/)
   assert.match(res.stdout, /flock/)
   assert.match(res.stdout, /Exit codes: 0 ok/)
+  assert.match(res.stdout, /default \/srv\/0xdeck-previews\/pr-<pr>\/<sha>\/dist/)
+  assert.match(res.stdout, /Node >= 22\.18 or >= 24\.2/)
   assert.equal(read(box.file), FIXTURE)
 })
 
