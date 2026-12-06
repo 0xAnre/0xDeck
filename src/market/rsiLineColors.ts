@@ -44,10 +44,11 @@ export const RSI_NEUTRAL_BAND_LINE_OPACITY_PERCENT = 60
  * 3:1 is the WCAG non-text contrast minimum.
  *
  * It is a best effort inside the user's presentation opacity, not a guarantee:
- * below roughly 83 % opacity on `cream` (59 % on the dark themes) even the fully
- * blended theme foreground composites under 3:1, so the stroke then keeps the
- * user's alpha and stays below the floor (measured 1.84:1 on `cream` at 50 %).
- * The chart-object standard records the limits.
+ * the last opacity that still reaches 3:1 is theme-specific (83 % `cream`,
+ * 60 % `black`, 57 % `neutral`/`stone`/`mauve`/`taupe`, 56 % `olive`), and below
+ * it even the fully blended theme foreground composites under 3:1, so the
+ * stroke then keeps the user's alpha and stays below the floor (measured
+ * 1.84:1 on `cream` at 50 %). The chart-object standard records the limits.
  */
 export const RSI_NEUTRAL_BAND_MIN_CONTRAST_RATIO = 3
 
