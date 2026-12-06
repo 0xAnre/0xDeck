@@ -2,13 +2,15 @@
  * Tests for scripts/preview-route.mjs — the locked helper that is the only supported way
  * to add, re-point or remove an 0xDeck Caddy preview route.
  *
- * Every test runs the helper against a temporary **copy** of the real Caddyfile; nothing
- * here can write to `/etc/caddy/Caddyfile`, reload Caddy or touch the live lock.
+ * Every test runs the helper against a temporary **copy** of the checked-in fixture
+ * (`preview-route.fixture.Caddyfile`); nothing here opens `/etc/caddy/Caddyfile`, touches
+ * the live lock, writes under `/srv/0xdeck-previews` or can reload Caddy. The fixture
+ * carries the hand-written preview shapes itself (the static `@pr285`/`@pr296`/`@pr309`
+ * routes and `pr-287`'s two-block `@pr287_api` route), so retiring a real route cannot
+ * break this suite. `OXDECK_PREVIEW_ROOT` points the helper's artifact root at a throwaway
+ * temp directory, so no test resolves or stats a path under the served root either.
  *
- * The fixture is the live file (`OXDECK_CADDYFILE`, default `/etc/caddy/Caddyfile`), so the
- * tests need read access to it (run as root on the VPS) and the `caddy` binary on PATH.
- * The `--dir` symlink-confinement test points `OXDECK_PREVIEW_ROOT` at a throwaway root
- * under `/tmp`, so nothing is ever written into `/srv/0xdeck-previews`.
+ * The only external requirement is the `caddy` binary on PATH.
  *
  *   npm run test:preview-route
  */
@@ -19,18 +21,27 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 const SCRIPT = path.join(import.meta.dirname, 'preview-route.mjs')
-const CADDYFILE = process.env.OXDECK_CADDYFILE ?? '/etc/caddy/Caddyfile'
+/**
+ * The fixture is checked in next to the test, so retiring a live route can never change what
+ * this suite exercises, and the suite runs on a host with no `/etc/caddy/Caddyfile`.
+ */
+const FIXTURE_PATH = path.join(import.meta.dirname, 'preview-route.fixture.Caddyfile')
+const FIXTURE = fs.readFileSync(FIXTURE_PATH, 'utf8')
 
-if (!fs.existsSync(CADDYFILE)) {
-  throw new Error(`fixture missing: ${CADDYFILE} must exist (these tests copy the real Caddyfile)`)
-}
-const FIXTURE = fs.readFileSync(CADDYFILE, 'utf8')
+// The suite's own artifact root: the helper resolves and stats `--dir` against
+// OXDECK_PREVIEW_ROOT, so pointing it at a temp directory is what keeps every test off
+// /srv/0xdeck-previews. Nothing is ever written there.
+const PREVIEW_ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), '0xdeck-previews-')))
+const PREVIEW_ROOT_RE = PREVIEW_ROOT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+process.env.OXDECK_PREVIEW_ROOT = PREVIEW_ROOT
+after(() => fs.rmSync(PREVIEW_ROOT, { recursive: true, force: true }))
+
 if (!/^\s*@previews\s+path\s+\/previews\s+\/previews\/\*\s*$/m.test(FIXTURE)) {
-  throw new Error(`${CADDYFILE} has no reserved "@previews path /previews /previews/*" handler to work against`)
+  throw new Error(`${FIXTURE_PATH} has no reserved "@previews path /previews /previews/*" handler to work against`)
 }
 
 /** A full 40-hex placeholder head sha per label. */
@@ -46,8 +57,9 @@ const PR = {
   locked: 9007,
 }
 
-// Fixture-native routes: the live file already publishes these, so they are what a real
-// retirement edits (the reviewer removed 285/287/296/309 from a copy of the live file).
+// Fixture-native routes: the fixture already publishes these hand-written shapes, so they
+// are what a real retirement edits (the reviewer removed 285/287/296/309 from a copy of the
+// live file). They are checked-in text, never live state.
 const FIXTURE_STATIC_PRS = [285, 296, 309]
 /** The one fixture-native PR that also has an `@pr<N>_api` preview-backend block. */
 const API_PR = 287
@@ -61,8 +73,8 @@ for (const pr of [PR.a, PR.b, PR.c, PR.other, PR.repoint, PR.high, PR.locked]) {
   }
 }
 
-// The retirement regressions below need the real shapes, so drift in the live file fails
-// loudly here instead of quietly shrinking the suite.
+// The retirement regressions below need those shapes, so a fixture edit that drops one fails
+// loudly here instead of quietly shrinking the suite (this reads the checked-in text only).
 for (const pr of [...FIXTURE_STATIC_PRS, API_PR]) {
   if (!new RegExp(`^\\s*@pr${pr}\\s+path\\s+/previews/pr-${pr}/\\*\\s*$`, 'm').test(FIXTURE)) {
     throw new Error(`fixture has no static @pr${pr} route; the retirement regressions need it`)
@@ -278,7 +290,7 @@ test('add inserts exactly one new route block and modifies nothing else', (t) =>
   assert.deepEqual(previewPrReferences(inserted), [PR.a], 'the inserted block must reference exactly the target PR')
   assert.match(inserted, new RegExp(`^\\t@pr${PR.a} path /previews/pr-${PR.a}/\\*$`, 'm'))
   assert.match(inserted, new RegExp(`^\\t@pr${PR.a}_bare path /previews/pr-${PR.a}$`, 'm'))
-  assert.match(inserted, new RegExp(`^\\t\\t\\troot \\* /srv/0xdeck-previews/pr-${PR.a}/${head}/dist$`, 'm'))
+  assert.match(inserted, new RegExp(`^\\t\\t\\troot \\* ${PREVIEW_ROOT_RE}/pr-${PR.a}/${head}/dist$`, 'm'))
   assert.match(inserted, new RegExp(`^\\t\\t\\tredir \\* /previews/pr-${PR.a}/ 308$`, 'm'))
   // The gate must front the route, exactly like every other preview route.
   assert.equal((inserted.match(/forward_auth 127\.0\.0\.1:8791/g) ?? []).length, 2)
@@ -367,7 +379,7 @@ test('remove deletes exactly that PR route and round-trips byte-identically', (t
   assertReservedHandlerLast(removed)
   assert.ok(result.json.bytesRemoved > 0)
   assert.equal(result.json.bytesAdded, 0)
-  assert.equal(result.json.removedRoot, `/srv/0xdeck-previews/pr-${PR.a}/${sha('a')}/dist`)
+  assert.equal(result.json.removedRoot, `${PREVIEW_ROOT}/pr-${PR.a}/${sha('a')}/dist`)
   assert.equal(result.json.verification.passed, true)
   assert.equal(validate(box.file).status, 0)
 })
@@ -419,13 +431,13 @@ test('repoint replaces only this PR own block and keeps its position', (t) => {
   const after = read(box.file)
 
   assert.equal(after.split('\n').length, before.split('\n').length, 'a re-point must not change the line count')
-  assert.match(after, new RegExp(`root \\* /srv/0xdeck-previews/pr-${PR.a}/${sha('e')}/dist`))
-  assert.doesNotMatch(after, new RegExp(`/srv/0xdeck-previews/pr-${PR.a}/${sha('a')}/dist`))
+  assert.match(after, new RegExp(`root \\* ${PREVIEW_ROOT_RE}/pr-${PR.a}/${sha('e')}/dist`))
+  assert.doesNotMatch(after, new RegExp(`${PREVIEW_ROOT_RE}/pr-${PR.a}/${sha('a')}/dist`))
   assert.match(after, new RegExp(`Immutable preview of head ${sha('e')}`))
   assert.equal(countPrMatchers(after, PR.a), 2)
   assert.equal(countPrMatchers(after, PR.b), 2, 'the other route must be untouched')
   assert.equal(result.json.bytesBefore, result.json.bytesAfter)
-  assert.equal(result.json.previousRoot, `/srv/0xdeck-previews/pr-${PR.a}/${sha('a')}/dist`)
+  assert.equal(result.json.previousRoot, `${PREVIEW_ROOT}/pr-${PR.a}/${sha('a')}/dist`)
   assertReservedHandlerLast(after)
   assert.equal(validate(box.file).status, 0)
 
@@ -602,7 +614,7 @@ test('two parallel adds of different PRs both survive', async (t) => {
   const after = read(box.file)
   for (const [index, pr] of prs.entries()) {
     assert.equal(countPrMatchers(after, pr), 2, `pr ${pr} lost its route to a concurrent writer`)
-    assert.match(after, new RegExp(`root \\* /srv/0xdeck-previews/pr-${pr}/${Object.values(heads)[index]}/dist`))
+    assert.match(after, new RegExp(`root \\* ${PREVIEW_ROOT_RE}/pr-${pr}/${Object.values(heads)[index]}/dist`))
   }
   assertReservedHandlerLast(after)
   assert.equal(validate(box.file).status, 0, 'the serialized result must still validate')
@@ -711,9 +723,9 @@ test('an artifact directory outside this PR preview root is refused', (t) => {
   const before = read(box.file)
   for (const dir of [
     '/srv/0xdeck/dist',
-    '/srv/0xdeck-previews/pr-9002/' + sha('a') + '/dist',
-    '/srv/0xdeck-previews/pr-9001',
-    '/srv/0xdeck-previews/pr-9001/../pr-9002/' + sha('a') + '/dist',
+    `${PREVIEW_ROOT}/pr-9002/${sha('a')}/dist`,
+    `${PREVIEW_ROOT}/pr-9001`,
+    `${PREVIEW_ROOT}/pr-9001/../pr-9002/${sha('a')}/dist`,
   ]) {
     const result = helper(['add', String(PR.a), sha('a'), '--dir', dir, '--file', box.file, '--lock', box.lock])
     assert.equal(result.status, 4, `${dir} must be refused with exit 4 (got ${result.status})`)
@@ -724,7 +736,7 @@ test('an artifact directory outside this PR preview root is refused', (t) => {
 
 test('the --dir override must stay inside the PR artifact root', (t) => {
   const box = sandbox(t)
-  const allowed = `/srv/0xdeck-previews/pr-${PR.high}/${sha('a')}/dist-2`
+  const allowed = `${PREVIEW_ROOT}/pr-${PR.high}/${sha('a')}/dist-2`
   const result = helper(['add', String(PR.high), sha('a'), '--dir', allowed, '--file', box.file, '--lock', box.lock])
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.json.artifactDir, allowed)
@@ -784,7 +796,7 @@ test('a verification failure after install never reloads and the JSON states it'
     action: 'add',
     pr: PR.a,
     sha: sha('a'),
-    artifactDir: `/srv/0xdeck-previews/pr-${PR.a}/${sha('a')}/dist`,
+    artifactDir: `${PREVIEW_ROOT}/pr-${PR.a}/${sha('a')}/dist`,
     file: box.file,
     lock: box.lock,
     caddy: process.env.OXDECK_CADDY_BIN || 'caddy',
@@ -864,7 +876,7 @@ test('remove --remove-backend-route retires the @pr<N>_api route with the static
   assert.doesNotMatch(after, new RegExp(`@pr${API_PR}_api`))
   assert.doesNotMatch(after, new RegExp(`handle @pr${API_PR}_api`))
   assert.doesNotMatch(after, new RegExp(`PR #${API_PR}\\b`))
-  assert.doesNotMatch(after, /127\\.0\\.0\\.1:57347/, 'the preview-backend proxy must go with its route')
+  assert.doesNotMatch(after, /127\.0\.0\.1:57347/, 'the preview-backend proxy must go with its route')
 
   // One contiguous deletion: everything else is byte-identical to the reviewed file.
   const deletion = pureInsertion(after, FIXTURE)
@@ -977,7 +989,7 @@ test('a concurrent add, add and fixture-native remove all survive the lock', asy
 test('--dir is character-validated before anything is read or written', (t) => {
   const box = sandbox(t)
   const before = read(box.file)
-  const baseDir = `/srv/0xdeck-previews/pr-${PR.a}/${sha('a')}`
+  const baseDir = `${PREVIEW_ROOT}/pr-${PR.a}/${sha('a')}`
   const rejected = [
     `${baseDir}/a b/dist`,
     `${baseDir}/x\n\t\t\trespond "injected" 200\n\t\t\t#`,

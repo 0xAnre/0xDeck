@@ -264,7 +264,7 @@ npm run lint
 npm run test:market
 npm run test:ui          # pure model/storage/widget-settings tests
 npm run test:navigation  # workspace screen shortcuts
-npm run test:preview-route # locked Caddy preview-route helper (VPS: copies the live Caddyfile)
+npm run test:preview-route # locked Caddy preview-route helper (static fixture; needs caddy)
 npm run test:perf        # chart interaction perf budgets (Playwright, local)
 npm run test:e2e         # Playwright suite; starts its own dev server on 57421
 
