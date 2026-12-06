@@ -48,6 +48,39 @@ For both strategies:
 - If the application needs API/WebSocket routing, keep the existing protected upstream behavior unless the Issue explicitly authorizes an isolated backend. A static preview with unavailable backend behavior must record that limitation and cannot satisfy affected acceptance criteria.
 - Caddy or host changes outside the [standing authorization](#standing-authorization-for-routine-task-previews) are infrastructure work and require explicit user authorization and their own verification. If neither strategy is configured and verified, the browser-visible task is **NOT MERGE-READY**; do not fall back to the canonical site.
 
+## Preview route changes: the locked helper (required)
+
+`/etc/caddy/Caddyfile` is one shared file that several agents edit over the course of a day — a Coder publishing or re-pointing its own PR route, the Orchestrator retiring a merged task's route. An ad-hoc read-modify-write is unsafe: on 2026-12-06 a scoped cleanup of `pr-308` also removed `@pr309`, which another task had added seconds earlier, because the cleanup edited a stale copy of the file. Backup, validation and reload do not prevent that; only a lock plus a re-read **inside** the lock does.
+
+Every preview route change goes through [`scripts/preview-route.mjs`](../../scripts/preview-route.mjs), committed in the repository and run with node on this host:
+
+```bash
+# first publication of this PR's preview route (pointing at the immutable head artifact)
+sudo node scripts/preview-route.mjs add <pr> <full-40-hex-sha>
+
+# after a push: move this PR's own route to the new head
+sudo node scripts/preview-route.mjs repoint <pr> <full-40-hex-sha>
+
+# retirement (Orchestrator only, once the preconditions below hold)
+sudo node scripts/preview-route.mjs remove <pr>
+```
+
+A preview route is **never** edited by hand, and never re-pointed or removed by a process that did not take the lock. `add`/`repoint`/`remove` are the only supported path; hand-writing a `Caddyfile.candidate-*` and installing it is not a preview procedure.
+
+What the helper guarantees for every command:
+
+- **One exclusive lock.** An `flock(2)` on `/var/lock/caddyfile.lock` is held for the whole read → edit → `caddy validate` → install → `systemctl reload caddy` → verify cycle, so concurrent invocations serialize instead of racing. A lock that cannot be taken within `--timeout` (default 30 s) exits `5` and changes nothing.
+- **Read inside the lock.** The file is re-read after the lock is taken and every edit is computed from that snapshot, so a change another process made seconds earlier is included instead of clobbered.
+- **Refuses wrong-state edits.** `add` refuses when the route already exists, `repoint` and `remove` refuse when it does not, and `repoint` refuses a no-op. Routes are matched by anchored PR number, so `remove 7` never touches `pr-71` or `pr-711`.
+- **Touches only the target.** `remove` deletes exactly that PR's comment, matcher, handler and bare-prefix redirect (plus one trailing blank line) and refuses when the surrounding region mentions another PR. `add` inserts one block immediately before the reserved handler's comment block; `add` then `remove` round-trip the file byte-identically.
+- **The reserved handler stays last.** The route is always inserted *before* the `# Retired previews` / `@previews` handler, never after it. The helper refuses to run when that handler is missing, duplicated, no longer the last `/previews` matcher, or no longer answers with an explicit `respond` — a fallthrough to the canonical app — and it verifies the same properties on the installed file.
+- **Backup, validate, install, reload, verify.** A timestamped backup (`Caddyfile.bak-route-<action>-pr<pr>-<UTC>`) is written first, the candidate is validated with `caddy validate --config <candidate> --adapter caddyfile`, installed by atomic rename, reloaded with `systemctl reload caddy` (live path only), and then re-read from disk to prove the route is present or absent and the reserved handler is still last.
+- **Rollback on any failure.** A rejected candidate, a failed reload or a failed verification restores the backup byte-for-byte and exits non-zero (`6` validation, `7` apply); the file is never left half-edited. The command prints one JSON object carrying `verification.checks`, `backupPath`, `reload`, `rollback` and the byte deltas.
+
+The artifact directory is confined to `/srv/0xdeck-previews/pr-<pr>/`: `--dir` may narrow it inside that directory and is refused for anything else, including `/srv/0xdeck/dist`, so a typo cannot point a preview at the canonical build. `--file <path>`, `--lock <path>`, `--caddy <path>` and `--dry-run` exist for staging copies and for `npm run test:preview-route`; a run against any path other than the live `/etc/caddy/Caddyfile` never reloads the service.
+
+**Ownership.** A Coder may `add` and `repoint` **its own** PR route while publishing a head. Only the Orchestrator runs `remove` (retirement), after the preconditions below hold. A helper refusal is a state to report, never something to work around with a manual edit.
+
 ## Publish and verify previews
 
 For each current PR head, the Coder or authorized deployment owner:
@@ -57,11 +90,12 @@ For each current PR head, the Coder or authorized deployment owner:
 3. Runs the Issue-required automated checks and builds that head without targeting `/srv/0xdeck/dist`.
 4. Inspects generated HTML before publishing. Script, stylesheet, icon and other browser-delivered asset URLs must resolve within the chosen preview prefix or dedicated host; reject root-absolute URLs under the same-host strategy.
 5. Publishes the build only to the matching isolated SHA directory and writes its non-secret `preview.json`.
-6. Verifies the protected URL is user-openable and that its `preview.json` names the same full SHA and strategy.
-7. Captures browser/network evidence for every loaded JavaScript and CSS resource: the requested URL must stay beneath the approved preview prefix or on the dedicated preview hostname, and the served response checksum must match the corresponding file in the immutable SHA artifact directory. Record any other acceptance-relevant asset requests and confirm they follow the same boundary. A preview page that loads canonical-root assets fails verification even when `preview.json` is correct.
-8. Exercises the browser-relevant acceptance criteria at the URL and records exact results and limitations on the PR.
+6. Points the PR's route at that immutable SHA with the [locked helper](#preview-route-changes-the-locked-helper-required): `add <pr> <sha>` for the first publication, `repoint <pr> <sha>` after a push. The JSON result must carry `verification.passed: true` (and `reload.passed: true` on the live path); `backupPath` names the configuration backup kept for rollback. A non-zero exit means the route was not changed or was rolled back — report that JSON instead of editing the file by hand.
+7. Verifies the protected URL is user-openable and that its `preview.json` names the same full SHA and strategy.
+8. Captures browser/network evidence for every loaded JavaScript and CSS resource: the requested URL must stay beneath the approved preview prefix or on the dedicated preview hostname, and the served response checksum must match the corresponding file in the immutable SHA artifact directory. Record any other acceptance-relevant asset requests and confirm they follow the same boundary. A preview page that loads canonical-root assets fails verification even when `preview.json` is correct.
+9. Exercises the browser-relevant acceptance criteria at the URL and records exact results and limitations on the PR.
 
-Every push invalidates earlier preview and asset-origin evidence. Publish a new SHA directory, update the per-PR route/pointer, and repeat all verification before review or user handoff. Do not mutate the old SHA directory to represent a different commit.
+Every push invalidates earlier preview and asset-origin evidence. Publish a new SHA directory, re-point the per-PR route with `repoint`, and repeat all verification before review or user handoff. Do not mutate the old SHA directory to represent a different commit.
 
 ## Retention and cleanup
 
@@ -86,13 +120,13 @@ Procedure:
 
 1. Archive non-secret audit evidence outside every served root, for example `/srv/0xdeck-preview-archive/<issue>-<UTC-timestamp>/`: PR/merge/production references, each SHA's `preview.json`/`deployment.json`/`checksums.sha256`, a file inventory, sizes, and the configuration diff, hashes and backup path. This archive is **metadata, not a build backup**: it does not contain the served artifact bundles. Never copy cookies, session data or credentials.
 2. Delete only the exact verified `/srv/0xdeck-previews/pr-<number>` directories and their SHA subdirectories. No broad glob, no unresolved path, no other PR, and never `/srv/0xdeck/dist`, production staging or backups, Caddy backups or a credential store.
-3. Back up the live Caddyfile (for example `/etc/caddy/Caddyfile.bak-cleanup-preview<issue>-<timestamp>`), compose a scoped candidate that removes only that task's preview `redir`/`handle` blocks, and keep `/login*`, `/logout*`, the canonical `handle`, the API/WebSocket upstream and the other site blocks byte-identical. Check the live file for drift first; a candidate that changes anything else is rejected rather than installed.
-4. Keep the reserved prefix from falling through to the canonical app — unconditionally, not only when no preview remains. Always place exactly one protected handler for `/previews` and `/previews/*` **after** every surviving preview route, using the same `forward_auth 127.0.0.1:8791 { uri /auth }` and answering an explicit `410` (or `404`), so a retired, unmatched or future PR prefix cannot reach the canonical SPA. It must behave the same for the bare and slashed forms. Route order decides this: the reserved handler must be the last `/previews` matcher, never before a valid preview route.
-5. Validate the candidate (`caddy validate --config <candidate> --adapter caddyfile`), install it, then `systemctl reload caddy`. A failed validation or reload, or a running configuration that differs from the candidate, is a stop condition: restore the recorded backup and report. The backup restores **configuration only**.
+3. Retire the route with the [locked helper](#preview-route-changes-the-locked-helper-required): `sudo node scripts/preview-route.mjs remove <number>`. It takes the exclusive lock, re-reads the live file, refuses when that PR has no route, writes a timestamped `Caddyfile.bak-route-remove-pr<number>-<UTC>` backup, validates the candidate, installs it atomically, reloads Caddy and verifies the route is gone and the reserved handler is still last. Never hand-edit the live file and never install a hand-written candidate; `/login*`, `/logout*`, the canonical `handle`, the API/WebSocket upstream and the other site blocks stay byte-identical because the helper only touches that PR's block.
+4. Keep the reserved prefix from falling through to the canonical app — unconditionally, not only when no preview remains. Exactly one protected handler for `/previews` and `/previews/*` stays **after** every surviving preview route, using the same `forward_auth 127.0.0.1:8791 { uri /auth }` and answering an explicit `410` (or `404`), so a retired, unmatched or future PR prefix cannot reach the canonical SPA, and it behaves the same for the bare and slashed forms. Route order decides this: the reserved handler must be the last `/previews` matcher, never before a valid preview route. The helper enforces exactly that and refuses to edit a file that violates it; a refusal is a blocker to report, not a reason to hand-edit.
+5. Treat a non-zero helper exit as a stop condition. The helper restores its own backup byte-for-byte and reports `rollback` plus the configuration backup path in its JSON, but a failure at validation, reload or verification still means the retirement did not take effect as intended: keep that JSON and the backup, and report the drift instead of retrying or rewriting the file. The backup restores **configuration only**.
 6. Verify at the protected actual endpoints: the canonical root and its loaded JavaScript/CSS checksums match `/srv/0xdeck/dist`; anonymous requests for the app, the API and every retired prefix still reach the gate; each surviving preview still loads; `/login`, `/logout`, the API/WebSocket route and the other host blocks are unchanged.
-7. Record the removed roots and bytes, configuration diff/hashes/backup, reload result and exact endpoint checks on the Issue/PR before handback. Rollback is the recorded backup plus `systemctl reload caddy` for **configuration only**; the deleted build artifacts are not part of the metadata archive and must be rebuilt from the commits recorded in their `preview.json` (full head SHA + preview base path) if a retired preview has to exist again.
+7. Record the removed roots and bytes, configuration diff/hashes/backup, reload result and exact endpoint checks on the Issue/PR before handback. Rollback is the helper's automatic restore of the recorded backup (or, for a manual recovery, that backup plus `systemctl reload caddy`) for **configuration only**; the deleted build artifacts are not part of the metadata archive and must be rebuilt from the commits recorded in their `preview.json` (full head SHA + preview base path) if a retired preview has to exist again.
 
-Cleanup stops and reports instead of overwriting when: the PR is not actually merged; its merge commit is not on `origin/main`; same-head checks or review are missing; the production verification is missing or failed; a directory does not resolve exactly as expected; an unknown, foreign or held preview or route would be affected; the configuration has drifted from the reviewed candidate; or validation/reload/endpoint checks fail.
+Cleanup stops and reports instead of overwriting when: the PR is not actually merged; its merge commit is not on `origin/main`; the locked helper refuses the removal or exits non-zero; same-head checks or review are missing; the production verification is missing or failed; a directory does not resolve exactly as expected; an unknown, foreign or held preview or route would be affected; the configuration has drifted from the reviewed candidate; or validation/reload/endpoint checks fail.
 
 ## Standing authorization for user-confirmed production deploys
 
