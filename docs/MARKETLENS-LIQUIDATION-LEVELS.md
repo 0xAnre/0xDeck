@@ -21,7 +21,7 @@ price. The three are independent (own toggle, own settings, own storage) and can
 | Endpoint | `wss://api.marketlens.app/data/hyperliquid/l4/liquidations/BTC` |
 | Payload | one Snappy-compressed Parquet file per binary WebSocket message |
 | Public docs | <https://marketlens.app/api/l4/> |
-| Exchange scope | **Hyperliquid BTC only**. The indicator is disabled with explicit wording on Binance; it never renders Hyperliquid numbers on a Binance chart. |
+| Chart availability | Offered on **both** candle charts. The numbers are always MarketLens Hyperliquid BTC L4 data and the menu row says `· Hyperliquid data` on either chart; a Binance chart never disables the profile (Issue #306). |
 | Row meaning | one open position with a liquidation price, keyed by the account address: `price` (liquidation price), `size` (signed; positive long, negative short), `ts` |
 | File head | Parquet key-value metadata: `snapshot` (`true`/`false`), `channel`, `coin`, `epoch`, `seq`, `ts` |
 | Snapshot | replaces the whole book. Its `seq` is the producer's current counter and is **not** necessarily 0 (the live stream has been observed around 28 356 and 44 800), so the next delta continues from it. |
@@ -249,13 +249,14 @@ keeping its own copies.
   default OFF, **one socket per endpoint** (liquidation + TPSL) for one or two panels, both TPSL
   channels with their own advancing sequences, painted profile pixels, hover readout naming the
   resolved profile type, per-profile settings dialogs/storage, reload, sibling kept alive when one
-  trigger-order profile is turned off, sockets closed after the last consumer, explicit Binance
-  unavailability (candles are mocked for deterministic geometry; both streams are real).
+  trigger-order profile is turned off, sockets closed after the last consumer, the profiles live
+  and source-labelled on a Binance chart (candles are mocked for deterministic geometry; both
+  streams are real).
 
 ## Limitations
 
-- Hyperliquid BTC only, by design. There is no browser-side history or replay: the profiles are the
-  live books, and they say so.
+- Hyperliquid BTC L4 data only, by design; the chart's candle exchange does not change the source.
+  There is no browser-side history or replay: the profiles are the live books, and they say so.
 - Trigger orders are waiting orders, not fills: the bar is the position-covered size, not guaranteed
   executable liquidity, and the source does not promise every order can execute at its trigger price.
 - The feed is an external public endpoint. If it is unreachable the panel says so and draws nothing;
