@@ -240,9 +240,12 @@ export function mergeAggregatedLiquidationEvents(
   const candleTimes = options.candleTimes
   if (candleTimes && candleTimes.length > 0 && options.interval) {
     // A loop, not `Math.min(...candleTimes)` / `Math.max(...candleTimes)`: a
-    // spread throws `RangeError` once the array grows past the engine's
-    // argument limit (~65k arguments on V8), and a full 1m window can be
-    // larger. Non-finite times are skipped, matching `oldestCandleTimeMs`.
+    // spread passes one argument per element, so it throws `RangeError:
+    // Maximum call stack size exceeded` past the engine's argument limit. That
+    // limit is engine-version dependent and well above the old 65 535 `apply`
+    // bound — V8 in Node 22.23.4 accepted 125 000 arguments and threw at
+    // 130 000 when measured — and a full 1m window can be larger. Non-finite
+    // times are skipped, matching `oldestCandleTimeMs`.
     let oldestSeconds: number | null = null
     let newestSeconds: number | null = null
     for (const time of candleTimes) {

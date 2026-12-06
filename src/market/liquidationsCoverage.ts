@@ -18,10 +18,14 @@
  * 5 m and 15 m) without reaching further back, because the same newest-first
  * budget reads the same newest events again. A truncated record is therefore
  * **terminal for its interval**: only an interval change, a reset of the
- * record (buffer dropped, exchange change) or the reconnect gap fill's own
- * dropped record starts another walk. Panning inside the reached range and
- * panning older than it both do nothing — the coverage notice, whose wording is
- * unchanged, already says that older candles of the loaded range show no marks.
+ * record (the indicator being toggled off, which also drops the buffer) or the
+ * reconnect gap fill's own dropped record (`applyLiquidationsGapFill` returning
+ * `null`) starts another walk. An exchange change resets nothing: on
+ * Hyperliquid both the walk and the socket effect return early, the buffer is
+ * kept, and a round trip back to Binance still has its marks. Panning inside
+ * the reached range and panning older than it both do nothing — the coverage
+ * notice, whose wording is unchanged, already says that older candles of the
+ * loaded range show no marks.
  *
  * Without this, every candle-window change restarted the newest-to-oldest walk
  * (Issue #238: 38 `liquidations/history` requests for one page load, the same

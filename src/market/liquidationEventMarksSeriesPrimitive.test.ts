@@ -396,7 +396,12 @@ describe('liquidation event marks primitive painting', () => {
     assert.equal(calls, pairs.size)
     assert.ok(calls * 10 < geometry.marks.length)
 
-    // The paint loop reuses exactly those resolved strings.
+    // The paint loop reuses exactly those resolved strings. Scope: the count
+    // above pins `resolveLiquidationEventMarkFillStyles`, the mechanism `draw()`
+    // calls once per paint; reverting only the draw-loop call to a per-mark
+    // resolution keeps every painted value identical (the assertion below
+    // compares value-equal strings) and would not fail here, so this test pins
+    // the memo, not the loop.
     h.updateViews()
     const painted = h.draw()
     assert.equal(painted.fills.length, geometry.marks.length)

@@ -253,12 +253,16 @@ describe('mergeAggregatedLiquidationEvents', () => {
     )
   })
 
-  it('handles a 70 000-candle range without a spread RangeError', () => {
+  it('handles a 200 000-candle range without a spread RangeError', () => {
     // The former `Math.min(...candleTimes)` / `Math.max(...candleTimes)` threw
-    // `RangeError: Maximum call stack size exceeded` past the engine's argument
-    // limit (~65k on V8). 70 000 1m candles is a reachable loaded window.
+    // `RangeError: Maximum call stack size exceeded` once the argument count
+    // outgrew the engine's limit. That limit is engine-version dependent and is
+    // not the old 65 535 `apply` bound: on V8 in Node 22.23.4 (measured
+    // 2026-12-06) 125 000 arguments were accepted and 130 000 threw, so this
+    // fixture sits clearly above it. 200 000 1m candles (~139 days) is a
+    // reachable loaded window.
     const candleTimes = Array.from(
-      { length: 70_000 },
+      { length: 200_000 },
       (_, index) => BASE_SECONDS + index * 60,
     )
     const lastSeconds = candleTimes[candleTimes.length - 1]

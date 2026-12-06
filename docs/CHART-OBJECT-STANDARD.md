@@ -677,8 +677,11 @@ event is independent, and two events in one candle produce two marks.
   (`before` / `before_id`, limit ≤ 1 000) while the walk covers the oldest loaded candle, bounded by
   **12 pages × 1 000 = 12 000 events** (`LIQUIDATION_EVENT_MARKS_HISTORY_MAX_PAGES` /
   `..._PAGE_LIMIT`). A page-capped window is reported, never silently truncated: the panel shows the
-  range the marks really cover and the settings dialog states the budget. This is a data-completeness
-  limit, not a capability gap.
+  range the marks really cover and the settings dialog states the budget. A page-capped record is
+  **terminal for its interval**: a pan inside the reached range, or further back than it, starts no new
+  walk (it would re-read the same newest-first pages), so only an interval change, the indicator being
+  toggled off or a truncated reconnect gap fill starts one. This is a data-completeness limit, not a
+  capability gap.
 - **Live and dedupe.** The existing shared liquidation relay appends events into the same buffer;
   identity is the relay event id, so a page and a live message draw once. A live event appears
   without refetching klines or resetting the viewport.
