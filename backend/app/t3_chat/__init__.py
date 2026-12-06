@@ -27,7 +27,7 @@ from .config import (
     T3ChatConfigMissing,
     resolve_config,
 )
-from .mcp import HttpMcpTransport, McpToolError, McpTransport, McpTransportError
+from .mcp import HttpMcpTransport, McpSessionError, McpToolError, McpTransport, McpTransportError
 
 __all__ = [
     "CONVERSATION_ENV",
@@ -39,6 +39,7 @@ __all__ = [
     "ChatMessage",
     "Conversation",
     "HttpMcpTransport",
+    "McpSessionError",
     "McpToolError",
     "McpTransport",
     "McpTransportError",

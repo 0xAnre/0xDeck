@@ -10,11 +10,13 @@ or credential appears in this file.
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from unittest.mock import patch
@@ -73,6 +75,58 @@ class FakeHttpResponse:
 
     def __exit__(self, *_exc: object) -> None:
         return None
+
+
+def initialize_response(session_id: str | None = "session-1") -> FakeHttpResponse:
+    """A successful handshake reply, optionally establishing a session id."""
+
+    headers = {"Content-Type": "application/json"}
+    if session_id is not None:
+        headers["Mcp-Session-Id"] = session_id
+    return FakeHttpResponse(
+        {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "capabilities": {}}},
+        headers=headers,
+    )
+
+
+def tool_response(payload: Mapping[str, Any], request_id: int = 2) -> FakeHttpResponse:
+    """A ``tools/call`` reply carrying ``payload`` as its structured content."""
+
+    return FakeHttpResponse(
+        {"jsonrpc": "2.0", "id": request_id, "result": {"structuredContent": dict(payload)}}
+    )
+
+
+def http_failure(status: int, body: bytes = b"", content_type: str | None = None) -> urllib.error.HTTPError:
+    """A scripted ``urlopen`` HTTPError with an optional JSON-RPC body."""
+
+    headers = {"Content-Type": content_type} if content_type else {}
+    return urllib.error.HTTPError(
+        "https://t3.example.test/mcp", status, "scripted failure", headers, io.BytesIO(body)
+    )
+
+
+class ScriptedOpener:
+    """Pops one scripted response (or raises one scripted exception) per request."""
+
+    def __init__(self, script: list[Any]) -> None:
+        self._script = list(script)
+        self.requests: list[Any] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, request: Any, timeout: float = 0.0) -> Any:
+        with self._lock:
+            if not self._script:
+                raise AssertionError("scripted opener ran out of responses")
+            self.requests.append(request)
+            item = self._script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    @property
+    def methods(self) -> list[str]:
+        return [json.loads(request.data)["method"] for request in self.requests]
 
 
 def thread(**overrides: Any) -> dict[str, Any]:
@@ -674,6 +728,44 @@ class ReadRouteTests(T3ChatTestCase):
         self.assertNotIn("abc123", response.text)
         self.assertIn("<redacted>", response.json()["detail"])
 
+    def test_serves_the_conversation_after_a_transparent_session_recovery(self) -> None:
+        """A recovered session surfaces no error, only one bounded log line."""
+
+        head_page = read_page(thread_detail=thread(itemCount=1), items=[])
+        tail_page = read_page(
+            thread_detail=thread(itemCount=1),
+            items=[item(1, "user_message", "hello after recovery")],
+        )
+        opener = ScriptedOpener(
+            [
+                initialize_response("session-1"),
+                FakeHttpResponse({}),
+                http_failure(404),
+                initialize_response("session-2"),
+                FakeHttpResponse({}),
+                tool_response(head_page, 2),
+                tool_response(tail_page, 2),
+            ]
+        )
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+        self.patch_resolver(lambda: T3ChatBridge(transport, FAKE_CONVERSATION_ID))
+
+        with self.assertLogs("app.t3_chat.mcp", level="INFO") as captured:
+            response = self.client.get("/api/t3/chat")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertIs(payload["configured"], True)
+        self.assertEqual([message["text"] for message in payload["messages"]], ["hello after recovery"])
+        self.assertEqual(opener.methods.count("initialize"), 2)
+        self.assertEqual(opener.methods.count("tools/call"), 3)
+        self.assertNotIn(FAKE_TOKEN, response.text)
+        self.assertEqual(len(captured.output), 1)
+        log_text = "\n".join(captured.output)
+        self.assertNotIn(FAKE_TOKEN, log_text)
+        self.assertNotIn("session-1", log_text)
+        self.assertNotIn("session-2", log_text)
+
 
 # -- send endpoint --------------------------------------------------------
 
@@ -997,6 +1089,266 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(methods.count("notifications/initialized"), 1)
         self.assertEqual(methods.count("tools/call"), 2)
         self.assertEqual(results, [{"ok": True}, {"ok": True}])
+
+    def test_recovers_from_an_expired_session_with_one_reinitialize(self) -> None:
+        """The live relay's expiry shape: HTTP 404, no body, unknown session id."""
+
+        opener = ScriptedOpener(
+            [
+                initialize_response("session-1"),
+                FakeHttpResponse({}),
+                http_failure(404),
+                initialize_response("session-2"),
+                FakeHttpResponse({}),
+                tool_response({"ok": True}),
+            ]
+        )
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+
+        with self.assertLogs("app.t3_chat.mcp", level="INFO") as captured:
+            result = transport.call_tool("t3_thread_read", {"threadId": FAKE_CONVERSATION_ID})
+
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(
+            opener.methods,
+            [
+                "initialize",
+                "notifications/initialized",
+                "tools/call",
+                "initialize",
+                "notifications/initialized",
+                "tools/call",
+            ],
+        )
+        # The retry is the same logical call: same JSON-RPC id, new session.
+        self.assertEqual(
+            json.loads(opener.requests[2].data)["id"],
+            json.loads(opener.requests[5].data)["id"],
+        )
+        self.assertEqual(opener.requests[2].headers["Mcp-session-id"], "session-1")
+        self.assertEqual(opener.requests[5].headers["Mcp-session-id"], "session-2")
+        # Transparent to the caller: one bounded log line, no secret in it.
+        self.assertEqual(len(captured.output), 1)
+        log_text = "\n".join(captured.output)
+        self.assertIn("re-established", log_text)
+        self.assertNotIn(FAKE_TOKEN, log_text)
+        self.assertNotIn("session-1", log_text)
+        self.assertNotIn("session-2", log_text)
+
+    def test_surfaces_a_session_loss_that_repeats_after_one_retry(self) -> None:
+        opener = ScriptedOpener(
+            [
+                initialize_response("session-1"),
+                FakeHttpResponse({}),
+                http_failure(404),
+                initialize_response("session-2"),
+                FakeHttpResponse({}),
+                http_failure(404),
+            ]
+        )
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+
+        with self.assertRaises(McpTransportError) as ctx:
+            transport.call_tool("t3_thread_read", {})
+
+        message = str(ctx.exception)
+        # A real failure, not the internal session signal that triggers recovery.
+        self.assertIs(type(ctx.exception), McpTransportError)
+        self.assertIn("re-established", message)
+        self.assertIn("still failed", message)
+        self.assertIn("Check OXDECK_T3_MCP_URL", message)
+        self.assertIn("HTTP 404", message)
+        self.assertNotIn(FAKE_TOKEN, message)
+        self.assertNotIn("session-1", message)
+        self.assertNotIn("session-2", message)
+        # Bounded: handshake, one re-initialize and exactly one retry, no third.
+        self.assertEqual(
+            opener.methods,
+            [
+                "initialize",
+                "notifications/initialized",
+                "tools/call",
+                "initialize",
+                "notifications/initialized",
+                "tools/call",
+            ],
+        )
+
+    def test_a_healthy_session_is_never_reinitialized(self) -> None:
+        opener = ScriptedOpener(
+            [
+                initialize_response("session-1"),
+                FakeHttpResponse({}),
+                tool_response({"ok": True}),
+                tool_response({"ok": True}),
+            ]
+        )
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+
+        self.assertEqual(transport.call_tool("t3_thread_read", {}), {"ok": True})
+        self.assertEqual(transport.call_tool("t3_thread_read", {}), {"ok": True})
+
+        self.assertEqual(
+            opener.methods,
+            ["initialize", "notifications/initialized", "tools/call", "tools/call"],
+        )
+        self.assertEqual(opener.requests[3].headers["Mcp-session-id"], "session-1")
+
+    def test_concurrent_calls_share_one_rehandshake(self) -> None:
+        """Two callers that lost the same session run one handshake between them."""
+
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        methods: list[str] = []
+        responses = [
+            http_failure(404),
+            http_failure(404),
+            initialize_response("session-2"),
+            FakeHttpResponse({}),
+            tool_response({"ok": True}),
+            tool_response({"ok": True}),
+        ]
+        # The first handshake happens up front so both threads fail on the same
+        # cached session instead of racing to create it.
+        cold = ScriptedOpener([initialize_response("session-1"), FakeHttpResponse({})])
+
+        def opener(request: Any, timeout: float = 0.0) -> Any:
+            body = json.loads(request.data)
+            with lock:
+                methods.append(body["method"])
+                call_index = methods.count("tools/call")
+                response = responses.pop(0)
+            if body["method"] == "tools/call" and call_index <= 2:
+                # Both calls must be rejected before either can recover.
+                barrier.wait(timeout=5)
+            if isinstance(response, BaseException):
+                raise response
+            if body["method"] == "initialize":
+                # Widen the window a second caller could handshake into.
+                time.sleep(0.05)
+            return response
+
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=cold)
+        transport._ensure_initialized()
+        transport._opener = opener
+
+        results: list[Mapping[str, Any]] = []
+
+        def call() -> None:
+            results.append(transport.call_tool("t3_thread_read", {}))
+
+        threads = [threading.Thread(target=call) for _ in range(2)]
+        for worker in threads:
+            worker.start()
+        for worker in threads:
+            worker.join()
+
+        self.assertEqual(results, [{"ok": True}, {"ok": True}])
+        # Both rejected calls shared one re-handshake, then each retried once.
+        self.assertEqual(methods.count("initialize"), 1)
+        self.assertEqual(methods.count("notifications/initialized"), 1)
+        self.assertEqual(methods.count("tools/call"), 4)
+        self.assertEqual(responses, [])
+
+    def test_a_credential_rejection_during_initialize_is_not_retried(self) -> None:
+        opener = ScriptedOpener([http_failure(401)])
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+
+        with self.assertRaises(McpTransportError) as ctx:
+            transport.call_tool("t3_thread_read", {})
+
+        message = str(ctx.exception)
+        self.assertIn("rejected the bridge credential", message)
+        self.assertIn("HTTP 401", message)
+        # A genuine credential problem must never suggest the URL is wrong.
+        self.assertNotIn("OXDECK_T3_MCP_URL", message)
+        self.assertNotIn(FAKE_TOKEN, message)
+        self.assertEqual(opener.methods, ["initialize"])
+
+    def test_a_404_during_initialize_is_a_wrong_endpoint_not_a_session_loss(self) -> None:
+        opener = ScriptedOpener([http_failure(404)])
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+
+        with self.assertRaises(McpTransportError) as ctx:
+            transport.call_tool("t3_thread_read", {})
+
+        message = str(ctx.exception)
+        self.assertIn("not found (HTTP 404)", message)
+        self.assertIn("OXDECK_T3_MCP_URL", message)
+        self.assertNotIn(FAKE_TOKEN, message)
+        self.assertEqual(opener.methods, ["initialize"])
+
+    def test_recovers_from_a_json_rpc_session_error(self) -> None:
+        """The other observed shape: a JSON-RPC session error, not a bare status."""
+
+        observed_body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "error": {
+                    "code": -32600,
+                    "message": "MCP-Session-Id header is required; send initialize to start a session",
+                    "_tag": "InvalidRequest",
+                },
+            }
+        ).encode("utf-8")
+        failures: dict[str, Any] = {
+            "the relay's HTTP 400 -32600 body": http_failure(400, observed_body, "application/json"),
+            "an HTTP 200 -32001 session error": FakeHttpResponse(
+                {"jsonrpc": "2.0", "id": 2, "error": {"code": -32001, "message": "Session not found"}}
+            ),
+        }
+
+        for label, failure in failures.items():
+            with self.subTest(label):
+                opener = ScriptedOpener(
+                    [
+                        initialize_response("session-1"),
+                        FakeHttpResponse({}),
+                        failure,
+                        initialize_response("session-2"),
+                        FakeHttpResponse({}),
+                        tool_response({"ok": True}),
+                    ]
+                )
+                transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+
+                with self.assertLogs("app.t3_chat.mcp", level="INFO"):
+                    result = transport.call_tool("t3_thread_read", {})
+
+                self.assertEqual(result, {"ok": True})
+                self.assertEqual(opener.methods.count("initialize"), 2)
+                self.assertEqual(opener.methods.count("tools/call"), 2)
+
+    def test_does_not_reclassify_an_unrelated_session_wording_error(self) -> None:
+        """A non-session JSON-RPC code is surfaced, not retried as a lost session."""
+
+        opener = ScriptedOpener(
+            [
+                initialize_response("session-1"),
+                FakeHttpResponse({}),
+                FakeHttpResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "error": {"code": 400, "message": "unsupported session-scoped parameter set"},
+                    }
+                ),
+            ]
+        )
+        transport = HttpMcpTransport("https://t3.example.test/mcp", FAKE_TOKEN, opener=opener)
+
+        with self.assertRaises(McpTransportError) as ctx:
+            transport.call_tool("t3_thread_read", {})
+
+        message = str(ctx.exception)
+        self.assertIn("unsupported session-scoped parameter set", message)
+        self.assertNotIn("OXDECK_T3_MCP_URL", message)
+        self.assertNotIn(FAKE_TOKEN, message)
+        self.assertEqual(
+            opener.methods,
+            ["initialize", "notifications/initialized", "tools/call"],
+        )
 
 
 # -- bridge unit coverage -------------------------------------------------
