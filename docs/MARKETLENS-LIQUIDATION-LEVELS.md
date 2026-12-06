@@ -38,6 +38,14 @@ too narrow for the full token), and the notice row adds
 needed. The label is painted even when the visible price window holds no positions, so an empty
 window reads as "live profile, nothing at this price" instead of an indicator that looks off.
 
+**Subscription lifetime.** The L4 socket opens when a profile is enabled — including from
+persisted settings at panel mount — stays open across chart exchange and interval switches,
+because the books are chart-independent and the subscription deliberately does not follow the
+chart's ready state, and closes only when the last profile is disabled. The accepted residual:
+an enabled profile keeps holding its socket if the candle load fails and the chart never
+becomes ready; one book-carrying socket with nothing to draw is cheaper than reopening the feed
+on every retry, and the chart panel's notice still explains the failed load.
+
 A **protocol reset** (gap, epoch change, protocol error, delta before a snapshot) clears the book
 *before* the reconnect, so untrustworthy liquidity is never drawn. A **socket-level reconnect**
 (close, error, dead watchdog) keeps the last applied book on screen — labelled `SYNCING`, with the
