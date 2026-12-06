@@ -54,10 +54,10 @@ import type { CandleInterval, MarketCandle } from './types.ts'
  * on pane indices.
  *
  * The distance line's series `title` carries the pane's own Rolling VWAP window
- * (`15m`, `4H`, `1D`, …), which lightweight-charts paints on the price scale
- * next to its last-value badge — the same mechanism an overlay instance's centre
- * uses. It names the window that produced the distance and takes part in no
- * calculation.
+ * (`15m`, `4H`, `1D`, …), which lightweight-charts paints on the in-pane
+ * last-value plate immediately left of the price-axis percent label — the same
+ * mechanism an overlay instance's centre uses. It names the window that
+ * produced the distance and takes part in no calculation.
  *
  * Each fill is a native `BaselineSeries` whose `baseValue` is its own persisted
  * level. The distance is signed, so the upper (nonnegative) level bounds the
@@ -97,8 +97,8 @@ export type RollingVwapDistanceChartPaneBundle = {
   referenceLines: RollingVwapDistanceLevelPriceLines
   settings: RollingVwapDistanceSettings
   /**
-   * Active chart interval the right-axis window badge resolves an automatic
-   * window against. `null` until an apply reports one.
+   * Active chart interval the window badge resolves an automatic window
+   * against. `null` until an apply reports one.
    */
   interval: CandleInterval | null
   /**
@@ -169,8 +169,8 @@ function createThresholdFillSeries(
 
 /**
  * Dashed secondary-palette level line at one signed level. `axisLabelVisible` is
- * false exactly like RSI's level lines, so the distance line's last-value badge
- * is the pane's only right-axis badge.
+ * false exactly like RSI's level lines, so the distance line's in-pane title
+ * plate is the pane's only badge inside the plot area.
  */
 function createLevelPriceLine(
   line: ISeriesApi<'Line'>,
@@ -259,10 +259,11 @@ export function createRollingVwapDistanceChartPane(
     lineStyle: lineChartStrokeStyleToChartLineStyle(sanitized.lineStyle),
     priceLineVisible: false,
     lastValueVisible: true,
-    // The window badge: lightweight-charts paints a series `title` on the price
-    // scale next to the last-value label, the same mechanism an overlay
-    // instance's centre uses. It names the pane's own Rolling VWAP window and is
-    // presentation only, so it never touches the distance calculation.
+    // The window badge: lightweight-charts paints a series `title` on the
+    // in-pane last-value plate immediately left of the price-axis percent label,
+    // the same mechanism an overlay instance's centre uses. It names the pane's
+    // own Rolling VWAP window and is presentation only, so it never touches the
+    // distance calculation.
     title: windowLabel,
     crosshairMarkerVisible: false,
     pointMarkersVisible: false,
@@ -310,14 +311,15 @@ export function recolorRollingVwapDistanceLine(
 }
 
 /**
- * Resolve the right-axis window badge for the pane's own persisted window and
- * remember the interval it was resolved against.
+ * Resolve the window badge for the pane's own persisted window and remember the
+ * interval it was resolved against.
  *
  * The badge is the line's series `title`, which lightweight-charts paints on
- * the price scale next to the last-value label — the same mechanism an overlay
- * instance's centre uses. An automatic window resolves per interval, so the
- * data path passes the active interval; the settings path passes `null` and this
- * keeps the last known one. One place resolves the text, so both paths agree.
+ * the in-pane last-value plate immediately left of the price-axis percent label
+ * — the same mechanism an overlay instance's centre uses. An automatic window
+ * resolves per interval, so the data path passes the active interval; the
+ * settings path passes `null` and this keeps the last known one. One place
+ * resolves the text, so both paths agree.
  *
  * Presentation only: it writes no data, derives no centre and changes no
  * viewport. The history path paints only when the text really changed; the
@@ -367,7 +369,7 @@ export function applyRollingVwapDistanceSettings(
     color: distanceLineColor(sanitized),
     lineWidth: sanitized.lineWidth,
     lineStyle: lineChartStrokeStyleToChartLineStyle(sanitized.lineStyle),
-    // The pane's own Rolling VWAP window, for the right-axis badge.
+    // The pane's own Rolling VWAP window, for the in-pane window badge.
     title: windowLabel,
     // A new provider (not a mutated one) re-runs the pane autoscale with the
     // new levels, so both reference rows stay reachable in the same frame.

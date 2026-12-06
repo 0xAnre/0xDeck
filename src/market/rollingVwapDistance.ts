@@ -345,10 +345,10 @@ function formatRollingVwapDistanceWindowLabel(timeInMs: number): string {
 }
 
 /**
- * Right-axis window badge for the pane: the Rolling VWAP window that produced
- * its distances, derived from the pane's own persisted **Time period** —
- * `15m`, `30m`, `1H`, `4H`, `1D`, `1W`, `1M`, or `1D 2H 30m` for a non-round
- * value. It is informational only and takes part in no calculation.
+ * Window badge for the pane's distance line: the Rolling VWAP window that
+ * produced its distances, derived from the pane's own persisted **Time
+ * period** — `15m`, `30m`, `1H`, `4H`, `1D`, `1W`, `1M`, or `1D 2H 30m` for a
+ * non-round value. It is informational only and takes part in no calculation.
  *
  * An automatic window resolves against the active chart interval, so a fixed
  * period is labelled without one while an automatic window needs `interval`.
