@@ -48,6 +48,9 @@ export function marketIndicatorIcon(indicatorId: MarketIndicatorId): LucideIcon 
     case 'aggregated-liquidations':
     case 'liquidation-levels':
       return ChartNoAxesColumnIncreasingIcon
+    case 'liquidation-event-marks':
+      // One horizontal mark per executed liquidation event.
+      return MinusIcon
     case 'stop-loss-levels':
       return ShieldIcon
     case 'take-profit-levels':

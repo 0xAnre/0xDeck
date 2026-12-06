@@ -20,6 +20,12 @@ export type ChartObjectSettingsTarget =
   /** Panel-scoped: the Aggregated Liquidations pane is one object per chart. */
   | { kind: 'aggregated-liquidations' }
   /**
+   * Panel-scoped liquidation event marks (#292): a fixed/semantic data overlay
+   * that owns no hit-testable geometry, so the header gear is its only settings
+   * entry (like Position Markers).
+   */
+  | { kind: 'liquidation-event-marks' }
+  /**
    * Panel-scoped live price-level profiles on the candle pane. They own
    * hit-testable bar geometry but no movable handles, lock or delete action.
    */
@@ -39,6 +45,8 @@ export function chartObjectSettingsTargetKey(target: ChartObjectSettingsTarget):
       return `market-indicator:${target.indicatorId}`
     case 'aggregated-liquidations':
       return 'aggregated-liquidations'
+    case 'liquidation-event-marks':
+      return 'liquidation-event-marks'
     case 'liquidation-levels':
       return 'liquidation-levels'
     case 'stop-loss-levels':

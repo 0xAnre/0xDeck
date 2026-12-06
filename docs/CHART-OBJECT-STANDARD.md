@@ -38,6 +38,7 @@ Granularity means "what the user can style independently", not the number of ren
 | Candles | Fixed / semantic | **Global Body / Border / Wick appearance only** — each part owns a rising/falling color pair, one visibility switch and one 0–100 opacity shared by that part's two directions; no width, line style, fill, per-direction opacity or per-panel/workspace/exchange override | `src/market/candleColors.ts` (defaults from `btcPerpetualCandleColors.ts`) | `src/AppearanceMenu.tsx` → `src/widgetSettings/CandleColorsDialog.tsx` |
 | Position markers | Fixed / semantic | **Size only** — user marker size `0.5×`–`3×` (step `0.25`, default `1×`); color, shape, position and visibility semantics fixed. The *source* (wallet exchange + address) is global header state, not a chart-object style | `src/market/positionMarkers.ts` (`POSITION_MARKER_SIZE_*`, `sanitizePositionMarkerSize`), `src/market/hyperliquidMarkers.ts`, `src/market/marketSemanticColors.ts`, `src/market/positionWallet.ts` + `src/PositionWalletControl.tsx` (wallet), `src/market/lighterFills.ts` (Lighter trades → the same fill pipeline) | `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx` (gear on the `HeaderIndicatorsMenu.tsx` row) |
 | Aggregated Liquidations bars | Fixed / semantic | None — fixed long/short pair; only source and pane position are settings | `src/market/aggregatedLiquidationsColors.ts`, `src/market/aggregatedLiquidationsSettings.ts` | `src/market/AggregatedLiquidationsSettingsDialog.tsx` |
+| Liquidation Event Marks (one mark per executed Binance USD-M liquidation, #292) | Fixed / semantic | None — fixed long/short pair; minimum notional, side visibility and label threshold are data/visibility settings, never style. Length, thickness and opacity are notional encodings (see *Liquidation event marks* below) | `src/market/liquidationEventMarks.ts`, `src/market/liquidationEventMarksSettings.ts`, `src/market/aggregatedLiquidationsColors.ts` | `src/market/LiquidationEventMarksSettingsDialog.tsx` (header gear only; the marks own no hit-testable geometry) |
 | Live liquidation levels (MarketLens L4, open-position liquidation prices) | Background / fill (bar histogram) + one fixed cumulative line per side | Color, Opacity per side (long / short); max bar width as bar extent (% of the pane plot width, 5–100) — geometry, not stroke width. Cumulative long/short notional line at a fixed 60 % of the plot width, drawn opaque in the same per-side bar colour pair (restyling the bars restyles the line; it deliberately ignores the per-side bar opacity) with a visibility toggle; symmetric percentage read-out visibility toggle. The line has **no** separate colour, side or scale control. No line style, lock or delete: the profile owns no movable geometry | `src/market/liquidationLevelsSettings.ts`, `src/market/liquidationLevelsCumulative.ts`, `src/market/liquidationLevelsSeriesPrimitive.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `liquidation` only) |
 | Stop Loss Levels (MarketLens L4 `tpsl` channel `stop_losses`, resting trigger orders) | Background / fill (bar histogram) | Color, Opacity per side ("closes long" / "closes short"); max bar width (5–100 %); same object category as the liquidation profile | `src/market/liquidationLevelsSettings.ts`, `src/market/priceLevelsKind.ts`, `src/market/tpslLevelsFeed.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `stop-loss`) |
 | Take Profit Levels (MarketLens L4 `tpsl` channel `take_profits`) | Background / fill (bar histogram) | Same as Stop Loss Levels, independently persisted | `src/market/liquidationLevelsSettings.ts`, `src/market/priceLevelsKind.ts`, `src/market/tpslLevelsFeed.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `take-profit`) |
@@ -61,6 +62,8 @@ Granularity means "what the user can style independently", not the number of ren
 - Semantic UI tokens (`--up`/`--down`) and every other series, marker, pane, indicator and chart object keep their existing color sources. Candle appearance is a user preference, not a theme token.
 
 **Fixed / semantic size exception (MUST).** A fixed/semantic object MAY expose a **size** control only where size carries no category meaning, and only through a dialog that follows [Settings dialogs](#settings-dialogs-must). Today that is exactly one object: **position markers**, whose arrow size (`0.5×`–`3×`, step `0.25`, default `1×`) is a presentation preference that never changes side, shape, position or color, and is the only size control of its kind in the matrix. Size does not relax the color rule: the buy/sell pair stays fixed and the marker size MUST NOT become a per-side or a color/opacity/width/fill setting. A second fixed/semantic object MUST NOT gain a size control without updating this matrix and recording why size is meaningful there; position markers are not precedent for candle, liquidation or RSI chrome sizing. Position markers have no hit-testable on-chart footprint (they are series markers, not geometry), so their settings entry is the header gear only; there is no double-click target to mirror and no interaction contract is bypassed.
+
+**Fixed / semantic geometry-less data overlays (MUST).** A fixed/semantic overlay whose individual marks are data, not editable objects, exposes its settings from the header gear only and has no on-chart single-click selection, double-click target, drag, resize, lock or delete. Today that is exactly two objects: **Position Markers** (series markers) and **Liquidation Event Marks** (#292, one draw-only horizontal mark per executed liquidation). Justification: selecting a per-event mark would create an object the user can select but cannot move, edit or delete, and the Issue explicitly forbids treating an event as an editable chart object. Consequence: there is no on-chart settings entry and no selection halo; the header gear is the only settings surface, and a click or double click on the marks never selects, opens settings or blocks pan/zoom. This exception is scoped to objects with **no hit-testable geometry** — any chart object that does own geometry MUST still implement the shared `ChartObjectSettingsTarget` entry for both the gear and the on-chart double click.
 
 **No new category (MUST).** A new chart object reuses one of these four categories. If it genuinely needs a fifth (for example a new fixed semantic accent), update this matrix in the same PR and state the reason; do not invent an object type with a partial set of capabilities.
 
@@ -126,7 +129,7 @@ One shell and one vocabulary, so a tool dialog and an indicator dialog are inter
 - **Width and spacing.** Pass `CHART_SETTINGS_DIALOG_CONTENT_CLASS` and `CHART_SETTINGS_DIALOG_BODY_CLASS` from `src/widgetSettings/chartSettingsDialogLayout.ts`. Those constants are the only width/spacing scale (wider than the shadcn default `sm:max-w-sm`, viewport-capped by `max-h-[calc(100dvh-2rem)]`); the body scrolls inside the dialog while header and footer stay pinned. Do not hardcode a per-dialog width.
 - **Overlay.** Pass `CHART_SETTINGS_DIALOG_OVERLAY_CLASS`: the chart MUST stay readable while editing — no near-opaque scrim and no blur. The overlay is transparent but still intercepts pointer events, which is what makes "no click-through" true.
 - **Labels.** Same wording everywhere: `Color`, `Opacity`, `Width`, `Line` / `Dot`, `Fill` / `Background`, `Cancel`, `Save`. `DialogDescription` names the concrete object/instance where the dialog has one (`formatLineInstanceLabel`, `formatRectangleInstanceLabel`, `formatFixedRangeVolumeProfileInstanceLabel`, `formatAnchoredVwapInstanceLabel`, `rollingVwapInstanceDisplayLabel`), not only the tool kind.
-- **Open/close symmetry.** The header gear (`HeaderIndicatorsMenu.tsx`, `HeaderToolsMenu.tsx` through `ChartObjectListRow`) and the on-chart double click open the *same* dialog through one `ChartObjectSettingsTarget`; `X`, `Esc`, outside click and `Cancel` all close it; focus returns to the control that opened it (`returnFocusId` + `onCloseAutoFocus`). The one documented exception is fixed/semantic Position Markers (`MarketPositionMarkerSettingsDialog.tsx`): their markers own no hit-testable geometry, so the dialog opens from the header gear only and has no on-chart double-click twin (see *Fixed / semantic size exception*). That exception is scoped to objects without geometry — any chart object that *does* own geometry MUST still implement the single shared `ChartObjectSettingsTarget` entry, and the gear + double click MUST NOT diverge.
+- **Open/close symmetry.** The header gear (`HeaderIndicatorsMenu.tsx`, `HeaderToolsMenu.tsx` through `ChartObjectListRow`) and the on-chart double click open the *same* dialog through one `ChartObjectSettingsTarget`; `X`, `Esc`, outside click and `Cancel` all close it; focus returns to the control that opened it (`returnFocusId` + `onCloseAutoFocus`). The documented exception is fixed/semantic objects that own no hit-testable geometry: Position Markers (`MarketPositionMarkerSettingsDialog.tsx`) and Liquidation Event Marks (`LiquidationEventMarksSettingsDialog.tsx`, #292). Those dialogs open from the header gear only and have no on-chart double-click twin (see *Fixed / semantic size exception* and *Fixed / semantic geometry-less data overlays*). The exception is scoped to objects without geometry — any chart object that *does* own geometry MUST still implement the single shared `ChartObjectSettingsTarget` entry, and the gear + double click MUST NOT diverge.
 - **Nested modal controls.** `Select` and other modal dropdowns close only themselves: an in-dialog press must not dismiss the dialog or click through to the control underneath. `DialogContent` handles this once (`isPointInsideDialogPanel`); do not add per-dialog outside-click handlers.
 
 **Draft + Save is mandatory (MUST).** Every chart tool and indicator settings dialog is draft-based — there are no exceptions. All edits stay in a local draft; only `Save` commits, through the existing instance-update → persist path.
@@ -155,7 +158,7 @@ Shared behavior below applies to every drawing tool and to interactable indicato
 | Lock | Object stays visible; MUST NOT be moved, resized or deleted on the chart. Lock is a geometry/ownership guard, so style settings and the header object list stay reachable (`isChartObjectLocked` / `setChartObjectLocked`, and per-instance guards such as `isRectangleInstanceTransformable`, `isLineInstanceTransformable`, `isAnchoredVwapInstanceLocked`); deleting a locked object from the header object list is the deliberate recovery path, the on-chart `Delete`/`Backspace` shortcut is not. The rectangle settings dialog shows and drafts the same `locked` flag; only its `Save` commits through the existing lock update path, while `Cancel`, `X`, `Esc` and outside click discard the draft |
 | Hide | Object stops rendering but is kept in storage, and can be shown, unlocked, re-styled or deleted (`isChartObjectHidden` / `setChartObjectHidden`; FRVP and rolling VWAP use the instance `enabled` flag) |
 
-**Overlay indicators.** An overlay indicator has no geometry of its own, so it participates in single click (selection), double click (settings) and the shared `Esc` / outside-press dismissal, but NOT in drag, resize, handles, on-chart `Delete` or `Lock`. Single click resolves the target through the same `hitTestChartObjectSettingsTarget` as double click and is decided on pointer up (a press that becomes a pan selects nothing); the selection is transient UI state only — it is never persisted and never written back into the object's stored color, opacity, width or style, and it is released on deselect, on press elsewhere, when the object is hidden or removed, and by `Esc`. A press that resolves a drawing, the empty pane or an armed/in-progress drawing gesture releases or never creates the overlay selection. New overlay objects MUST implement this selection plus the double-click settings entry through the shared hit test and pane binding — no second pointer path or selection store.
+**Overlay indicators.** An overlay indicator has no geometry of its own, so it participates in single click (selection), double click (settings) and the shared `Esc` / outside-press dismissal, but NOT in drag, resize, handles, on-chart `Delete` or `Lock`. The deliberate exception is the *fixed / semantic geometry-less data overlay* above: Liquidation Event Marks paint per-event ink that is not hit-testable at all, so it has no selection, halo or on-chart settings path; its gear-only entry is recorded below. Single click resolves the target through the same `hitTestChartObjectSettingsTarget` as double click and is decided on pointer up (a press that becomes a pan selects nothing); the selection is transient UI state only — it is never persisted and never written back into the object's stored color, opacity, width or style, and it is released on deselect, on press elsewhere, when the object is hidden or removed, and by `Esc`. A press that resolves a drawing, the empty pane or an armed/in-progress drawing gesture releases or never creates the overlay selection. New overlay objects MUST implement this selection plus the double-click settings entry through the shared hit test and pane binding — no second pointer path or selection store.
 
 **Keyboard ownership (MUST).** Exactly one panel handles drawing shortcuts at a time — `src/market/rectangleKeyboardScope.ts` (`claimRectangleKeyboardPanel` / `isActiveRectangleKeyboardPanel`). New tools MUST gate their `keydown` handler on the same active-panel check rather than adding an unscoped global listener.
 
@@ -189,6 +192,7 @@ Shared behavior below applies to every drawing tool and to interactable indicato
 | Indicator line styles, per-series time-based VWAP line styles + time-based VWAP band background | `src/marketIndicatorPresentationStorage.ts` | `0xdeck-widget-market-indicator-presentation` | `sanitizeMarketIndicatorPresentation` (flat fields + `series`) + `sanitizeLineChartStrokeStyle`, `sanitizeMarketStyleOpacityPercent` | `src/market/marketIndicatorPresentationApply.ts` |
 | RSI period / overbought / oversold / threshold glow | `src/marketRsiSettingsStorage.ts` | `0xdeck-widget-market-rsi-settings` | `sanitizeRsiSettings` (`src/market/rsi.ts`) | `src/market/rsiChartPane.ts` |
 | Aggregated Liquidations source + pane position | `src/liquidationsSettingsStorage.ts` | `0xdeck-widget-liquidations-settings` | `sanitizeAggregatedLiquidationsSettings` | `src/market/aggregatedLiquidationsChartSeries.ts`, `src/market/aggregatedLiquidationsPaneLayout.ts` |
+| Liquidation Event Marks minimum notional, long/short toggles and label threshold | `src/liquidationEventMarksSettingsStorage.ts` | `0xdeck-widget-liquidation-event-marks-settings` (per panel instance; whole-object visibility is the enabled-indicator set `0xdeck-widget-market-indicators`, not a field in this record) | `sanitizeLiquidationEventMarksSettings` (`src/market/liquidationEventMarksSettings.ts`: thresholds clamp to 1 000–1 000 000 000 USD, label threshold to 0–1 000 000 000, side flags stay boolean) | `src/market/liquidationEventMarksSeriesPrimitive.ts` (paint), `src/market/LiquidationEventMarksSettingsDialog.tsx` (write path) |
 | Live liquidation-level profile long/short color + opacity, max bar width, cumulative-line visibility and symmetric read-out visibility | `src/liquidationLevelsSettingsStorage.ts` | `0xdeck-widget-liquidation-levels-settings` (unchanged key) | `sanitizeLiquidationLevelsSettings` (`src/market/liquidationLevelsSettings.ts`, field-by-field; 0 % opacity is valid, width clamps to 5–100, missing/invalid `showCumulativeLine` / `showSymmetricReadout` ⇒ default `true`) | `src/market/liquidationLevelsSeriesPrimitive.ts` (bars + cumulative line), `src/market/PriceLevelsSettingsDialog.tsx` (write path, liquidation kind only) |
 | Stop Loss Levels color + opacity and max bar width | `src/liquidationLevelsSettingsStorage.ts` | `0xdeck-widget-stop-loss-levels-settings` | same `sanitizeLiquidationLevelsSettings` | same primitive (kind `stop-loss`), same dialog |
 | Take Profit Levels color + opacity and max bar width | `src/liquidationLevelsSettingsStorage.ts` | `0xdeck-widget-take-profit-levels-settings` | same `sanitizeLiquidationLevelsSettings` | same primitive (kind `take-profit`), same dialog |
@@ -603,6 +607,97 @@ verified live schema and provenance are in
   "Hyperliquid only" wording, no socket is opened, and a panel that still has the indicator selected
   shows an explicit unavailable notice instead of drawing foreign data.
 
+## Liquidation event marks (#292, MUST)
+
+`Liquidation Event Marks` is a **fixed / semantic** overlay on the candle pane. It draws **one
+horizontal mark per real Binance USD-M `BTCUSDT` liquidation execution**, at the event's real
+execution price, inside the candle that contains it. It is not Aggregated Liquidations (which
+aggregates a bucket) and not the live liquidation-level profile (which shows resting prices): every
+event is independent, and two events in one candle produce two marks.
+
+- **Source and scope.** Real execution events from the stored `liquidation_events` feed plus the
+  existing `binance.usdm.btcusdt.liquidations` relay. No synthetic, interpolated or fallback marks
+  ever. The object is Binance-only: the indicators menu shows `Liquidation Event Marks · Binance
+  only` and disables it on Hyperliquid; on that exchange the panel opens no socket and starts no
+  walk.
+- **Placement.** The execution price is clamped into the containing candle's own `low…high` band,
+  so a mark is always on the body or the wick and never outside its candle. The candle is resolved
+  from the event's `T` trade time and the chart interval. A mark whose candle is outside the loaded
+  range is not drawn.
+- **Three data channels, one fixed log scale.** Length, thickness and opacity encode the event's USD
+  notional against the **persisted minimum-notional filter**, never against the visible window:
+
+  | Channel | Mapping | Range |
+  |---------|---------|-------|
+  | Length | `barSpacing × (0.25 + 1.25 × min(1, log10(usd / threshold) / 2))`, centred on the candle | ×0.25 at the threshold → ×1.50 at ≥100× |
+  | Thickness | `2 + 2 × min(2, log10(usd / threshold))` CSS px | 2 px at the threshold → 6 px at ≥100× |
+  | Opacity | `0.55 + 0.22 × log10(usd / threshold)`, clamped to 100 % | 55 % at the threshold → 99 % at 100× → 100 % above ≈112× |
+
+  The Issue's table rows state both the explicit formulas and a descriptive thickness range
+  (`2 → 7 px`). The formulas are authoritative and reach 6 px at their own two-decade cap; the
+  module, its tests and the dialog use that resolved range. Do not change the mapping without the
+  user's explicit decision.
+- **Not style controls.** Because length, thickness and opacity *are* the data, this object MUST NOT
+  gain a colour, opacity, width, line-style or fill control — its side pair is the fixed semantic
+  long `#EF4444` / short `#22C55E` from `marketSemanticColors.ts`. The only settings are the filter
+  threshold, the two side toggles and the label threshold; whole-object visibility is the header
+  Indicators toggle (`0xdeck-widget-market-indicators`), not a second `enabled` field.
+- **Filters.** One minimum notional (single threshold, default `$100,000`, editable and persisted);
+  events **below** it are not drawn and an event exactly at it is drawn. Independent long / short
+  visibility toggles. Changing any of these persists the record and repaints the existing buffer: it
+  MUST NOT refetch event history, klines or the viewport.
+- **Hover and pointer target (MUST).** Every mark owns a pointer target of at least
+  **10 px in its shorter dimension**, independent of the painted thickness: at the default 1 m zoom a
+  mark paints as a sub-pixel tick (≈ 0.2 px wide × 2–3 px tall), so a target bound to the paint would
+  only answer within ≈ 2 px of its centre. The visible mark, its encoding and its labels are
+  unchanged by the target. Hover shows the exact notional, side, event time, execution price and the
+  resolved size class / length / thickness / opacity for **every** mark; the readout is the same
+  panel overlay pattern as the price-level and account-fill readouts. Where targets overlap (dense
+  candles, adjacent prices) the **nearest** mark's painted rect wins, and an exact tie keeps the last
+  drawn (top-most) mark — deterministic, never draw-order-dependent for distinct distances. Outside
+  every target the crosshair, the candles and the drawing tools are untouched, and the readout never
+  resolves over the price scale. The panel's cheap event-window pre-filter widens the pointer's
+  candle by ±2/+3 candles **and** by the target's own reach, converting that reach from bars to
+  seconds with the active candle interval (`liquidationEventMarkHitReachBars(barSpacing) ×
+  intervalSeconds`, returned as an epoch-ms window by `liquidationEventMarkPrefilterWindowMs`). Every
+  term is interval-scaled, so the window is a superset of what the hit test accepts and can never
+  discard a mark the target accepts; a bar count used directly as a time offset would widen it by a
+  couple of seconds instead of a couple of candles.
+- **Labels.** The same hover readout above applies to labelled and unlabelled marks alike. A
+  **fixed** persisted label threshold
+  (default `$5,000,000`, `0` labels every drawn mark) decides which marks keep a permanent compact
+  value label — never "the largest few in view", so panning cannot change which marks are labelled.
+  Label placement tries right-above, right-below, left-above and left-below and rejects a slot that
+  overlaps its mark, another mark's rect, any candle body, an already-placed label or the plot edge;
+  when every slot collides the **label** is dropped, never the mark. Labels are suppressed below a
+  6 px bar spacing because a 10 px label cannot be read over narrower candles; hover still covers
+  every mark. Label text uses the chart's theme text colour at 90 % opacity, not a fixed light gray
+  (so the `cream` theme stays legible); collision width is a 6 px-per-character estimate.
+- **History and page budget.** History is paged newest-first through the existing keyset endpoint
+  (`before` / `before_id`, limit ≤ 1 000) while the walk covers the oldest loaded candle, bounded by
+  **12 pages × 1 000 = 12 000 events** (`LIQUIDATION_EVENT_MARKS_HISTORY_MAX_PAGES` /
+  `..._PAGE_LIMIT`). A page-capped window is reported, never silently truncated: the panel shows the
+  range the marks really cover and the settings dialog states the budget. A page-capped record is
+  **terminal for its interval**: a pan inside the reached range, or further back than it, starts no new
+  walk (it would re-read the same newest-first pages), so only an interval change, the indicator being
+  toggled off or a truncated reconnect gap fill starts one. This is a data-completeness limit, not a
+  capability gap.
+- **Live and dedupe.** The existing shared liquidation relay appends events into the same buffer;
+  identity is the relay event id, so a page and a live message draw once. A live event appears
+  without refetching klines or resetting the viewport.
+- **Performance and redraw lifecycle.** `updateAllViews()` is view-only and rebuilds from the current
+  chart state; visible candles are sliced by binary search plus one neighbour each side and events by
+  their trade-time window, so per-paint work is bounded by the visible window, never by the loaded
+  history or the whole buffer. Transforms are recomputed per paint; no coordinate is cached. One
+  `invalidate()` per external change (new event, settings, visibility, attach), no request from a
+  render pass, and `detached()` clears every reference. Disabled means zero work: the panel drops the
+  buffer and the view paints nothing. Evidence:
+  `src/market/liquidationEventMarksSeriesPrimitive.test.ts` (request/draw counting, visible-window
+  bound) and `e2e/liquidation-event-marks-primitive.spec.ts` (real library frames, candle-band
+  geometry, idle quiescence, pan, threshold/toggle repaint, dispose). Hover re-derives the
+  visible-bounded geometry per crosshair move behind a reach-aware event-window pre-filter, the same
+  accepted bounded cost as the #280 profiles.
+
 ## Performance and cost contracts (MUST)
 
 Chart-object cost claims are reviewable only when the counted unit is named. The current inventory,
@@ -720,7 +815,7 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 |----|-----|------------------|--------------------------|
 | P1 | History application derives and writes indicator/instance series even when the object is not rendered (inactive indicator, disabled/hidden instance) | `src/market/applyChartHistorySeries.ts:39-60` writes the candle, 5 EMA and 5 session VWAP levels (21 native `setData` calls) plus every Rolling and Anchored instance, and RSI when its pane exists | Panning back and restoring a deep viewport pay full-series derivation and native updates for objects the user cannot see; measured page and restore cost grows with loaded N — owned by the open history-application task (#264) |
 
-#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object.
+#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object. **#292 adds no row to this table:** its fixed side colours, data-encoded geometry and gear-only settings are recorded exceptions (see *Fixed / semantic geometry-less data overlays* and *Liquidation event marks*), and its 12 000-event history budget is a stated data limit, not a capability gap.
 
 ---
 
@@ -743,12 +838,12 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 | Keyboard ownership | `src/market/rectangleKeyboardScope.ts` |
 | Navigation lock application | `src/market/chartDrawingInteractionMode.ts` |
 | Per-tool interactions | `rectangleInteraction.ts`, `lineInteraction.ts`, `fixedRangeVolumeProfileInteraction.ts`, `anchoredVwapDrawingInteraction.ts` |
-| Settings dialogs | `src/widgetSettings/LineStyleDialog.tsx`, `RectangleFillStyleDialog.tsx`, `MarketIndicatorStyleDialog.tsx`, `FixedRangeVolumeProfileSettingsDialog.tsx`, `CandleColorsDialog.tsx`, `src/market/RollingVwapSettingsDialog.tsx`, `src/market/RollingVwapDistanceSettingsDialog.tsx`, `src/market/AnchoredVwapSettingsDialog.tsx`, `src/market/AggregatedLiquidationsSettingsDialog.tsx`, `src/market/LiquidationLevelsSettingsDialog.tsx`, `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx`, `src/components/ui/dialog.tsx` |
+| Settings dialogs | `src/widgetSettings/LineStyleDialog.tsx`, `RectangleFillStyleDialog.tsx`, `MarketIndicatorStyleDialog.tsx`, `FixedRangeVolumeProfileSettingsDialog.tsx`, `CandleColorsDialog.tsx`, `src/market/RollingVwapSettingsDialog.tsx`, `src/market/RollingVwapDistanceSettingsDialog.tsx`, `src/market/AnchoredVwapSettingsDialog.tsx`, `src/market/AggregatedLiquidationsSettingsDialog.tsx`, `src/market/LiquidationLevelsSettingsDialog.tsx`, `src/market/LiquidationEventMarksSettingsDialog.tsx`, `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx`, `src/components/ui/dialog.tsx` |
 | Dialog width/spacing + non-blackout overlay | `src/widgetSettings/chartSettingsDialogLayout.ts` (`CHART_SETTINGS_DIALOG_CONTENT_CLASS`, `CHART_SETTINGS_DIALOG_OVERLAY_CLASS`, `CHART_SETTINGS_DIALOG_BODY_CLASS`) |
-| Dialog draft/diff/sanitize logic | `src/widgetSettings/lineStyleDraft.ts`, `rectangleFillStyleDraft.ts`, `marketIndicatorStyleDraft.ts`, `fixedRangeVolumeProfileSettingsDraft.ts`, `src/market/aggregatedLiquidationsSettingsDraft.ts` |
+| Dialog draft/diff/sanitize logic | `src/widgetSettings/lineStyleDraft.ts`, `rectangleFillStyleDraft.ts`, `marketIndicatorStyleDraft.ts`, `fixedRangeVolumeProfileSettingsDraft.ts`, `src/market/aggregatedLiquidationsSettingsDraft.ts`, `src/market/liquidationEventMarksSettingsDraft.ts` |
 | Global candle appearance preference | `src/market/candleColors.ts`, `src/market/useCandleColors.ts`, `src/AppearanceMenu.tsx`, `src/widgetSettings/CandleColorsDialog.tsx` |
-| Redraw-request lifecycle tests (unit: `requestUpdate` calls + canvas draws) | `src/market/sessionVwapBandSeriesPrimitive.test.ts`, `src/market/anchoredVwapBandFillSeriesPrimitive.test.ts`, `src/market/lineSeriesPrimitive.test.ts`, `src/market/rectangleSeriesPrimitive.test.ts`, `src/market/fixedRangeVolumeProfileSeriesPrimitive.test.ts` |
+| Redraw-request lifecycle tests (unit: `requestUpdate` calls + canvas draws) | `src/market/sessionVwapBandSeriesPrimitive.test.ts`, `src/market/anchoredVwapBandFillSeriesPrimitive.test.ts`, `src/market/lineSeriesPrimitive.test.ts`, `src/market/rectangleSeriesPrimitive.test.ts`, `src/market/fixedRangeVolumeProfileSeriesPrimitive.test.ts`, `src/market/liquidationEventMarksSeriesPrimitive.test.ts` |
 | Live feed sharing (one socket per page, ordered decode, ref-count) | `src/market/liquidationLevelsFeed.ts` (liquidation), `src/market/tpslLevelsFeed.ts` (both trigger-order channels), `src/market/liquidationLevelsStreamClient.ts`, `src/market/liquidationLevelsProtocol.ts` |
 | Price-indexed profile geometry + hit test | `src/market/liquidationLevelsIndex.ts`, `src/market/liquidationLevelsProfileGeometry.ts` |
 | Profile kinds, labels, storage keys, paint/hit order | `src/market/priceLevelsKind.ts` |
-| Painted-frame coverage (real library: rAF + real canvas fills) | [e2e/anchored-vwap-redraw.spec.ts](../e2e/anchored-vwap-redraw.spec.ts), [e2e/vwap-band-fill.spec.ts](../e2e/vwap-band-fill.spec.ts), [e2e/fixtures/anchored-vwap-redraw.ts](../e2e/fixtures/anchored-vwap-redraw.ts), [e2e/fixtures/vwap-band-fill.ts](../e2e/fixtures/vwap-band-fill.ts) |
+| Painted-frame coverage (real library: rAF + real canvas fills) | [e2e/anchored-vwap-redraw.spec.ts](../e2e/anchored-vwap-redraw.spec.ts), [e2e/vwap-band-fill.spec.ts](../e2e/vwap-band-fill.spec.ts), [e2e/fixtures/anchored-vwap-redraw.ts](../e2e/fixtures/anchored-vwap-redraw.ts), [e2e/fixtures/vwap-band-fill.ts](../e2e/fixtures/vwap-band-fill.ts), [e2e/liquidation-event-marks-primitive.spec.ts](../e2e/liquidation-event-marks-primitive.spec.ts) |

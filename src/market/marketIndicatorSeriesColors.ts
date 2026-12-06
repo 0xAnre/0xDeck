@@ -119,6 +119,7 @@ export function readMarketIndicatorSeriesLineWidths(
     case 'liquidation-levels':
     case 'stop-loss-levels':
     case 'take-profit-levels':
+    case 'liquidation-event-marks':
       return []
     default: {
       const unreachable: never = indicatorId
@@ -163,6 +164,7 @@ export function readMarketIndicatorSeriesLineStyles(
     case 'liquidation-levels':
     case 'stop-loss-levels':
     case 'take-profit-levels':
+    case 'liquidation-event-marks':
       return []
     default: {
       const unreachable: never = indicatorId
@@ -207,6 +209,7 @@ export function readMarketIndicatorSeriesColors(
     case 'liquidation-levels':
     case 'stop-loss-levels':
     case 'take-profit-levels':
+    case 'liquidation-event-marks':
       return []
     default: {
       const unreachable: never = indicatorId
