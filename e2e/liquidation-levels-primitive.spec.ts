@@ -12,6 +12,12 @@ import { expect, test, type Page } from '@playwright/test'
  */
 
 type Fill = { style: string; x: number; y: number; w: number; h: number }
+type LineStroke = {
+  style: string
+  lineWidthCss: number
+  lineWidthBitmap: number
+  points: Array<{ x: number; y: number }>
+}
 type Stats = {
   requestUpdates: number
   viewUpdates: number
@@ -29,6 +35,9 @@ type Stats = {
   lastFrameTexts: number
   lastFrameText: string | null
   lastFrameFillXMax: number
+  lineStrokes: number
+  markerStrokes: number
+  lineWidthCss: number
   profile: { height: number; top: number | null; bottom: number | null } | null
   candlePaneIndex: number
   paneCount: number
@@ -38,6 +47,29 @@ const GREEN = 'rgba(34, 197, 94, 0.6)'
 const RED = 'rgba(239, 68, 68, 0.6)'
 // Rows the fixture seeds: price 108 + 4 * i, size (i % 2 === 0 ? i + 1 : -(i + 1)).
 const PRICES = [108, 112, 116, 120, 124]
+
+/**
+ * A deterministic cumulative book with both sides and a spot between them.
+ * 108 / 112 are longs below spot, 120 / 124 shorts above it; 40 / 300 sit
+ * outside the candle price band, so a book-wide scale would leave the outermost
+ * *visible* point short of the fixed width allowance.
+ */
+const CUMULATIVE_BOOK: Array<[string, number, number]> = [
+  ['long-far', 40, 5],
+  ['long-108', 108, 1],
+  ['long-112', 112, 2],
+  ['short-120', 120, -3],
+  ['short-124', 124, -4],
+  ['short-far', 300, -6],
+]
+const SPOT = 116
+/** Cumulative line extent as a share of the plot width (the documented 60 %). */
+const ALLOWANCE = 0.6
+
+const isGreen = (stroke: LineStroke): boolean =>
+  /22c55e|34,\s?197,\s?94/i.test(stroke.style)
+const isRed = (stroke: LineStroke): boolean =>
+  /ef4444|239,\s?68,\s?68/i.test(stroke.style)
 
 async function openHarness(page: Page): Promise<void> {
   await page.goto('/e2e/fixtures/liquidation-levels-primitive.html')
@@ -91,6 +123,29 @@ async function reset(page: Page): Promise<void> {
   await page.evaluate(() => window.__liquidationLevelsHarness.resetCounters())
 }
 
+/**
+ * Seed the cumulative book and spot, capture the painted frame, then start
+ * counting from a clean slate (the reset also clears recorded ink).
+ */
+async function seedCumulative(
+  page: Page,
+): Promise<{ stats: Stats; strokes: LineStroke[] }> {
+  await page.evaluate(
+    ({ book, spot }) => {
+      window.__liquidationLevelsHarness.replaceBook(book)
+      window.__liquidationLevelsHarness.setSpot(spot)
+    },
+    { book: CUMULATIVE_BOOK, spot: SPOT },
+  )
+  await paint(page)
+  const painted = await stats(page)
+  const strokes = await page.evaluate(() =>
+    window.__liquidationLevelsHarness.lastFrameLineStrokes(),
+  )
+  await reset(page)
+  return { stats: painted, strokes }
+}
+
 function expectRightAligned(bars: Fill[], plotWidth: number): void {
   expect(bars.length).toBeGreaterThan(0)
   for (const bar of bars) {
@@ -98,6 +153,186 @@ function expectRightAligned(bars: Fill[], plotWidth: number): void {
     expect(bar.w).toBeGreaterThan(0)
   }
 }
+
+test.describe('liquidation level primitive — cumulative line', () => {
+  test.beforeEach(async ({ page }) => {
+    await openHarness(page)
+    await create(page)
+  })
+
+  test('paints both sides from the axis to the visible-band allowance', async ({
+    page,
+  }) => {
+    const { stats: seeded, strokes } = await seedCumulative(page)
+    // Two lines and no marker: nothing is hovered.
+    expect(strokes.length).toBe(2)
+    const long = strokes.find(isGreen)
+    const short = strokes.find(isRed)
+    expect(long, 'a long cumulative line').toBeTruthy()
+    expect(short, 'a short cumulative line').toBeTruthy()
+
+    const plotWidth = seeded.plotWidthCss
+    const allowance = plotWidth * ALLOWANCE
+    const ys = await page.evaluate(
+      (prices) =>
+        prices.map((price) => window.__liquidationLevelsHarness.priceToY(price)),
+      [108, 124, SPOT],
+    )
+    const [outerLongY, outerShortY, spotY] = ys
+
+    // Spot in the middle of the band: three points per side (zero at spot, the
+    // two visible levels).
+    expect(long?.points.length).toBe(3)
+    expect(short?.points.length).toBe(3)
+
+    // Long: zero on the axis at spot, then the nearest level, then the
+    // outermost visible level at exactly the fixed allowance.
+    expect(Math.abs((long?.points[0].x ?? 0) - plotWidth)).toBeLessThanOrEqual(1)
+    expect(Math.abs((long?.points[0].y ?? 0) - (spotY ?? 0))).toBeLessThanOrEqual(1)
+    expect(
+      Math.abs((long?.points[2].x ?? 0) - (plotWidth - allowance)),
+    ).toBeLessThanOrEqual(1)
+    expect(Math.abs((long?.points[2].y ?? 0) - (outerLongY ?? 0))).toBeLessThanOrEqual(1)
+    // The book-wide total is larger than the visible band's, so a book-wide
+    // scale would leave this point well short of the allowance.
+    expect(Math.abs((long?.points[2].x ?? 0) - plotWidth)).toBeGreaterThan(allowance / 2)
+
+    // Short: the mirror image above spot.
+    expect(
+      Math.abs((short?.points[0].x ?? 0) - (plotWidth - allowance)),
+    ).toBeLessThanOrEqual(1)
+    expect(Math.abs((short?.points[0].y ?? 0) - (outerShortY ?? 0))).toBeLessThanOrEqual(1)
+    expect(Math.abs((short?.points[2].x ?? 0) - plotWidth)).toBeLessThanOrEqual(1)
+    expect(Math.abs((short?.points[2].y ?? 0) - (spotY ?? 0))).toBeLessThanOrEqual(1)
+
+    // One CSS pixel stroke on both sides.
+    for (const stroke of strokes) expect(stroke.lineWidthCss).toBe(1)
+  })
+
+  test('draws no line, no marker and requests nothing on hover when the line is off', async ({
+    page,
+  }) => {
+    await seedCumulative(page)
+    await page.evaluate(() =>
+      window.__liquidationLevelsHarness.setSettings({ showCumulativeLine: false }),
+    )
+    await paint(page)
+    await reset(page)
+
+    // The panel would not request a repaint for this hover; neither does the
+    // harness (it uses the panel's own predicate).
+    await page.evaluate(() => window.__liquidationLevelsHarness.hover(120))
+    await paint(page)
+    const hovered = await stats(page)
+    expect(hovered.requestUpdates).toBe(0)
+    expect(hovered.lineStrokes).toBe(0)
+    expect(hovered.markerStrokes).toBe(0)
+
+    // Force a library repaint: the histogram is untouched, the line stays off.
+    await page.evaluate(() => window.__liquidationLevelsHarness.panLogical(10.5, 80.5))
+    await paint(page)
+    const repainted = await stats(page)
+    expect(repainted.greenFills + repainted.redFills).toBeGreaterThan(0)
+    expect(repainted.lineStrokes).toBe(0)
+    expect(repainted.markerStrokes).toBe(0)
+  })
+
+  test('keeps the line but drops the marker and the hover request with the read-out off', async ({
+    page,
+  }) => {
+    await seedCumulative(page)
+    await page.evaluate(() =>
+      window.__liquidationLevelsHarness.setSettings({ showSymmetricReadout: false }),
+    )
+    await paint(page)
+    await reset(page)
+
+    await page.evaluate(() => window.__liquidationLevelsHarness.hover(120))
+    await paint(page)
+    const hovered = await stats(page)
+    expect(hovered.requestUpdates).toBe(0)
+
+    await page.evaluate(() => window.__liquidationLevelsHarness.panLogical(10.5, 80.5))
+    await paint(page)
+    const repainted = await stats(page)
+    expect(repainted.lineStrokes).toBe(2)
+    expect(repainted.markerStrokes).toBe(0)
+  })
+
+  test('marks the paired level only while it is inside the visible band', async ({
+    page,
+  }) => {
+    const seeded = await seedCumulative(page)
+    await page.evaluate(() => window.__liquidationLevelsHarness.hover(120))
+    await paint(page)
+    const inside = await stats(page)
+    expect(inside.requestUpdates).toBe(1)
+    expect(inside.markerStrokes).toBe(1)
+    const marker = await page.evaluate(() =>
+      window.__liquidationLevelsHarness
+        .lastFrameLineStrokes()
+        .filter(
+          (stroke) => stroke.points.length === 2 && stroke.points[0].y === stroke.points[1].y,
+        ),
+    )
+    const markerY = await page.evaluate(
+      (price) => window.__liquidationLevelsHarness.priceToY(price),
+      120,
+    )
+    expect(Math.abs((marker[0]?.points[0].y ?? -1) - (markerY ?? 0))).toBeLessThanOrEqual(1)
+    // A 10 CSS px tick ending on the axis.
+    expect(
+      Math.abs((marker[0]?.points[1].x ?? 0) - inside.plotWidthCss),
+    ).toBeLessThanOrEqual(1)
+    expect(
+      Math.abs((marker[0]?.points[0].x ?? 0) - (inside.plotWidthCss - 10)),
+    ).toBeLessThanOrEqual(1)
+
+    // Outside the visible band: one request (the pair changed), no mark.
+    const outside = (seeded.stats.profile?.top ?? 0) + 5
+    await reset(page)
+    await page.evaluate(
+      (price) => window.__liquidationLevelsHarness.hover(price),
+      outside,
+    )
+    await paint(page)
+    const offBand = await stats(page)
+    expect(offBand.requestUpdates).toBe(1)
+    expect(offBand.lineStrokes).toBe(2)
+    expect(offBand.markerStrokes).toBe(0)
+  })
+
+  test('stays quiescent at idle with the line on', async ({ page }) => {
+    await seedCumulative(page)
+    await idleFrames(page, 30)
+    const idle = await stats(page)
+    expect(idle.requestUpdates).toBe(0)
+    expect(idle.viewUpdates).toBe(0)
+    expect(idle.fillCount).toBe(0)
+    expect(idle.lineStrokes).toBe(0)
+  })
+
+  test('dispose stops scheduling and painting the line', async ({ page }) => {
+    await seedCumulative(page)
+    await page.evaluate(() => window.__liquidationLevelsHarness.dispose())
+    await reset(page)
+    await page.evaluate(() => {
+      const harness = window.__liquidationLevelsHarness
+      harness.replaceBook([
+        ['long', 110, 2],
+        ['short', 130, -2],
+      ])
+      harness.setSpot(120)
+      harness.hover(130)
+      harness.panLogical(5.5, 60.5)
+    })
+    await paint(page)
+    const detached = await stats(page)
+    expect(detached.requestUpdates).toBe(0)
+    expect(detached.lineStrokes).toBe(0)
+    expect(detached.fillCount).toBe(0)
+  })
+})
 
 test.describe('liquidation level primitive — DPR 1', () => {
   test.beforeEach(async ({ page }) => {

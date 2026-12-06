@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 
 import {
   DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
+  liquidationLevelsPaintsPairedMarker,
   liquidationLevelsSettingsEqual,
   sanitizeLiquidationLevelsMaxWidthPercent,
   sanitizeLiquidationLevelsSettings,
@@ -55,6 +56,8 @@ describe('liquidation level profile settings', () => {
       shortColor: '#EF4444',
       shortOpacityPercent: 60,
       maxWidthPercent: 25,
+      showCumulativeLine: true,
+      showSymmetricReadout: true,
     })
   })
 
@@ -72,6 +75,27 @@ describe('liquidation level profile settings', () => {
     assert.equal(sanitized.shortColor, '#123456')
     assert.equal(sanitized.shortOpacityPercent, 100)
     assert.equal(sanitized.maxWidthPercent, 100)
+    // New boolean toggles default on, but an explicit false is a valid value.
+    assert.equal(sanitized.showCumulativeLine, true)
+    assert.equal(sanitized.showSymmetricReadout, true)
+    const off = sanitizeLiquidationLevelsSettings({
+      showCumulativeLine: false,
+      showSymmetricReadout: false,
+    })
+    assert.equal(off.showCumulativeLine, false)
+    assert.equal(off.showSymmetricReadout, false)
+    const invalid = sanitizeLiquidationLevelsSettings({
+      showCumulativeLine: 'yes',
+      showSymmetricReadout: 0,
+    })
+    assert.equal(
+      invalid.showCumulativeLine,
+      DEFAULT_LIQUIDATION_LEVELS_SETTINGS.showCumulativeLine,
+    )
+    assert.equal(
+      invalid.showSymmetricReadout,
+      DEFAULT_LIQUIDATION_LEVELS_SETTINGS.showSymmetricReadout,
+    )
   })
 
   it('clamps the bar extent to the supported range', () => {
@@ -96,6 +120,28 @@ describe('liquidation level profile settings', () => {
     )
   })
 
+  it('paints a paired marker only when both hover-dependent toggles are on', () => {
+    const base = DEFAULT_LIQUIDATION_LEVELS_SETTINGS
+    // Zero extra work on hover in the other three states.
+    assert.equal(liquidationLevelsPaintsPairedMarker(base), true)
+    assert.equal(
+      liquidationLevelsPaintsPairedMarker({ ...base, showCumulativeLine: false }),
+      false,
+    )
+    assert.equal(
+      liquidationLevelsPaintsPairedMarker({ ...base, showSymmetricReadout: false }),
+      false,
+    )
+    assert.equal(
+      liquidationLevelsPaintsPairedMarker({
+        ...base,
+        showCumulativeLine: false,
+        showSymmetricReadout: false,
+      }),
+      false,
+    )
+  })
+
   it('compares whole records for change detection', () => {
     assert.ok(
       liquidationLevelsSettingsEqual(
@@ -107,6 +153,18 @@ describe('liquidation level profile settings', () => {
       !liquidationLevelsSettingsEqual(DEFAULT_LIQUIDATION_LEVELS_SETTINGS, {
         ...DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
         maxWidthPercent: 30,
+      }),
+    )
+    assert.ok(
+      !liquidationLevelsSettingsEqual(DEFAULT_LIQUIDATION_LEVELS_SETTINGS, {
+        ...DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
+        showCumulativeLine: false,
+      }),
+    )
+    assert.ok(
+      !liquidationLevelsSettingsEqual(DEFAULT_LIQUIDATION_LEVELS_SETTINGS, {
+        ...DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
+        showSymmetricReadout: false,
       }),
     )
   })
@@ -126,6 +184,20 @@ describe('liquidation level profile settings storage', () => {
     assert.equal(loadWidgetLiquidationLevelsSettings('chart-a1').longColor, '#00FF00')
     assert.equal(loadWidgetLiquidationLevelsSettings('chart-a1').maxWidthPercent, 50)
     assert.equal(loadWidgetLiquidationLevelsSettings('chart-b2').shortOpacityPercent, 10)
+    // New toggles round-trip through the same key and record.
+    saveWidgetLiquidationLevelsSettings('chart-c3', {
+      ...DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
+      showCumulativeLine: false,
+      showSymmetricReadout: false,
+    })
+    assert.deepEqual(
+      loadWidgetLiquidationLevelsSettings('chart-c3'),
+      {
+        ...DEFAULT_LIQUIDATION_LEVELS_SETTINGS,
+        showCumulativeLine: false,
+        showSymmetricReadout: false,
+      },
+    )
     assert.deepEqual(
       loadWidgetLiquidationLevelsSettings('chart-unknown'),
       DEFAULT_LIQUIDATION_LEVELS_SETTINGS,

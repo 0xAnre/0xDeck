@@ -37,6 +37,14 @@ export interface LiquidationLevelsProfileRow {
   long: number
   /** Absolute open size of short positions at this row. */
   short: number
+  /**
+   * Long notional at this row in USD (`|size| × liquidation price`), used only
+   * by the cumulative line. The histogram still uses `long`/`longFraction`, so
+   * its scale is unchanged.
+   */
+  longUsd: number
+  /** Short notional at this row in USD (`|size| × liquidation price`). */
+  shortUsd: number
   /** Positions behind this row. */
   count: number
   /** `long / domain`, so the renderer can size the bar in its own pixels. */
@@ -116,7 +124,13 @@ export function buildLiquidationLevelsProfile(
   const rowHeight = paneHeight / rowCount
   const span = high - low
 
-  const buckets: Array<{ long: number; short: number; count: number }> = []
+  const buckets: Array<{
+    long: number
+    short: number
+    longUsd: number
+    shortUsd: number
+    count: number
+  }> = []
   let domain = 0
   let totalLong = 0
   let totalShort = 0
@@ -131,15 +145,21 @@ export function buildLiquidationLevelsProfile(
     const row = resolveLiquidationLevelsRow(position.price, high, span, rowCount)
     let bucket = buckets[row]
     if (!bucket) {
-      bucket = { long: 0, short: 0, count: 0 }
+      bucket = { long: 0, short: 0, longUsd: 0, shortUsd: 0, count: 0 }
       buckets[row] = bucket
     }
     const magnitude = Math.abs(position.size)
+    // USD notional is derived from the same row and the same price, never from
+    // a second feed. A non-positive price contributes no USD value but still
+    // paints its bar.
+    const usd = position.price > 0 ? magnitude * position.price : 0
     if (position.size > 0) {
       bucket.long += magnitude
+      bucket.longUsd += usd
       totalLong += magnitude
     } else {
       bucket.short += magnitude
+      bucket.shortUsd += usd
       totalShort += magnitude
     }
     bucket.count += 1
@@ -162,6 +182,8 @@ export function buildLiquidationLevelsProfile(
       priceLow,
       long: bucket.long,
       short: bucket.short,
+      longUsd: bucket.longUsd,
+      shortUsd: bucket.shortUsd,
       count: bucket.count,
       longFraction: domain > 0 ? bucket.long / domain : 0,
       shortFraction: domain > 0 ? bucket.short / domain : 0,
