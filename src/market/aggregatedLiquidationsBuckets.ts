@@ -103,6 +103,12 @@ export type AggregatedLiquidationsBucketQuery = {
 export type AggregatedLiquidationsBucketsState =
   AggregatedLiquidationsBucketQuery & {
     buckets: AggregatedLiquidationBucket[]
+    /**
+     * Wall-clock time (ms) this array applied, or `null` when no response for
+     * this query has succeeded yet. Presentation only: it feeds the pane label's
+     * `LIVE` / `STALE` age, never the request, the window or the bar data.
+     */
+    loadedAt: number | null
   }
 
 export class AggregatedLiquidationsBucketsClientError extends Error {
@@ -343,7 +349,7 @@ export function nextAggregatedLiquidationsBucketsAfterError(
   ) {
     return current
   }
-  return { ...query, buckets: [] }
+  return { ...query, buckets: [], loadedAt: null }
 }
 
 /**

@@ -17,6 +17,7 @@ import {
 } from './marketStylePalette.ts'
 import type { AggregatedLiquidationBucket } from './aggregatedLiquidations.ts'
 import type { AggregatedLiquidationsPosition } from './aggregatedLiquidationsSettings.ts'
+import { paintPaneStatusLabel, type PaneStatusLabel } from './paneStatusLabel.ts'
 import {
   AGGREGATED_LIQUIDATIONS_PANE_HEIGHT_PX,
   resolveAggregatedLiquidationsPaneLayout,
@@ -36,6 +37,12 @@ type OverlayContext = {
   buckets: readonly AggregatedLiquidationBucket[]
   /** Transient overlay-indicator selection (gap G3); never persisted. */
   selected: boolean
+  /**
+   * Pane label (title · data source · feed status), read per paint. The pane has
+   * no native series text, so this is what states that the bars are Binance data
+   * on a Hyperliquid chart with the Indicators menu closed (Issue #306).
+   */
+  label: () => PaneStatusLabel
 }
 
 /** Pane-scoped selection rim for the Aggregated Liquidations overlay. */
@@ -48,10 +55,16 @@ export const AGGREGATED_LIQUIDATIONS_SELECTION_RIM_WIDTH_PX = 1
 class AggregatedLiquidationsRenderer implements IPrimitivePaneRenderer {
   private readonly _models: readonly AggregatedLiquidationBarModel[]
   private readonly _selected: boolean
+  private readonly _label: PaneStatusLabel
 
-  constructor(models: readonly AggregatedLiquidationBarModel[], selected: boolean) {
+  constructor(
+    models: readonly AggregatedLiquidationBarModel[],
+    selected: boolean,
+    label: PaneStatusLabel,
+  ) {
     this._models = models
     this._selected = selected
+    this._label = label
   }
 
   draw(target: CanvasRenderingTarget2D): void {
@@ -91,6 +104,19 @@ class AggregatedLiquidationsRenderer implements IPrimitivePaneRenderer {
           bitmapSize.height - 2 * inset * verticalPixelRatio,
         )
       }
+
+      // Pane chrome: the same painter, font, insets, alignment and tone colours
+      // the price-level profiles use, so the chart body states its data source
+      // on every pane instead of only in the Indicators menu. Painted last (over
+      // the bars) and always, because an empty window must still read as a live
+      // pane with nothing to draw rather than as a disabled indicator.
+      paintPaneStatusLabel({
+        context,
+        horizontalPixelRatio,
+        verticalPixelRatio,
+        bitmapWidth: bitmapSize.width,
+        label: this._label,
+      })
 
       context.restore()
     })
@@ -149,9 +175,8 @@ class AggregatedLiquidationsPaneView implements IPrimitivePaneView {
   }
 
   renderer(): IPrimitivePaneRenderer | null {
-    const selected = this._getContext().selected
-    if (this._models.length === 0 && !selected) return null
-    return new AggregatedLiquidationsRenderer(this._models, selected)
+    const { selected, label } = this._getContext()
+    return new AggregatedLiquidationsRenderer(this._models, selected, label())
   }
 }
 
@@ -159,7 +184,7 @@ export class AggregatedLiquidationsSeriesPrimitive implements ISeriesPrimitive<T
   private _chart: IChartApi | null = null
   private _series: ISeriesApi<SeriesType, Time> | null = null
   private _requestUpdate: (() => void) | null = null
-  private _getContext: () => OverlayContext = () => ({ buckets: [], selected: false })
+  private _getContext: () => OverlayContext
   private readonly _view: AggregatedLiquidationsPaneView
 
   constructor(getContext: () => OverlayContext) {
@@ -230,6 +255,11 @@ export type AggregatedLiquidationsChartOverlay = {
 export function createAggregatedLiquidationsChartOverlay(
   chart: IChartApi,
   position: AggregatedLiquidationsPosition,
+  /**
+   * Pane label source. Read on every paint, so a chart exchange or interval
+   * change never leaves a stale source or status on the pane.
+   */
+  getLabel: () => PaneStatusLabel,
 ): AggregatedLiquidationsChartOverlay {
   const series = chart.addSeries(
     HistogramSeries,
@@ -247,7 +277,7 @@ export function createAggregatedLiquidationsChartOverlay(
     chart.panes().length,
   )
 
-  const context: OverlayContext = { buckets: [], selected: false }
+  const context: OverlayContext = { buckets: [], selected: false, label: getLabel }
   const primitive = new AggregatedLiquidationsSeriesPrimitive(() => context)
   series.attachPrimitive(primitive)
   // Pane double-click / empty-space handling resolves this pane by series

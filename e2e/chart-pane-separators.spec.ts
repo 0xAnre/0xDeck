@@ -339,7 +339,9 @@ test('indicator panes hide the separator line and keep hover, selection and resi
   // Stacking still works and persists: move the liquidations pane to Top and
   // reload; the first pane is the 88 px liquidations pane again.
   await page.locator(`#${PANEL_ID}-indicators`).click()
-  await page.getByRole('menuitem', { name: 'Aggregated Liquidations settings' }).click()
+  await page
+    .getByRole('menuitem', { name: 'Aggregated Liquidations · Binance data settings' })
+    .click()
   const dialog = page.getByRole('dialog', { name: 'Aggregated Liquidations settings' })
   await expect(dialog).toBeVisible()
   await dialog.getByRole('radio', { name: 'Top' }).click()
