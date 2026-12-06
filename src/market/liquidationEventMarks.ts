@@ -637,12 +637,19 @@ export function liquidationEventMarkHitReachBars(
  * interval, which is what this helper does; a bar count used directly as a time
  * offset widens the window by a couple of seconds instead of a couple of candles
  * and silently drops marks the 10 px target still accepts. The ±2/+3-candle
- * slack and the one-interval tail are candle counts for the same reason, so the
- * whole window is interval-scaled.
+ * slack and the one-interval tail are candle counts to keep the whole window in
+ * one unit. That is a superset margin, not a correctness requirement: seconds
+ * would still cover the target at every measured bar spacing (from 8 px up the
+ * reach is one bar). The uniform unit also keeps the window valid if the
+ * reference time ever stops being a candle open, e.g. an interpolated crosshair
+ * time.
  *
  * The window is deliberately a superset of everything the hit test can accept:
- * the pointer may sit half a bar either side of the candle whose time it reports,
- * and the target reaches `reachBars` bars away from the mark's own column.
+ * `lightweight-charts` derives the reported candle with `coordinateToTime` →
+ * `ceil(coordinateToFloatIndex(x))`, so it snaps forward — the pointer sits
+ * between zero and one bar before the candle whose time it reports, never after
+ * it — and the ±2/+3-candle slack covers that with margin. The target reaches
+ * `reachBars` bars away from the mark's own column.
  *
  * An unusable interval or reference time collapses to an empty window
  * (`toMs <= fromMs`), so the caller clears the readout instead of slicing.

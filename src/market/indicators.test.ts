@@ -6,7 +6,6 @@ import {
   indicatorContextLevel,
   indicatorExchangeRequirement,
   indicatorExchangeRequirementLabel,
-  indicatorExchangeRequirementLabel,
   isIndicatorSupportedOnExchange,
   isIndicatorSupportedOnInterval,
   isMarketIndicatorId,

@@ -531,8 +531,9 @@ function panelPrefilter(
   const spacing = options.barSpacing ?? PREFILTER_BAR_SPACING
   const interval = options.intervalSeconds ?? MINUTE
   const rawTime = T0 + ((pointerX - PLOT_LEFT) / spacing) * interval
-  // The library reports the bar under the pointer, not its continuous time.
-  const referenceTimeSeconds = T0 + Math.round((rawTime - T0) / interval) * interval
+  // `coordinateToTime` reports `ceil(coordinateToFloatIndex(x))`, so the candle
+  // under the pointer snaps forward; model the library with `Math.ceil`.
+  const referenceTimeSeconds = T0 + Math.ceil((rawTime - T0) / interval) * interval
   if (options.legacy === true) {
     const reachBars = liquidationEventMarkHitReachBars(spacing)
     return sliceLiquidationEventMarkEvents(

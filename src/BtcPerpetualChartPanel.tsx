@@ -351,7 +351,16 @@ import {
 } from '@/market/mergeCandleHistoryBuffer'
 import { parseMarketCandlePayload } from '@/market/parseMarketCandle'
 import { candleIntervalDurationSeconds } from '@/market/candleIntervalDuration'
-import { filterAggregatedLiquidationBucketsToCandles } from '@/market/aggregatedLiquidations'
+import {
+  AGGREGATED_LIQUIDATIONS_CHANNEL,
+  filterAggregatedLiquidationBucketsToCandles,
+  parseAggregatedLiquidationEvent,
+  type AggregatedLiquidationEvent,
+} from '@/market/aggregatedLiquidations'
+import {
+  AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
+  fillAggregatedLiquidationsGap,
+} from '@/market/aggregatedLiquidationsHistory'
 import {
   AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS,
   buildAggregatedLiquidationsBucketRequest,
@@ -493,6 +502,10 @@ import {
   candleWindowOf,
   type CandleWindow,
 } from '@/market/candleWindow.ts'
+import {
+  shouldStartLiquidationsWalk,
+  type LiquidationsWalkCoverage,
+} from '@/market/liquidationsCoverage.ts'
 import { WidgetDataStateView } from '@/widgets/components/WidgetDataStateView'
 import type { WidgetDataNotReadyState } from '@/widgets/data/types'
 import type { WidgetInstanceProps } from '@/widgets/registry/types'
