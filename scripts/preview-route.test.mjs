@@ -7,16 +7,20 @@
  *
  * The fixture is the live file (`OXDECK_CADDYFILE`, default `/etc/caddy/Caddyfile`), so the
  * tests need read access to it (run as root on the VPS) and the `caddy` binary on PATH.
+ * The `--dir` symlink-confinement test points `OXDECK_PREVIEW_ROOT` at a throwaway root
+ * under `/tmp`, so nothing is ever written into `/srv/0xdeck-previews`.
  *
  *   npm run test:preview-route
  */
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 
 const SCRIPT = path.join(import.meta.dirname, 'preview-route.mjs')
 const CADDYFILE = process.env.OXDECK_CADDYFILE ?? '/etc/caddy/Caddyfile'
@@ -42,6 +46,12 @@ const PR = {
   locked: 9007,
 }
 
+// Fixture-native routes: the live file already publishes these, so they are what a real
+// retirement edits (the reviewer removed 285/287/296/309 from a copy of the live file).
+const FIXTURE_STATIC_PRS = [285, 296, 309]
+/** The one fixture-native PR that also has an `@pr<N>_api` preview-backend block. */
+const API_PR = 287
+
 // Every PR number these tests edit must be absent from the fixture, otherwise "add" would
 // (correctly) refuse and the failure would look like a helper bug.
 for (const pr of [PR.a, PR.b, PR.c, PR.other, PR.repoint, PR.high, PR.locked]) {
@@ -49,6 +59,17 @@ for (const pr of [PR.a, PR.b, PR.c, PR.other, PR.repoint, PR.high, PR.locked]) {
   if (pattern.test(FIXTURE)) {
     throw new Error(`fixture already publishes a route for pr ${pr}; choose another throwaway number`)
   }
+}
+
+// The retirement regressions below need the real shapes, so drift in the live file fails
+// loudly here instead of quietly shrinking the suite.
+for (const pr of [...FIXTURE_STATIC_PRS, API_PR]) {
+  if (!new RegExp(`^\\s*@pr${pr}\\s+path\\s+/previews/pr-${pr}/\\*\\s*$`, 'm').test(FIXTURE)) {
+    throw new Error(`fixture has no static @pr${pr} route; the retirement regressions need it`)
+  }
+}
+if (!new RegExp(`^\\s*@pr${API_PR}_api\\s+path\\s+/previews/pr-${API_PR}(?:/|\\s)`, 'm').test(FIXTURE)) {
+  throw new Error(`fixture has no @pr${API_PR}_api preview-backend route; the F2 regressions need that two-block shape`)
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -62,8 +83,8 @@ function sandbox(t) {
   return { dir, file, lock }
 }
 
-function helper(args) {
-  const res = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' })
+function helper(args, env = {}) {
+  const res = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, ...env } })
   let json = null
   try {
     json = JSON.parse(res.stdout)
@@ -73,9 +94,12 @@ function helper(args) {
   return { status: res.status, stdout: res.stdout, stderr: res.stderr, json }
 }
 
-function helperAsync(args) {
+function helperAsync(args, env = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [SCRIPT, ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [SCRIPT, ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ...env },
+    })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (chunk) => {
@@ -126,6 +150,55 @@ function previewPrReferences(text) {
 
 function backupFiles(dir) {
   return fs.readdirSync(dir).filter((name) => name.includes('.bak-route-'))
+}
+
+const sha256Hex = (text) => createHash('sha256').update(text).digest('hex')
+
+/** The helper's second-resolution backup stamp, replicated for collision tests. */
+function utcSeconds(date) {
+  const p = (n) => String(n).padStart(2, '0')
+  return `${date.getUTCFullYear()}${p(date.getUTCMonth() + 1)}${p(date.getUTCDate())}T${p(date.getUTCHours())}${p(
+    date.getUTCMinutes(),
+  )}${p(date.getUTCSeconds())}Z`
+}
+
+/** Line index of a PR's `@pr<N>_api` preview-backend matcher, or -1. */
+function apiMatcherLine(content, pr) {
+  return content
+    .split('\n')
+    .findIndex((line) => new RegExp(`^\\s*@pr${pr}_api\\s+path\\s+/previews/pr-${pr}(?:/|\\s)`).test(line))
+}
+
+/**
+ * The fixture plus a preview-only backend route for `pr`, shaped exactly like the live
+ * `pr-287` block, so `add`/`remove` see a preview backend they did not create.
+ */
+function withApiRoute(content, pr) {
+  const lines = content.split('\n')
+  const matcherIdx = lines.findIndex((line) => /^\s*@previews\s+path\s+\/previews\s+\/previews\/\*\s*$/.test(line))
+  assert.notEqual(matcherIdx, -1, 'fixture has no reserved matcher')
+  let start = matcherIdx
+  while (start > 0 && /^\s*#/.test(lines[start - 1])) start -= 1
+  lines.splice(
+    start,
+    0,
+    `\t# PR #${pr} preview-only backend (isolated, loopback, gate-protected).`,
+    '\t# Serves the exact-head backend artifact; production /api/* is untouched.',
+    `\t@pr${pr}_api path /previews/pr-${pr}/api/*`,
+    `\thandle @pr${pr}_api {`,
+    '\t\troute {',
+    '\t\t\tforward_auth 127.0.0.1:8791 {',
+    '\t\t\t\turi /auth',
+    '\t\t\t}',
+    `\t\t\turi strip_prefix /previews/pr-${pr}`,
+    '\t\t\treverse_proxy 127.0.0.1:57347',
+    '\t\t}',
+    '\t}',
+    '',
+  )
+  const out = lines.join('\n')
+  assertReservedHandlerLast(out)
+  return out
 }
 
 function candidateFiles(dir) {
@@ -384,6 +457,11 @@ test('a rejected candidate is never installed: the file keeps its pre-command by
   assert.equal(result.json.validation.passed, false)
   assert.match(result.json.validation.output, /injected validation failure/)
   assert.equal(result.json.rollback.restored, true)
+  assert.equal(result.json.rollback.attempted, false, 'nothing was installed, so no restore was attempted')
+  assert.equal(result.json.rollback.from, null, 'a restore that never ran has no backup source')
+  assert.equal(result.json.install.performed, false, 'nothing was installed')
+  assert.equal(result.json.reload.performed, false, 'nothing was reloaded')
+  assert.match(result.json.reload.reason, /validation-failed/)
   assert.equal(read(box.file), before, 'the file must be restored to its pre-command bytes')
   assert.ok(result.json.validation.candidatePath, 'the rejected candidate is kept for inspection')
   assert.equal(fs.existsSync(result.json.validation.candidatePath), true)
@@ -400,9 +478,16 @@ test('a source file that cannot validate is refused instead of being edited', (t
   assert.equal(read(box.file), broken, 'a broken source must not be edited into a different broken file')
 })
 
-test('a failing reload restores the backup and exits non-zero', (t) => {
+test('a failing reload restores the backup, reloads the restored file and exits non-zero', (t) => {
   const box = sandbox(t)
   const before = read(box.file)
+  const reloadLog = path.join(box.dir, 'reload.log')
+  const reloadCount = path.join(box.dir, 'reload.count')
+  // The reload of the candidate fails; the rollback reload of the restored file succeeds.
+  const command =
+    `sha256sum < ${box.file} >> ${reloadLog}; ` +
+    `n=$(cat ${reloadCount} 2>/dev/null || echo 0); echo $((n+1)) > ${reloadCount}; ` +
+    `if [ "$n" = "0" ]; then echo reload-went-wrong >&2; exit 1; fi; echo reloaded-restored`
 
   const result = helper([
     'add',
@@ -413,7 +498,7 @@ test('a failing reload restores the backup and exits non-zero', (t) => {
     '--lock',
     box.lock,
     '--reload-cmd',
-    'echo reload-went-wrong >&2; exit 1',
+    command,
   ])
   assert.equal(result.status, 7, 'a failed reload must exit 7')
   assert.equal(result.json.ok, false)
@@ -425,6 +510,19 @@ test('a failing reload restores the backup and exits non-zero', (t) => {
   assert.equal(read(box.file), before, 'the file must be restored to its pre-command bytes')
   assert.equal(read(result.json.backupPath), before)
   assert.equal(validate(box.file).status, 0)
+
+  // The running service must end on the restored configuration, and the JSON must say so.
+  const reloadedShas = read(reloadLog)
+    .trim()
+    .split('\n')
+    .map((line) => line.split(/\s+/)[0])
+  assert.equal(reloadedShas.length, 2, 'one reload of the candidate and one rollback reload of the restored file')
+  assert.notEqual(reloadedShas[0], sha256Hex(before), 'the first reload ran against the candidate')
+  assert.equal(reloadedShas[1], sha256Hex(before), 'the rollback reload ran against the restored bytes')
+  assert.equal(result.json.reload.rollbackReload.performed, true)
+  assert.equal(result.json.reload.rollbackReload.passed, true)
+  assert.equal(result.json.reload.rollbackReload.exitCode, 0)
+  assert.equal(result.json.reload.rolledBack, true, 'the rollback reload ran and exited 0')
 })
 
 test('a successful explicit reload command is reported as performed', (t) => {
@@ -641,4 +739,368 @@ test('--help prints the contract without touching anything', (t) => {
   assert.match(res.stdout, /flock/)
   assert.match(res.stdout, /Exit codes: 0 ok/)
   assert.equal(read(box.file), FIXTURE)
+})
+
+/* ---------------------------------------- F1: verify before reload, then roll back */
+
+test('a rollback reload that also fails is reported as not rolled back', (t) => {
+  const box = sandbox(t)
+  const before = read(box.file)
+  const reloadLog = path.join(box.dir, 'reload.log')
+
+  const result = helper([
+    'add',
+    String(PR.a),
+    sha('a'),
+    '--file',
+    box.file,
+    '--lock',
+    box.lock,
+    '--reload-cmd',
+    `echo attempt >> ${reloadLog}; exit 1`,
+  ])
+  assert.equal(result.status, 7)
+  assert.equal(result.json.reload.performed, true)
+  assert.equal(result.json.reload.passed, false)
+  assert.equal(result.json.reload.rollbackReload.performed, true, 'the restored file must be reloaded again')
+  assert.equal(result.json.reload.rollbackReload.passed, false)
+  assert.equal(result.json.reload.rollbackReload.exitCode, 1)
+  assert.equal(result.json.reload.rolledBack, false, 'a failed rollback reload must never claim rolledBack')
+  assert.equal(read(reloadLog).trim().split('\n').length, 2, 'the rollback reload must really have run')
+  assert.equal(result.json.rollback.restored, true)
+  assert.equal(read(box.file), before)
+})
+
+test('a verification failure after install never reloads and the JSON states it', async (t) => {
+  const box = sandbox(t)
+  const before = read(box.file)
+  const reloadLog = path.join(box.dir, 'must-not-reload.log')
+  const { run } = await import(pathToFileURL(SCRIPT).href)
+
+  // A post-install verification failure cannot be produced through the CLI (the candidate
+  // is validated first and the installed bytes are compared with it), so this drives one
+  // locked cycle in-process with an injected verifier — the reviewer's reproducer.
+  const options = {
+    action: 'add',
+    pr: PR.a,
+    sha: sha('a'),
+    artifactDir: `/srv/0xdeck-previews/pr-${PR.a}/${sha('a')}/dist`,
+    file: box.file,
+    lock: box.lock,
+    caddy: process.env.OXDECK_CADDY_BIN || 'caddy',
+    reloadCmd: `echo RELOAD >> ${reloadLog}`,
+    timeout: 30,
+    dryRun: false,
+    removeBackendRoute: false,
+  }
+
+  let failure = null
+  try {
+    run(options, {
+      verify: () => ({
+        passed: false,
+        checks: [{ name: 'injected-verification-failure', passed: false }],
+        reserved: { present: true, last: true },
+      }),
+    })
+  } catch (err) {
+    failure = err
+  }
+
+  assert.ok(failure, 'the injected verification failure must abort the command')
+  assert.equal(failure.exitCode, 7)
+  assert.equal(failure.code, 'verification-failed')
+  const out = failure.out
+  assert.equal(out.install.performed, true, 'the candidate was installed before the failed verification')
+  assert.equal(out.verification.passed, false)
+  assert.equal(out.reload.performed, false, 'a candidate that fails verification must never reach the service')
+  assert.match(out.reload.reason, /verification-failed/)
+  assert.equal('rolledBack' in out.reload, false, 'no reload ran, so no reload had to be rolled back')
+  assert.equal(fs.existsSync(reloadLog), false, 'the reload command must not have run at all')
+  assert.equal(out.rollback.attempted, true)
+  assert.equal(out.rollback.restored, true)
+  assert.equal(read(box.file), before, 'the file must be back at its pre-command bytes')
+})
+
+/* ------------------------------------- F2: preview-backend (@pr<N>_api) routes */
+
+test('remove refuses while the PR still has an @pr<N>_api preview-backend route', (t) => {
+  const box = sandbox(t)
+  const before = read(box.file)
+  const matcherLine = apiMatcherLine(before, API_PR)
+  assert.notEqual(matcherLine, -1, 'precondition: the fixture has the @pr<N>_api matcher')
+
+  const result = helper(['remove', String(API_PR), '--file', box.file, '--lock', box.lock])
+  assert.equal(result.status, 4, 'a removal that would leave a live preview backend behind must be refused')
+  assert.equal(result.json.ok, false)
+  assert.equal(result.json.error.code, 'refused')
+  assert.match(
+    result.json.error.message,
+    new RegExp(`@pr${API_PR}_api preview-backend route on line ${matcherLine + 1}`),
+    'the refusal must name the preview-backend matcher line',
+  )
+  assert.equal(result.json.error.detail.apiMatcherLine, matcherLine + 1)
+  assert.match(result.json.error.detail.hint, /--remove-backend-route/)
+  assert.equal(read(box.file), before, 'a refused remove must not change the file')
+  assert.deepEqual(backupFiles(box.dir), [], 'a refused remove must not write a backup')
+  assert.equal(countPrMatchers(read(box.file), API_PR), 2, 'the static route must still be there')
+})
+
+test('remove --remove-backend-route retires the @pr<N>_api route with the static one', (t) => {
+  const box = sandbox(t)
+  const result = helper(['remove', String(API_PR), '--remove-backend-route', '--file', box.file, '--lock', box.lock])
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.json.ok, true)
+  assert.ok(result.json.removedApiLines > 0, 'the preview-backend lines must be counted in the result')
+  assert.equal(result.json.verification.passed, true)
+  assert.equal(
+    result.json.verification.checks.find((check) => check.name === 'target-api-absent').passed,
+    true,
+    'verification must prove the preview backend is gone',
+  )
+
+  const after = read(box.file)
+  assert.equal(countPrMatchers(after, API_PR), 0)
+  assert.doesNotMatch(after, new RegExp(`@pr${API_PR}_api`))
+  assert.doesNotMatch(after, new RegExp(`handle @pr${API_PR}_api`))
+  assert.doesNotMatch(after, new RegExp(`PR #${API_PR}\\b`))
+  assert.doesNotMatch(after, /127\\.0\\.0\\.1:57347/, 'the preview-backend proxy must go with its route')
+
+  // One contiguous deletion: everything else is byte-identical to the reviewed file.
+  const deletion = pureInsertion(after, FIXTURE)
+  assert.notEqual(deletion, null, 'removing both blocks must be a single contiguous deletion')
+  assert.deepEqual(previewPrReferences(deletion.inserted.join('\n')), [API_PR])
+  for (const pr of FIXTURE_STATIC_PRS) assert.equal(countPrMatchers(after, pr), 2, `pr ${pr} must survive`)
+  assertReservedHandlerLast(after)
+  assert.equal(validate(box.file).status, 0)
+})
+
+test('add and repoint keep a surviving @pr<N>_api route as a warning, not a refusal', (t) => {
+  const box = sandbox(t)
+  fs.writeFileSync(box.file, withApiRoute(FIXTURE, PR.other))
+
+  const added = helper(['add', String(PR.other), sha('f'), '--file', box.file, '--lock', box.lock])
+  assert.equal(added.status, 0, added.stderr)
+  assert.ok(
+    added.json.warnings.some((warning) => new RegExp(`@pr${PR.other}_api preview-backend route`).test(warning)),
+    'the surviving preview backend must be reported as a warning',
+  )
+  assert.match(
+    read(box.file),
+    new RegExp(`@pr${PR.other}_api path /previews/pr-${PR.other}/api/\\*`),
+    'add must not touch the preview-backend route',
+  )
+
+  const repointed = helper(['repoint', String(PR.other), sha('e'), '--file', box.file, '--lock', box.lock])
+  assert.equal(repointed.status, 0, repointed.stderr)
+  assert.match(read(box.file), new RegExp(`@pr${PR.other}_api path`), 'a re-point must keep the preview backend too')
+
+  const refused = helper(['remove', String(PR.other), '--file', box.file, '--lock', box.lock])
+  assert.equal(refused.status, 4, 'retirement must refuse while the preview-backend route exists')
+  assert.equal(countPrMatchers(read(box.file), PR.other), 2, 'the refused retirement must leave both blocks alone')
+
+  const retired = helper(['remove', String(PR.other), '--remove-backend-route', '--file', box.file, '--lock', box.lock])
+  assert.equal(retired.status, 0, retired.stderr)
+  const after = read(box.file)
+  assert.doesNotMatch(after, new RegExp(`@pr${PR.other}_api`))
+  assert.equal(countPrMatchers(after, PR.other), 0)
+  assertReservedHandlerLast(after)
+  assert.equal(validate(box.file).status, 0)
+})
+
+test('--remove-backend-route is refused where it does not apply', (t) => {
+  const box = sandbox(t)
+  const before = read(box.file)
+
+  const noApi = helper(['remove', '285', '--remove-backend-route', '--file', box.file, '--lock', box.lock])
+  assert.equal(noApi.status, 4, 'the opt-in without a preview-backend route must be refused, not ignored')
+  assert.match(noApi.json.error.message, /no @pr285_api preview-backend route/)
+  assert.equal(read(box.file), before, 'a refused remove must not change the file')
+
+  const wrongAction = helper([
+    'add',
+    String(PR.a),
+    sha('a'),
+    '--remove-backend-route',
+    '--file',
+    box.file,
+    '--lock',
+    box.lock,
+  ])
+  assert.equal(wrongAction.status, 2, 'the flag is a usage error outside remove')
+  assert.match(wrongAction.json.error.message, /only applies to remove/)
+  assert.equal(read(box.file), before)
+})
+
+/* ------------------------------- F5: retirement of a fixture-native route */
+
+test('remove retires a fixture-native route the helper never added', (t) => {
+  const box = sandbox(t)
+  let previous = FIXTURE
+  for (const pr of [285, 309]) {
+    const result = helper(['remove', String(pr), '--file', box.file, '--lock', box.lock])
+    assert.equal(result.status, 0, `remove ${pr}: ${result.stderr}`)
+    assert.equal(result.json.verification.passed, true)
+    const after = read(box.file)
+    const deletion = pureInsertion(after, previous)
+    assert.notEqual(deletion, null, `remove ${pr} must delete one contiguous range and change nothing else`)
+    assert.deepEqual(previewPrReferences(deletion.inserted.join('\n')), [pr])
+    assert.equal(countPrMatchers(after, pr), 0)
+    previous = after
+  }
+  const after = read(box.file)
+  for (const pr of [API_PR, 296]) assert.equal(countPrMatchers(after, pr), 2, `pr ${pr} must survive`)
+  assertReservedHandlerLast(after)
+  assert.equal(validate(box.file).status, 0)
+})
+
+test('a concurrent add, add and fixture-native remove all survive the lock', async (t) => {
+  const box = sandbox(t)
+  const results = await Promise.all([
+    helperAsync(['add', String(PR.a), sha('a'), '--file', box.file, '--lock', box.lock]),
+    helperAsync(['add', String(PR.b), sha('b'), '--file', box.file, '--lock', box.lock]),
+    helperAsync(['remove', '309', '--file', box.file, '--lock', box.lock]),
+  ])
+  for (const [index, result] of results.entries()) assert.equal(result.status, 0, `invocation ${index}: ${result.stderr}`)
+
+  const after = read(box.file)
+  assert.equal(countPrMatchers(after, 309), 0, 'the retired fixture route must be gone')
+  assert.equal(countPrMatchers(after, PR.a), 2, 'the concurrent add must survive')
+  assert.equal(countPrMatchers(after, PR.b), 2, 'the concurrent add must survive')
+  for (const pr of [285, API_PR, 296]) assert.equal(countPrMatchers(after, pr), 2, `pr ${pr} must be untouched`)
+  assertReservedHandlerLast(after)
+  assert.equal(validate(box.file).status, 0)
+})
+
+/* --------------------------------------------------- F3: strict --dir value */
+
+test('--dir is character-validated before anything is read or written', (t) => {
+  const box = sandbox(t)
+  const before = read(box.file)
+  const baseDir = `/srv/0xdeck-previews/pr-${PR.a}/${sha('a')}`
+  const rejected = [
+    `${baseDir}/a b/dist`,
+    `${baseDir}/x\n\t\t\trespond "injected" 200\n\t\t\t#`,
+    `${baseDir}/x\t/dist`,
+    `${baseDir}/x#y/dist`,
+    `${baseDir}/dist\r`,
+  ]
+  for (const dir of rejected) {
+    const result = helper(['add', String(PR.a), sha('a'), '--dir', dir, '--file', box.file, '--lock', box.lock])
+    assert.equal(result.status, 2, `${JSON.stringify(dir)} must be a usage error, got ${result.status}`)
+    assert.equal(result.json.error.code, 'usage')
+    assert.match(result.json.error.message, /--dir may only contain/)
+  }
+  assert.equal(read(box.file), before, 'a rejected --dir must not touch the file')
+  assert.deepEqual(backupFiles(box.dir), [], 'a rejected --dir must not write a backup')
+  assert.deepEqual(candidateFiles(box.dir), [], 'a rejected --dir must not write a candidate')
+
+  // Legal but unusual characters are still accepted and land in the block verbatim.
+  const allowed = `${baseDir}/head.v2_a-b/dist-1`
+  const accepted = helper(['add', String(PR.a), sha('a'), '--dir', allowed, '--file', box.file, '--lock', box.lock])
+  assert.equal(accepted.status, 0, accepted.stderr)
+  assert.equal(accepted.json.artifactDir, allowed)
+  assert.match(read(box.file), new RegExp(`root \\* ${allowed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'))
+})
+
+/* --------------------------------------------- F4: unique backup file names */
+
+test('two same-second edits of one PR keep distinct backups', (t) => {
+  const box = sandbox(t)
+  const before = read(box.file)
+  assert.equal(helper(['add', String(PR.a), sha('a'), '--file', box.file, '--lock', box.lock]).status, 0)
+  const afterAdd = read(box.file)
+
+  // Pre-create the second-resolution backup names the next runs may pick (one second
+  // either side of now), so the collision is exercised regardless of clock resolution.
+  const sentinels = []
+  for (let offset = -1; offset <= 2; offset += 1) {
+    const name = `Caddyfile.bak-route-repoint-pr${PR.a}-${utcSeconds(new Date(Date.now() + offset * 1000))}`
+    fs.writeFileSync(path.join(box.dir, name), `sentinel ${name}`)
+    sentinels.push(name)
+  }
+
+  assert.equal(helper(['repoint', String(PR.a), sha('b'), '--file', box.file, '--lock', box.lock]).status, 0)
+  const afterRepoint = read(box.file)
+  assert.equal(helper(['repoint', String(PR.a), sha('c'), '--file', box.file, '--lock', box.lock]).status, 0)
+
+  for (const name of sentinels) {
+    assert.match(read(path.join(box.dir, name)), /^sentinel /, `${name} must never be overwritten`)
+  }
+
+  const names = backupFiles(box.dir).filter((name) => !sentinels.includes(name))
+  assert.equal(names.length, 3, 'add and both re-points must each keep their own pre-image')
+  assert.equal(
+    names.filter((name) => /-\d{8}T\d{6}Z-\d+$/.test(name)).length,
+    2,
+    'both re-point pre-images had to avoid a name that was already taken',
+  )
+  const contents = names.map((name) => read(path.join(box.dir, name)))
+  assert.equal(new Set(contents).size, 3, 'the three pre-images must be three different states')
+  assert.equal(contents.includes(before), true, 'the add pre-image is the file before any edit')
+  assert.equal(contents.includes(afterAdd), true, 'the first re-point pre-image is the added file')
+  assert.equal(contents.includes(afterRepoint), true, 'the second re-point pre-image is the first re-point')
+})
+
+/* -------------------------------------------- F7: --dir symlink confinement */
+
+test('a --dir that resolves through a symlink outside the PR root is refused', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), '0xdeck-prevroot-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const box = sandbox(t)
+  const before = read(box.file)
+  const prRoot = path.join(root, `pr-${PR.a}`)
+  const outside = path.join(root, 'outside')
+  fs.mkdirSync(path.join(prRoot, 'real', 'dist'), { recursive: true })
+  fs.mkdirSync(path.join(outside, 'dist'), { recursive: true })
+  fs.mkdirSync(path.join(root, `real-pr-${PR.b}`, sha('b'), 'dist'), { recursive: true })
+
+  try {
+    fs.symlinkSync(path.join(outside, 'dist'), path.join(prRoot, 'escape'), 'dir')
+    fs.symlinkSync(path.join(prRoot, 'real'), path.join(prRoot, 'inside'), 'dir')
+    fs.symlinkSync(path.join(root, `real-pr-${PR.b}`), path.join(root, `pr-${PR.b}`), 'dir')
+  } catch (err) {
+    if (!['EPERM', 'ENOSYS', 'EACCES', 'EINVAL'].includes(err?.code)) throw err
+    t.skip(`this platform cannot create symlinks (${err?.code})`)
+    return
+  }
+
+  const env = { OXDECK_PREVIEW_ROOT: root }
+  const escaped = helper(
+    ['add', String(PR.a), sha('a'), '--dir', path.join(prRoot, 'escape', 'dist'), '--file', box.file, '--lock', box.lock],
+    env,
+  )
+  assert.equal(escaped.status, 4, 'a symlink that escapes the PR root must be refused')
+  assert.match(escaped.json.error.message, /symlink/)
+  assert.equal(read(box.file), before, 'a refused --dir must not touch the file')
+  assert.deepEqual(backupFiles(box.dir), [], 'a refused --dir must not write a backup')
+
+  const inside = helper(
+    ['add', String(PR.a), sha('a'), '--dir', path.join(prRoot, 'inside', 'dist'), '--file', box.file, '--lock', box.lock],
+    env,
+  )
+  assert.equal(inside.status, 0, inside.stderr)
+  assert.equal(
+    inside.json.artifactDir,
+    path.join(prRoot, 'real', 'dist'),
+    'the confined path must be the resolved one, so root * lands where it was checked',
+  )
+  assert.match(read(box.file), new RegExp(`root \\* ${path.join(prRoot, 'real', 'dist')}$`, 'm'))
+
+  const symlinkedRoot = helper(
+    [
+      'add',
+      String(PR.b),
+      sha('b'),
+      '--dir',
+      path.join(root, `pr-${PR.b}`, sha('b'), 'dist'),
+      '--file',
+      box.file,
+      '--lock',
+      box.lock,
+    ],
+    env,
+  )
+  assert.equal(symlinkedRoot.status, 4, 'a symlinked PR root must be refused')
+  assert.match(symlinkedRoot.json.error.message, /through a symlink/)
 })

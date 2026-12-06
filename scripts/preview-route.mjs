@@ -16,14 +16,22 @@
  * --------
  *   add     <pr> <full-sha> [--dir <artifact-dir>]   insert a new preview route
  *   repoint <pr> <full-sha> [--dir <artifact-dir>]   re-point this PR's own route
- *   remove  <pr>                                     delete exactly that route
+ *   remove  <pr> [--remove-backend-route]            delete exactly that route
  *
  * Every command takes an exclusive `flock(2)` on `/var/lock/caddyfile.lock` for the
- * whole read → edit → validate → install → reload → verify cycle, re-reads the
+ * whole read → edit → validate → install → verify → reload cycle, re-reads the
  * configuration inside the lock, and refuses a wrong-state edit (`add` when the route
  * exists, `repoint`/`remove` when it does not). A timestamped backup is written, the
- * candidate is validated with `caddy validate`, installed atomically, reloaded and then
- * verified from disk; any failure restores the backup and exits non-zero.
+ * candidate is validated with `caddy validate`, installed atomically and verified from
+ * disk, and only a verified candidate is reloaded, so an edit that verification rejects
+ * never reaches the service. Any failure restores the backup and exits non-zero; the JSON
+ * states exactly what was installed and what was reloaded.
+ *
+ * A PR may also have an `@pr<N>_api` preview-backend route in front of its own isolated
+ * backend (`pr-287` does). `remove` refuses while that route exists, because retiring the
+ * static preview would otherwise leave a live gated preview-backend route behind; the
+ * `--remove-backend-route` opt-in takes that matcher, its handler and its comment with
+ * the static route. `add`/`repoint` keep such a route and only warn about it.
  *
  * Route ownership (see .agents/runtimes/hostinger-pargali.md): a Coder may add or
  * re-point its own PR route; only the Orchestrator removes a route during retirement.
@@ -48,8 +56,13 @@ const SCRIPT_PATH = fileURLToPath(import.meta.url)
 const LIVE_FILE = '/etc/caddy/Caddyfile'
 /** Exclusive advisory lock held for the whole read-modify-validate-reload cycle. */
 const LIVE_LOCK = '/var/lock/caddyfile.lock'
-/** Every preview route must point inside this root, never at the canonical build. */
-const PREVIEW_ROOT = '/srv/0xdeck-previews'
+/**
+ * Every preview route must point inside this root, never at the canonical build.
+ * `OXDECK_PREVIEW_ROOT` exists only so the tests (and a staging copy) can exercise the
+ * confinement against a throwaway root instead of the served one; it never widens the
+ * confinement, it only relocates it for a copy.
+ */
+const PREVIEW_ROOT = (process.env.OXDECK_PREVIEW_ROOT || '/srv/0xdeck-previews').replace(/\/+$/, '')
 /** The protected gate that fronts both the canonical app and every preview route. */
 const GATE = '127.0.0.1:8791'
 /** The unconditionally last `/previews` matcher: the reserved explicit-response handler. */
@@ -76,7 +89,7 @@ const HELP = `preview-route.mjs — exclusive-flock locked add/repoint/remove fo
 
   node scripts/preview-route.mjs add     <pr> <full-40-hex-sha> [--dir <dir>] [options]
   node scripts/preview-route.mjs repoint <pr> <full-40-hex-sha> [--dir <dir>] [options]
-  node scripts/preview-route.mjs remove  <pr> [options]
+  node scripts/preview-route.mjs remove  <pr> [--remove-backend-route] [options]
 
 Options
   --file <path>        Caddyfile to edit (default ${LIVE_FILE}). A run against this
@@ -84,10 +97,16 @@ Options
   --lock <path>        lock file (default ${LIVE_LOCK})
   --dir <path>         artifact directory for add/repoint
                        (default ${PREVIEW_ROOT}/pr-<pr>/<sha>/dist; must stay inside
-                       ${PREVIEW_ROOT}/pr-<pr>/)
+                       ${PREVIEW_ROOT}/pr-<pr>/, may only use A-Z a-z 0-9 . _ / -, and is
+                       confined after symlink resolution)
   --caddy <path>       caddy binary (default $OXDECK_CADDY_BIN or "caddy")
   --reload-cmd <cmd>   reload command run through /bin/sh (default "${DEFAULT_RELOAD}";
                        only a live run reloads unless this is given explicitly)
+  --remove-backend-route
+                       remove (only) also takes this PR's @pr<pr>_api preview-backend
+                       matcher, its handler and its comment; without it a remove refuses
+                       while that route still exists, because its backend is a separate
+                       service that has to be retired on purpose
   --timeout <seconds>  lock wait before giving up (default 30)
   --dry-run            compute and validate the candidate, change nothing
   -h, --help           this text
@@ -186,6 +205,7 @@ const prBareMatcherRe = (pr) => new RegExp(`^\\s*@pr${pr}_bare\\s+path\\s+/previ
 const prHandlerRe = (pr) => new RegExp(`^\\s*handle\\s+@pr${pr}\\s*\\{\\s*$`)
 const prBareHandlerRe = (pr) => new RegExp(`^\\s*handle\\s+@pr${pr}_bare\\s*\\{\\s*$`)
 const prApiMatcherRe = (pr) => new RegExp(`^\\s*@pr${pr}_api\\s+path\\s+/previews/pr-${pr}(?:/|\\s)`)
+const prApiHandlerRe = (pr) => new RegExp(`^\\s*handle\\s+@pr${pr}_api\\s*\\{\\s*$`)
 const anyPreviewMatcherRe = /^\s*@[A-Za-z0-9_]+\s+path\s+.*\/previews(?:\s|\/|\*|$)/
 const reservedMatcherRe = /^\s*@previews\s+path\s+\/previews\s+\/previews\/\*\s*$/
 const reservedHandlerRe = /^\s*handle\s+@previews\s*\{\s*$/
@@ -299,6 +319,45 @@ function findPrBlock(lines, pr) {
   }
 
   return { matcherIdx, handlerIdx, handlerEnd, bareIdx, end, start, removeEnd, hasBare: bareIdx !== -1 }
+}
+
+/**
+ * Find the optional `@pr<N>_api` preview-backend block: its matcher, the `handle` that
+ * follows it, and the comment block that introduces them. Returns null when the PR has no
+ * preview backend; throws when it is present but shaped ambiguously. The trailing blank
+ * line belongs to the block, exactly like `findPrBlock`, so the two blocks splice out
+ * byte-exactly.
+ */
+function findPrApiBlock(lines, pr) {
+  const matcherIdx = indexOfMatch(lines, prApiMatcherRe(pr))
+  if (matcherIdx === -1) return null
+  const matchers = countMatches(lines, prApiMatcherRe(pr))
+  const handlers = countMatches(lines, prApiHandlerRe(pr))
+  if (matchers !== 1 || handlers !== 1) {
+    throw refuse(
+      `pr ${pr} has ${matchers} @pr${pr}_api matcher(s) and ${handlers} handler(s); refusing to touch it`,
+      { apiMatcherLine: matcherIdx + 1 },
+    )
+  }
+  const handlerIdx = indexOfMatch(lines, prApiHandlerRe(pr), matcherIdx)
+  if (handlerIdx === -1 || handlerIdx - matcherIdx > 2) {
+    throw refuse(
+      `pr ${pr}: the @pr${pr}_api matcher on line ${matcherIdx + 1} is not followed by "handle @pr${pr}_api {"; refusing`,
+      { apiMatcherLine: matcherIdx + 1 },
+    )
+  }
+  const handlerEnd = findBlockEnd(lines, handlerIdx, `the @pr${pr}_api handler`)
+  const start = commentBlockStart(lines, matcherIdx)
+  const removeEnd = handlerEnd + 1 < lines.length && isBlank(lines[handlerEnd + 1]) ? handlerEnd + 2 : handlerEnd + 1
+
+  const slice = lines.slice(start, removeEnd).join('\n')
+  const foreign = new Set()
+  for (const m of slice.matchAll(previewPrReferenceRe)) if (Number(m[1]) !== pr) foreign.add(Number(m[1]))
+  if (foreign.size > 0) {
+    throw refuse(`pr ${pr}: the @pr${pr}_api region also mentions pr ${[...foreign].join(', ')}; refusing to edit it`)
+  }
+
+  return { matcherIdx, handlerIdx, handlerEnd, start, removeEnd }
 }
 
 /** The `root *` target of a block. */
@@ -426,8 +485,28 @@ function validateCandidate({ target, candidate, pr, caddy, stamp }) {
 }
 
 function writeBackup({ target, content, action, pr, stamp }) {
-  const backupPath = `${target}.bak-route-${action}-pr${pr}-${stamp}`
-  fs.writeFileSync(backupPath, content)
+  // `stamp` is second-resolution, so two same-action edits of the same PR inside one
+  // second would collide. O_EXCL keeps today's name for the first backup of a second and
+  // suffixes `-2`, `-3`, … for the rest: an existing pre-image is never overwritten.
+  const base = `${target}.bak-route-${action}-pr${pr}-${stamp}`
+  let backupPath = null
+  for (let attempt = 1; attempt <= 1000 && backupPath === null; attempt += 1) {
+    const candidatePath = attempt === 1 ? base : `${base}-${attempt}`
+    let fd
+    try {
+      fd = fs.openSync(candidatePath, 'wx', 0o644)
+    } catch (err) {
+      if (err?.code === 'EEXIST') continue
+      throw environmentError(`cannot write the backup ${candidatePath}`, { reason: String(err?.message ?? err) })
+    }
+    try {
+      fs.writeSync(fd, content)
+    } finally {
+      fs.closeSync(fd)
+    }
+    backupPath = candidatePath
+  }
+  if (backupPath === null) throw environmentError(`cannot find an unused backup name next to ${target}`)
   if (fs.readFileSync(backupPath, 'utf8') !== content) throw environmentError(`backup verification failed: ${backupPath}`)
   return backupPath
 }
@@ -474,6 +553,33 @@ function installAtomically({ target, content, stat }) {
   return { method: 'atomic-rename', performed: true }
 }
 
+/**
+ * Restore, but never lose the JSON when the restore itself fails: the review is about a
+ * record that disagrees with the running state, so a failed restore must be reported too.
+ */
+function restoreOrRecord(args) {
+  try {
+    return restoreBackup(args)
+  } catch (err) {
+    return { attempted: true, restored: false, from: args.backupPath, reason: String(err?.message ?? err) }
+  }
+}
+
+/**
+ * Reload the restored configuration after a reload of the candidate already ran. Reports
+ * `performed: false` — never a silent success — when nothing can be re-run.
+ */
+function reloadAfterRestore(command, rollback) {
+  if (!rollback || rollback.restored !== true) {
+    return { command, performed: false, passed: false, reason: 'not-reloaded: the backup was not restored' }
+  }
+  try {
+    return runReload(command)
+  } catch (err) {
+    return { command, performed: false, passed: false, reason: String(err?.message ?? err) }
+  }
+}
+
 function restoreBackup({ target, backupPath, beforeContent, stat }) {
   const restored = fs.readFileSync(backupPath, 'utf8')
   installAtomically({ target, content: restored, stat })
@@ -514,9 +620,16 @@ function verifyInstalled({ content, pr, action, artifactDir }) {
   }
 
   if (action === 'remove') {
+    const apiMatchers = countMatches(lines, prApiMatcherRe(pr))
+    const apiHandlers = countMatches(lines, prApiHandlerRe(pr))
     push('target-matcher-absent', matcherCount === 0, `${matcherCount} @pr${pr} matcher(s) left`)
     push('target-handler-absent', handlerCount === 0, `${handlerCount} handle @pr${pr} block(s) left`)
     push('target-bare-redirect-absent', bareCount === 0 && bareHandlerCount === 0)
+    push(
+      'target-api-absent',
+      apiMatchers === 0 && apiHandlers === 0,
+      `${apiMatchers} @pr${pr}_api matcher(s) and ${apiHandlers} handler(s) left`,
+    )
   } else {
     push('target-matcher-present', matcherCount === 1, `${matcherCount} @pr${pr} matcher(s)`)
     push('target-handler-present', handlerCount === 1, `${handlerCount} handle @pr${pr} block(s)`)
@@ -548,16 +661,66 @@ function parseSha(value) {
   return sha
 }
 
+/**
+ * `realpath` of the deepest existing ancestor of `p`, with the not-yet-existing tail
+ * re-appended, so a directory that has not been published yet still resolves.
+ */
+function realpathOfDeepestAncestor(p) {
+  let current = p
+  const tail = []
+  for (;;) {
+    try {
+      const real = fs.realpathSync(current)
+      return tail.length === 0 ? real : path.join(real, ...tail)
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err
+      const parent = path.dirname(current)
+      if (parent === current) return path.resolve(p)
+      tail.unshift(path.basename(current))
+      current = parent
+    }
+  }
+}
+
+const SAFE_DIR_CHARS_RE = /^\/[A-Za-z0-9._/-]*$/
+
 function resolveArtifactDir(opts) {
   const allowedRoot = `${PREVIEW_ROOT}/pr-${opts.pr}`
   if (opts.dir === null) return `${allowedRoot}/${opts.sha}/dist`
   if (!path.isAbsolute(opts.dir)) throw usageError('--dir must be an absolute path')
+  // Character whitelist FIRST: the value is interpolated into the `root *` line, so a
+  // newline plus indentation would otherwise produce a candidate that validates and
+  // injects Caddyfile lines. Whitespace, '#', tabs and newlines are rejected here, before
+  // anything is read or written.
+  if (!SAFE_DIR_CHARS_RE.test(opts.dir)) {
+    throw usageError('--dir may only contain A-Z a-z 0-9 . _ / - (no whitespace, "#", tabs or newlines)', {
+      dir: opts.dir,
+    })
+  }
   if (opts.dir.includes('..')) throw refuse('--dir must not contain ".." segments')
   const resolved = path.resolve(opts.dir).replace(/\/+$/, '')
   if (!resolved.startsWith(`${allowedRoot}/`)) {
     throw refuse(`--dir must stay inside ${allowedRoot}/ (it resolves to ${resolved})`, { allowedRoot })
   }
-  return resolved
+  // Follow symlinks on the deepest existing ancestor and confine the *resolved* path: the
+  // retirement side of the adapter already requires `realpath -e`, so a symlinked
+  // subdirectory must not pass the string check while `root *` lands somewhere else.
+  const realRoot = realpathOfDeepestAncestor(allowedRoot)
+  const expectedRoot = `${realpathOfDeepestAncestor(PREVIEW_ROOT)}/pr-${opts.pr}`
+  if (realRoot !== expectedRoot) {
+    throw refuse(`${allowedRoot} resolves to ${realRoot} through a symlink; refusing to route a preview there`, {
+      allowedRoot,
+      expectedRoot,
+    })
+  }
+  const real = realpathOfDeepestAncestor(resolved)
+  if (!SAFE_DIR_CHARS_RE.test(real) || !real.startsWith(`${realRoot}/`)) {
+    throw refuse(`--dir resolves outside ${allowedRoot}/ through a symlink (${resolved} → ${real})`, {
+      allowedRoot,
+      resolved: real,
+    })
+  }
+  return real
 }
 
 function parseArgs(argv) {
@@ -573,6 +736,7 @@ function parseArgs(argv) {
     reloadCmd: null,
     timeout: 30,
     dryRun: false,
+    removeBackendRoute: false,
     help: false,
   }
   const positional = []
@@ -617,6 +781,9 @@ function parseArgs(argv) {
       case '--dry-run':
         opts.dryRun = true
         break
+      case '--remove-backend-route':
+        opts.removeBackendRoute = true
+        break
       case '-h':
       case '--help':
         opts.help = true
@@ -642,6 +809,7 @@ function parseArgs(argv) {
     if (rest.length !== 2) throw usageError(`${action} requires <pr> and <full-40-hex-sha>`)
     opts.pr = parsePr(rest[0])
     opts.sha = parseSha(rest[1])
+    if (opts.removeBackendRoute) throw usageError('--remove-backend-route only applies to remove')
   }
 
   opts.file = path.resolve(opts.file)
@@ -663,15 +831,39 @@ function computeCandidate({ opts, content }) {
   const existing = findPrBlock(lines, opts.pr)
 
   if (opts.action === 'remove') {
-    if (!existing) throw refuse(`pr ${opts.pr} has no preview route; refusing to remove`)
+    const api = findPrApiBlock(lines, opts.pr)
+    if (api && !opts.removeBackendRoute) {
+      throw refuse(
+        `pr ${opts.pr} also has an @pr${opts.pr}_api preview-backend route on line ${api.matcherIdx + 1}; refusing to remove only the static route`,
+        {
+          apiMatcherLine: api.matcherIdx + 1,
+          hint: `that backend is a separate service: stop it, then re-run with --remove-backend-route to retire the @pr${opts.pr}_api matcher, its handler and its comment together with the static route`,
+        },
+      )
+    }
+    if (!api && opts.removeBackendRoute) {
+      throw refuse(
+        `--remove-backend-route was given but pr ${opts.pr} has no @pr${opts.pr}_api preview-backend route; re-run remove without it`,
+      )
+    }
+    if (!existing && !api) throw refuse(`pr ${opts.pr} has no preview route; refusing to remove`)
+    if (existing && api && existing.start < api.removeEnd && api.start < existing.removeEnd) {
+      throw refuse(`pr ${opts.pr}: the @pr${opts.pr}_api block overlaps the @pr${opts.pr} block; refusing to edit them together`)
+    }
+
+    // Splice from the last range backwards, so each range keeps the index it was found at.
+    const ranges = [existing, api].filter(Boolean).map((b) => [b.start, b.removeEnd])
+    ranges.sort((x, y) => y[0] - x[0])
     const next = lines.slice()
-    next.splice(existing.start, existing.removeEnd - existing.start)
+    for (const [start, end] of ranges) next.splice(start, end - start)
     return {
       candidate: next.join('\n'),
       reserved,
       existing,
-      removedLines: existing.removeEnd - existing.start,
-      removedRoot: blockRootDir(lines, existing),
+      api,
+      removedLines: ranges.reduce((sum, [start, end]) => sum + (end - start), 0),
+      removedApiLines: api ? api.removeEnd - api.start : 0,
+      removedRoot: existing ? blockRootDir(lines, existing) : null,
       insertedAtLine: null,
     }
   }
@@ -713,7 +905,13 @@ function computeCandidate({ opts, content }) {
 
 /* --------------------------------------------------------------- the run */
 
-function run(options) {
+/**
+ * One locked cycle. `hooks.verify` exists for the tests only: a post-install verification
+ * failure cannot be produced through the CLI (the candidate is validated first and the
+ * installed bytes are compared with it), and the rollback evidence needs that exact state.
+ */
+function run(options, hooks = {}) {
+  const verify = hooks.verify ?? verifyInstalled
   const out = {
     ok: false,
     action: options.action,
@@ -771,8 +969,10 @@ function run(options) {
     }
   }
 
+  if (plan.removedApiLines !== undefined && plan.removedApiLines > 0) out.removedApiLines = plan.removedApiLines
+
   const apiRoutes = countMatches(before.split('\n'), prApiMatcherRe(options.pr))
-  if (apiRoutes > 0) {
+  if (apiRoutes > 0 && options.action !== 'remove') {
     out.warnings.push(
       `pr ${options.pr} also has an @pr${options.pr}_api preview-backend route; this helper only manages the static preview route`,
     )
@@ -789,7 +989,15 @@ function run(options) {
   })
   out.validation = validation
   if (!validation.passed) {
-    out.rollback = { attempted: true, restored: fs.readFileSync(options.file, 'utf8') === before, from: null }
+    // Nothing was installed, reloaded or restored: report all three phases truthfully
+    // while still asserting that the file kept its pre-command bytes.
+    out.install = { method: 'none', performed: false, reason: 'validation-failed' }
+    out.reload = {
+      command: options.reloadCmd ?? null,
+      performed: false,
+      reason: 'not-reloaded: validation-failed',
+    }
+    out.rollback = { attempted: false, restored: fs.readFileSync(options.file, 'utf8') === before, from: null }
     const err = new CliError(EXIT.validation, 'validation-failed', `caddy validate rejected the candidate for pr ${options.pr}`, {
       candidatePath: validation.candidatePath,
     })
@@ -800,7 +1008,7 @@ function run(options) {
   if (options.dryRun) {
     out.install = { method: 'none', performed: false, reason: 'dry-run' }
     out.reload = { command: null, performed: false, reason: 'dry-run' }
-    out.verification = verifyInstalled({
+    out.verification = verify({
       content: plan.candidate,
       pr: options.pr,
       action: options.action,
@@ -819,23 +1027,22 @@ function run(options) {
   })
   out.backupPath = backupPath
 
+  const command = options.reloadCmd ?? DEFAULT_RELOAD
+  const shouldReload = options.reloadCmd !== null || live
+
   try {
     out.install = installAtomically({ target: options.file, content: plan.candidate, stat })
 
-    const command = options.reloadCmd ?? DEFAULT_RELOAD
-    out.reload =
-      options.reloadCmd !== null || live
-        ? runReload(command)
-        : { command, performed: false, reason: 'not-live-config' }
-    if (out.reload.performed && !out.reload.passed) {
-      throw new CliError(EXIT.apply, 'reload-failed', `the reload command failed: ${command}`)
-    }
-
+    // Read back and verify BEFORE the service is reloaded: a candidate that verification
+    // rejects then never reaches Caddy, so restoring the backup below is the whole
+    // rollback and no second reload is needed. `install-mismatch` stays its own, earlier
+    // failure: the installed bytes must equal the validated candidate before anything is
+    // reloaded or semantically verified.
     const installed = fs.readFileSync(options.file, 'utf8')
     if (installed !== plan.candidate) {
       throw new CliError(EXIT.apply, 'install-mismatch', 'the installed file does not match the validated candidate')
     }
-    out.verification = verifyInstalled({
+    out.verification = verify({
       content: installed,
       pr: options.pr,
       action: options.action,
@@ -845,9 +1052,28 @@ function run(options) {
       const failed = out.verification.checks.filter((c) => !c.passed).map((c) => c.name)
       throw new CliError(EXIT.apply, 'verification-failed', `verification failed: ${failed.join(', ')}`)
     }
+
+    out.reload = shouldReload ? runReload(command) : { command, performed: false, reason: 'not-live-config' }
+    if (out.reload.performed && !out.reload.passed) {
+      throw new CliError(EXIT.apply, 'reload-failed', `the reload command failed: ${command}`)
+    }
   } catch (err) {
-    out.rollback = restoreBackup({ target: options.file, backupPath, beforeContent: before, stat })
-    if (out.reload?.performed) out.reload.rolledBack = true
+    const failedCode = err instanceof CliError ? err.code : 'apply-failed'
+    out.rollback = restoreOrRecord({ target: options.file, backupPath, beforeContent: before, stat })
+    if (out.reload?.performed) {
+      // The service may be running the candidate. Reload it again onto the restored file
+      // and claim `rolledBack` only when that reload really ran and exited 0.
+      out.reload.rollbackReload = reloadAfterRestore(out.reload.command, out.rollback)
+      out.reload.rolledBack =
+        out.reload.rollbackReload.performed === true && out.reload.rollbackReload.passed === true
+    } else {
+      // No reload ran, so nothing had to be reloaded back: say that instead of a flag.
+      out.reload = {
+        command: shouldReload ? command : null,
+        performed: false,
+        reason: shouldReload ? `not-reloaded: ${failedCode}` : 'not-live-config',
+      }
+    }
     out.ok = false
     if (err instanceof CliError) {
       err.out = out
@@ -997,4 +1223,9 @@ function main(argv) {
   }
 }
 
-process.exitCode = main(process.argv.slice(2))
+// Only a direct `node scripts/preview-route.mjs …` invocation runs the CLI. The tests
+// import `run` instead, which is how they can force the post-install verification failure
+// this helper can otherwise not reach from the command line.
+if (import.meta.main) process.exitCode = main(process.argv.slice(2))
+
+export { run }
