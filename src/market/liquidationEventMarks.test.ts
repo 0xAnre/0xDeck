@@ -271,6 +271,51 @@ describe('liquidation event mark candle membership and band clamping', () => {
     assert.deepEqual(marks, [])
   })
 
+  it('resolves the candle centre once per candle and keeps identical coordinates', () => {
+    const candles = Array.from({ length: 60 }, (_, index) =>
+      candle(index, 100, 200),
+    )
+    const events: AggregatedLiquidationEvent[] = []
+    for (const current of candles) {
+      for (let offset = 0; offset < 100; offset += 1) {
+        // Ascending inside the candle, so the scan never restarts.
+        events.push(event('long', 200_000, current.time + offset / 2, 150))
+      }
+    }
+
+    let calls = 0
+    const marks = buildLiquidationEventMarks({
+      events,
+      candles,
+      settings: {
+        ...DEFAULT_LIQUIDATION_EVENT_MARKS_SETTINGS,
+        // Labels off, so only the event loop converts a time to x.
+        labelThresholdUsd: Number.POSITIVE_INFINITY,
+      },
+      intervalDurationSeconds: MINUTE,
+      barSpacing: BAR_SPACING,
+      // Wide enough that all 60 candles pass the on-plot rejection.
+      plotWidth: 2_000,
+      priceToY,
+      timeToX: (time) => {
+        calls += 1
+        return timeToX(time)
+      },
+    })
+
+    assert.equal(marks.length, events.length)
+    // One conversion per candle, not one per event.
+    assert.equal(calls, candles.length)
+    // Byte-identical coordinates to a per-event conversion.
+    assert.deepEqual(
+      marks.map((mark) => mark.centerX),
+      events.map((item) => {
+        const index = Math.floor((item.tradeTime / 1000 - T0) / MINUTE)
+        return timeToX(candles[index].time)
+      }),
+    )
+  })
+
   it('draws a mark at its own event time, never at the candle open price', () => {
     const candles = [candle(0, 100, 200, 120, 180)]
     const mark = build([event('short', 200_000, T0 + 30, 105)], candles)[0]

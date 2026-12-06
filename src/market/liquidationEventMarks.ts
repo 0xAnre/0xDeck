@@ -312,6 +312,9 @@ export function buildLiquidationEventMarks(
   const candleIndexByMark: number[] = []
   let candleIndex = 0
   let previousTradeTime = Number.NEGATIVE_INFINITY
+  /** `centerXCandle` belongs to this candle index; recomputed when it changes. */
+  let centerXCandleIndex = -1
+  let centerXCandle: number | null = null
 
   for (const event of events) {
     if (!Number.isFinite(event.notional) || !Number.isFinite(event.tradeTime)) continue
@@ -344,7 +347,17 @@ export function buildLiquidationEventMarks(
       continue
     }
 
-    const centerX = params.timeToX(candle.time)
+    // The centre is a per-candle fact: resolve it when the scan enters a candle
+    // instead of once per event in it (16–83 events per candle at current
+    // densities, each previously paying a `timeToCoordinate` call). The value is
+    // still recomputed on every paint — nothing survives this call — and the
+    // visibility rejection below is per candle, so an off-plot candle still
+    // drops all of its events.
+    if (centerXCandleIndex !== candleIndex) {
+      centerXCandleIndex = candleIndex
+      centerXCandle = params.timeToX(candle.time)
+    }
+    const centerX = centerXCandle
     if (centerX === null || !Number.isFinite(centerX)) continue
     if (centerX < -halfSpacing || centerX > plotWidth + halfSpacing) continue
 
