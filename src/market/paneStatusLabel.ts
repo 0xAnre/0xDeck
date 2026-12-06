@@ -35,6 +35,15 @@ export const PANE_STATUS_LABEL_LEFT_INSET_CSS = 8
  * growing without one.
  */
 export const PANE_STATUS_LABEL_STALE_AFTER_MS = 15_000
+/**
+ * Repaint cadence of a pane label whose status carries an age (`LIVE <n>s ago`,
+ * `STALE <n>s`): one second, the label's own age granularity. The label is
+ * composed per paint, so a polled pane requests one repaint per this period.
+ * Without it the age would only advance when some other chart change happened
+ * to redraw the pane, and a failing read (which changes no data) would never
+ * surface as `STALE`.
+ */
+export const PANE_STATUS_LABEL_REFRESH_MS = 1_000
 
 export type PaneStatusTone = 'live' | 'stale' | 'pending'
 

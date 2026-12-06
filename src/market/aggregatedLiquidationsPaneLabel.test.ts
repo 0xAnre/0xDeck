@@ -65,7 +65,8 @@ describe('aggregated liquidations pane label (Issue #306)', () => {
       }),
       {
         // The age keeps growing, which is also how a failing read surfaces: no
-        // fresh window means no fresh timestamp.
+        // fresh window means no fresh timestamp. The label is composed at paint
+        // time from the paint clock, never stored as a finished string.
         text: 'AGG LIQ · BINANCE · STALE 20s',
         compactText: 'LIQ · BIN · STALE 20s',
         tone: 'stale',
@@ -80,6 +81,27 @@ describe('aggregated liquidations pane label (Issue #306)', () => {
       }).tone,
       'live',
     )
+  })
+
+  it('composes a fresh age for every paint of the same applied window', () => {
+    // The panel keeps only the applied timestamp and the source setting; the
+    // label itself is built per paint (PR #309 review M1). Composing the same
+    // window at later paint times must therefore age the text and, past the
+    // staleness window, go stale without any new data.
+    const paintedAt = (offsetMs: number) =>
+      aggregatedLiquidationsPaneLabel({
+        source: 'binance',
+        lastAppliedAt: LOADED_AT,
+        nowMs: LOADED_AT + offsetMs,
+      })
+    assert.equal(paintedAt(0).text, 'AGG LIQ · BINANCE · LIVE 0s ago')
+    assert.equal(paintedAt(1_000).text, 'AGG LIQ · BINANCE · LIVE 1s ago')
+    assert.equal(paintedAt(12_000).text, 'AGG LIQ · BINANCE · LIVE 12s ago')
+    assert.deepEqual(paintedAt(16_000), {
+      text: 'AGG LIQ · BINANCE · STALE 16s',
+      compactText: 'LIQ · BIN · STALE 16s',
+      tone: 'stale',
+    })
   })
 
   it('maps the source token from the pane setting, not the chart exchange', () => {

@@ -377,8 +377,9 @@ import {
 import { aggregatedLiquidationsPaneLabel } from '@/market/aggregatedLiquidationsPaneLabel'
 import {
   type AggregatedLiquidationsSettings,
+  type AggregatedLiquidationsSource,
 } from '@/market/aggregatedLiquidationsSettings'
-import type { PaneStatusLabel } from '@/market/paneStatusLabel'
+import { PANE_STATUS_LABEL_REFRESH_MS } from '@/market/paneStatusLabel'
 import { AggregatedLiquidationsSettingsDialog } from '@/market/AggregatedLiquidationsSettingsDialog'
 import { LiquidationEventMarksSettingsDialog } from '@/market/LiquidationEventMarksSettingsDialog'
 import { PriceLevelsSettingsDialog } from '@/market/PriceLevelsSettingsDialog'
@@ -674,18 +675,6 @@ function priceLevelLabel(kind: PriceLevelKind): LiquidationLevelsStatusLabel {
     nowMs,
   })
 }
-
-
-/**
- * Launch state of the Aggregated Liquidations pane label: no bucket window has
- * applied yet, so it reads `SYNCING` (and the timestamp branch is unused).
- */
-const AGGREGATED_LIQUIDATIONS_SYNCING_LABEL: PaneStatusLabel =
-  aggregatedLiquidationsPaneLabel({
-    source: 'binance',
-    lastAppliedAt: null,
-    nowMs: 0,
-  })
 
 const NO_ACCOUNT_FILLS: AccountFill[] = []
 const NO_HOVERED_ACCOUNT_FILLS: BucketedHyperliquidFill[] = []
@@ -1184,13 +1173,17 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const liquidationOverlayRef = useRef<AggregatedLiquidationsChartOverlay | null>(null)
   const liquidationSettingsRef = useRef(liquidationSettings)
   /**
-   * Latest pane label for the overlay's per-paint getter. The overlay outlives
-   * every bucket/status render (recreating it would rebuild the pane), so it
-   * reads this ref instead of a captured value.
+   * Inputs of the pane label, not a composed label: the overlay composes
+   * `aggregatedLiquidationsPaneLabel` on **every paint** from these, so the age
+   * (`LIVE <n>s ago`) and `STALE` follow the paint clock instead of freezing at
+   * the age the last render happened to have (PR #309 review M1). The overlay
+   * outlives every bucket/status render (recreating it would rebuild the pane),
+   * so it reads this ref.
    */
-  const liquidationPaneLabelRef = useRef<PaneStatusLabel>(
-    AGGREGATED_LIQUIDATIONS_SYNCING_LABEL,
-  )
+  const liquidationLabelSourceRef = useRef<{
+    source: AggregatedLiquidationsSource
+    lastAppliedAt: number | null
+  }>({ source: liquidationSettings.source, lastAppliedAt: null })
   const priceLevelSupportedRef = useRef<Record<PriceLevelKind, boolean>>({
     liquidation: false,
     'stop-loss': false,
@@ -3793,7 +3786,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     const overlay = createAggregatedLiquidationsChartOverlay(
       chart,
       liquidationSettingsRef.current.position,
-      () => liquidationPaneLabelRef.current,
+      // Composed per paint and never stored: the age and `STALE` are a function
+      // of the moment the pane is drawn, not of the last React render.
+      () =>
+        aggregatedLiquidationsPaneLabel({
+          source: liquidationLabelSourceRef.current.source,
+          lastAppliedAt: liquidationLabelSourceRef.current.lastAppliedAt,
+          nowMs: Date.now(),
+        }),
     )
     liquidationOverlayRef.current = overlay
 
@@ -3806,19 +3806,34 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   }, [chartReady, liquidationsEnabled])
 
   /**
-   * The Aggregated Liquidations pane label (title · data source · feed status).
-   * Built from the pane's own `source` **setting** and its applied bucket
-   * window, never from the candle exchange, so a Hyperliquid chart states
-   * `AGG LIQ · BINANCE` with the Indicators menu closed (Issue #306). The
-   * overlay reads it per paint, so this only has to keep the ref current.
+   * The Aggregated Liquidations pane label (title · data source · feed status)
+   * reads the pane's own `source` **setting** and its applied bucket window,
+   * never the candle exchange, so a Hyperliquid chart states
+   * `AGG LIQ · BINANCE` with the Indicators menu closed (Issue #306). Only the
+   * inputs are kept current here; the overlay composes the label per paint, so
+   * the age is never older than the frame.
    */
   useEffect(() => {
-    liquidationPaneLabelRef.current = aggregatedLiquidationsPaneLabel({
+    liquidationLabelSourceRef.current = {
       source: liquidationSettings.source,
       lastAppliedAt: liquidationLabelLastAppliedAt,
-      nowMs: Date.now(),
-    })
+    }
   }, [liquidationLabelLastAppliedAt, liquidationSettings.source])
+
+  /**
+   * Repaint the pane label once per second while it is shown. The label states
+   * the age of the last applied bucket read, and a failing read changes no data,
+   * so nothing else would repaint the pane: without this tick the age would stop
+   * at whatever the last render happened to show and `STALE` would be
+   * unreachable. One label line per paint, no geometry work.
+   */
+  useEffect(() => {
+    if (!chartReady || !liquidationsEnabled) return
+    const timer = window.setInterval(() => {
+      liquidationOverlayRef.current?.update()
+    }, PANE_STATUS_LABEL_REFRESH_MS)
+    return () => window.clearInterval(timer)
+  }, [chartReady, liquidationsEnabled])
 
   useEffect(() => {
     liquidationSettingsRef.current = liquidationSettings

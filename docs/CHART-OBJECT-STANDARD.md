@@ -86,7 +86,12 @@ shared painter (`src/market/paneStatusLabel.ts`) with the same font, insets, rig
 offset, stacking step and tone colours in every pane — a pane never grows its own label style. The
 status keeps the existing vocabulary and tones (`LIVE <n>s ago`, `STALE <n>s`, `SYNCING`,
 `OFFLINE`; a polled pane adds `STALE` once its last applied read leaves the staleness window). The
-label is measured with `measureText` against the pane's usable width and degrades to the **shorter
+label is composed **at paint time** from the pane's current inputs (its applied timestamp plus
+`Date.now()`), never stored as a finished string, so `LIVE <n>s ago` keeps aging and `STALE` is
+reachable; a polled pane therefore repaints once per second while it is shown
+(`PANE_STATUS_LABEL_REFRESH_MS` in `src/market/paneStatusLabel.ts`), which keeps the age honest even
+when a failing read changes no data. The label is measured with `measureText` against the pane's
+usable width and degrades to the **shorter
 title/source token** (`HL`, `BIN`, `LIQ`) instead of clipping or dropping the source, and it fits
 inside the pane's existing padding — no pane height, layout, bar or profile geometry changes. It is
 presentation only: no setting, no persistence key and no data path. The token comes from the

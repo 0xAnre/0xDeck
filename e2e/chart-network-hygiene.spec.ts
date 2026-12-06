@@ -527,6 +527,32 @@ test('hyperliquid chart: Aggregated Liquidations reads only Binance buckets', as
   expect(barInk.long, 'long-liquidation bar pixels').toBeGreaterThan(20)
   expect(barInk.short, 'short-liquidation bar pixels').toBeGreaterThan(20)
 
+  // The age is composed at paint time (PR #309 review M1): a stored label froze
+  // at `LIVE 0s ago`, so no second value could ever appear. The canvas recorder
+  // keeps every *distinct* painted string, and this page has no live kline
+  // socket, so the only thing that can advance the age is the pane's own
+  // per-second repaint.
+  const paintedLiveAges = async () =>
+    (await paneCanvas.texts())
+      .map((text) => /^AGG LIQ \u00b7 BINANCE \u00b7 LIVE (\d+)s ago$/.exec(text)?.[1])
+      .filter((age) => age !== undefined)
+  await expect
+    .poll(async () => new Set(await paintedLiveAges()).size, {
+      message: "the pane paints more than one live age",
+      timeout: 20_000,
+    })
+    .toBeGreaterThan(1)
+
+  // A failing bucket read changes no data, so the pane has to reach `STALE` on
+  // its own repaints instead of claiming a fresh read forever.
+  await page.route(/\/liquidations\/buckets/, (route) => route.abort())
+  await expect
+    .poll(() => panePaints(paneCanvas, /^AGG LIQ \u00b7 BINANCE \u00b7 STALE \d+s$/), {
+      message: "the pane stops claiming a live read when the buckets stop applying",
+      timeout: 40_000,
+    })
+    .toBe(true)
+
   // Printed so a local run (and the PR) carries the text actually painted.
   console.log(
     `[hyperliquid liquidations] pane labels=${JSON.stringify(
