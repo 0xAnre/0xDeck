@@ -483,7 +483,11 @@ export async function fetchLiquidationEventMarksHistoryPage(
           beforeId: params.beforeId,
           limit,
           minNotionalUsd: params.minNotionalUsd,
-          signal: params.signal,
+          // Signal-free on purpose: the page is shared by every panel on this
+          // cursor, so one panel's window change must not reject a page another
+          // panel is waiting for. The caller checks its own signal before
+          // applying the result.
+          signal: undefined,
           // The marks own the 600 s cache above; the history module's 30 s
           // cache would otherwise make the two reuse policies collide.
           cache: false,
