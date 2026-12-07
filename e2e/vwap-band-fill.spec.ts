@@ -246,7 +246,13 @@ test.describe('session VWAP band fill geometry', () => {
     await openHarness(page)
     await createChart(page, { barCount: 1_000, visibleBars: VISIBLE_BARS })
 
-    await page.evaluate(() => window.__vwapHarness.setVisible(false))
+    await page.evaluate(async () => {
+      await window.__vwapHarness.setVisible(false)
+      // The hide repaint can be scheduled one frame after the two frames the
+      // setter awaits; macOS measured 3 clears landing after the reset. Drain
+      // the scheduled frames before starting the idle window.
+      await window.__vwapHarness.waitFrames(2)
+    })
     await reset(page)
     await page.waitForTimeout(300)
     const hidden = await stats(page)

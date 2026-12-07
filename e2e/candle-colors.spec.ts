@@ -514,11 +514,18 @@ async function probeCandleCanvas(
             if (matches((y * width + x) * 4, bodyTarget, bodyAlpha)) columns[x] += 1
           }
         }
-        let centerX = -1
-        for (let x = 0; x < width; x += 1) {
-          if (columns[x] > 3 && (centerX === -1 || columns[x] > columns[centerX])) centerX = x
-        }
-        if (centerX >= 0) {
+        // A body clipped by a canvas edge cannot prove a 1 px border: the
+        // border lies outside the bitmap. macOS selected a left-edge-clipped
+        // candle in 1 of 5 repeated runs (measured centerX 2, left 0,
+        // leftBorderRun 0), so only consider bodies whose four edges are
+        // inside the canvas. The border assertions themselves are unchanged.
+        const candidates = columns
+          .map((count, x) => ({ x, count }))
+          .filter((candidate) => candidate.count > 3)
+          .sort((first, second) => second.count - first.count || first.x - second.x)
+
+        for (const candidate of candidates) {
+          const centerX = candidate.x
           let bestTop = -1
           let bestBottom = -1
           let runStart = -1
@@ -533,69 +540,70 @@ async function probeCandleCanvas(
               runStart = -1
             }
           }
-          if (bestTop >= 0) {
-            const centerY = Math.round((bestTop + bestBottom) / 2)
-            let left = centerX
-            let right = centerX
-            while (left > 0 && matches((centerY * width + left - 1) * 4, bodyTarget, bodyAlpha)) left -= 1
-            while (right < width - 1 && matches((centerY * width + right + 1) * 4, bodyTarget, bodyAlpha)) {
-              right += 1
-            }
-            let top = bestTop
-            let bottom = bestBottom
-            while (top > 0 && matches(((top - 1) * width + centerX) * 4, bodyTarget, bodyAlpha)) top -= 1
-            while (
-              bottom < height - 1 &&
-              matches(((bottom + 1) * width + centerX) * 4, bodyTarget, bodyAlpha)
-            ) {
-              bottom += 1
-            }
-
-            const borderTarget = expected.borderRising
-            const borderAlpha = expectedAlpha.borderRising
-            const borderRun = (startX: number, step: -1 | 1) => {
-              let run = 0
-              let x = startX
-              while (
-                x >= 0 &&
-                x < width &&
-                matches((centerY * width + x) * 4, borderTarget, borderAlpha)
-              ) {
-                run += 1
-                x += step
-              }
-              return run
-            }
-            const verticalBorderRun = (startY: number, step: -1 | 1) => {
-              let run = 0
-              let y = startY
-              while (
-                y >= 0 &&
-                y < height &&
-                matches((y * width + centerX) * 4, borderTarget, borderAlpha)
-              ) {
-                run += 1
-                y += step
-              }
-              return run
-            }
-
-            const offset = (centerY * width + centerX) * 4
-            bodyPixel = [data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]
-            body = {
-              centerX,
-              centerY,
-              left,
-              right,
-              top,
-              bottom,
-              leftBorderRun: pixelSpec.borderRising.alpha > 0 ? borderRun(left - 1, -1) : 0,
-              rightBorderRun: pixelSpec.borderRising.alpha > 0 ? borderRun(right + 1, 1) : 0,
-              topBorderRun: pixelSpec.borderRising.alpha > 0 ? verticalBorderRun(top - 1, -1) : 0,
-              bottomBorderRun:
-                pixelSpec.borderRising.alpha > 0 ? verticalBorderRun(bottom + 1, 1) : 0,
-            }
+          if (bestTop < 0) continue
+          const centerY = Math.round((bestTop + bestBottom) / 2)
+          let left = centerX
+          let right = centerX
+          while (left > 0 && matches((centerY * width + left - 1) * 4, bodyTarget, bodyAlpha)) left -= 1
+          while (right < width - 1 && matches((centerY * width + right + 1) * 4, bodyTarget, bodyAlpha)) {
+            right += 1
           }
+          let top = bestTop
+          let bottom = bestBottom
+          while (top > 0 && matches(((top - 1) * width + centerX) * 4, bodyTarget, bodyAlpha)) top -= 1
+          while (
+            bottom < height - 1 &&
+            matches(((bottom + 1) * width + centerX) * 4, bodyTarget, bodyAlpha)
+          ) {
+            bottom += 1
+          }
+          if (left <= 0 || right >= width - 1 || top <= 0 || bottom >= height - 1) continue
+
+          const borderTarget = expected.borderRising
+          const borderAlpha = expectedAlpha.borderRising
+          const borderRun = (startX: number, step: -1 | 1) => {
+            let run = 0
+            let x = startX
+            while (
+              x >= 0 &&
+              x < width &&
+              matches((centerY * width + x) * 4, borderTarget, borderAlpha)
+            ) {
+              run += 1
+              x += step
+            }
+            return run
+          }
+          const verticalBorderRun = (startY: number, step: -1 | 1) => {
+            let run = 0
+            let y = startY
+            while (
+              y >= 0 &&
+              y < height &&
+              matches((y * width + centerX) * 4, borderTarget, borderAlpha)
+            ) {
+              run += 1
+              y += step
+            }
+            return run
+          }
+
+          const offset = (centerY * width + centerX) * 4
+          bodyPixel = [data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]
+          body = {
+            centerX,
+            centerY,
+            left,
+            right,
+            top,
+            bottom,
+            leftBorderRun: pixelSpec.borderRising.alpha > 0 ? borderRun(left - 1, -1) : 0,
+            rightBorderRun: pixelSpec.borderRising.alpha > 0 ? borderRun(right + 1, 1) : 0,
+            topBorderRun: pixelSpec.borderRising.alpha > 0 ? verticalBorderRun(top - 1, -1) : 0,
+            bottomBorderRun:
+              pixelSpec.borderRising.alpha > 0 ? verticalBorderRun(bottom + 1, 1) : 0,
+          }
+          break
         }
       }
 
