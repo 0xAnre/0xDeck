@@ -96,8 +96,12 @@ describe('liquidation event marks history contract', () => {
     assert.equal(LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS, 40_000)
     assert.equal(liquidationEventMarksIntervalSeconds('1m'), 60)
     assert.equal(liquidationEventMarksIntervalSeconds('1h'), 3_600)
-    assert.match(LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY, /lowering it re-reads/)
+    assert.match(
+      LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY,
+      /lowering it below what the covered pages used re-reads/,
+    )
     assert.match(LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY, /raising it never refetches/)
+    assert.match(LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY, /within that band is free/)
   })
 
   it('sends min_notional in the request URL', async () => {
@@ -136,18 +140,19 @@ describe('liquidation event marks history contract', () => {
     assert.match(calls[0], /min_notional=250000/)
   })
 
-  it('never merges a sub-threshold event into the buffer', () => {
-    const merged = mergeLiquidationEventMarkEvents(
-      [],
-      [
-        event(99_999, T0, 'below'),
-        event(100_000, T0 + 1, 'at'),
-        event(150_000, T0 + 2, 'above'),
-      ],
-      { minNotionalUsd: THRESHOLD },
-    )
+  it('never merges a sub-threshold history event into the buffer', async () => {
+    const { cache } = harnessState()
+    const result = await load({
+      cache,
+      loadPage: async () =>
+        page([
+          event(99_999, T0, 'below'),
+          event(100_000, T0 + 1, 'at'),
+          event(150_000, T0 + 2, 'above'),
+        ]),
+    })
     assert.deepEqual(
-      merged.map((item) => item.id),
+      result.events.map((item) => item.id),
       ['at', 'above'],
     )
   })
@@ -166,8 +171,8 @@ describe('liquidation event marks history contract', () => {
         })
       },
     })
-    assert.equal(first.requests, 1)
-    assert.equal(first.state.lowestFetchedMinNotionalUsd, THRESHOLD)
+    assert.equal(first.pagesRead, 1)
+    assert.equal(first.state.coverageMinNotionalUsd, THRESHOLD)
 
     const raised = await load({
       cache,
@@ -179,8 +184,8 @@ describe('liquidation event marks history contract', () => {
         return page([])
       },
     })
-    assert.equal(raised.requests, 0)
-    assert.equal(raised.state.lowestFetchedMinNotionalUsd, THRESHOLD)
+    assert.equal(raised.pagesRead, 0)
+    assert.equal(raised.state.coverageMinNotionalUsd, THRESHOLD)
     assert.equal(raised.state.cursor?.before, (T0 - 1_000) * 1000)
     assert.deepEqual(
       raised.events.map((item) => item.id),
@@ -200,7 +205,7 @@ describe('liquidation event marks history contract', () => {
           nextBeforeId: 'high',
         }),
     })
-    assert.equal(first.requests, 1)
+    assert.equal(first.pagesRead, 1)
 
     const requested: Array<number | null | undefined> = []
     const lowered = await load({
@@ -217,15 +222,179 @@ describe('liquidation event marks history contract', () => {
         })
       },
     })
-    assert.equal(lowered.requests, 1)
+    assert.equal(lowered.pagesRead, 1)
     assert.deepEqual(requested, [50_000])
-    assert.equal(lowered.state.lowestFetchedMinNotionalUsd, 50_000)
+    assert.equal(lowered.state.coverageMinNotionalUsd, 50_000)
     assert.equal(lowered.state.cursor, null)
     assert.equal(lowered.state.exhausted, true)
     assert.deepEqual(
       lowered.events.map((item) => item.id),
       ['high', 'low'],
     )
+  })
+
+  it('does not refetch after a raise that read no page, then a lower back', async () => {
+    const { cache } = harnessState()
+    let calls = 0
+    const head = await load({
+      cache,
+      loadPage: async () => {
+        calls += 1
+        return page([event(150_000, T0 + 10, 'head')], {
+          hasMore: true,
+          nextBefore: (T0 - 1_000) * 1000,
+          nextBeforeId: 'head',
+        })
+      },
+    })
+    const raised = await load({
+      cache,
+      state: head.state,
+      events: head.events,
+      minNotionalUsd: 250_000,
+      loadPage: async () => {
+        calls += 1
+        return page([])
+      },
+    })
+    assert.equal(raised.pagesRead, 0)
+    assert.equal(raised.state.coverageMinNotionalUsd, THRESHOLD)
+
+    const lowered = await load({
+      cache,
+      state: raised.state,
+      events: raised.events,
+      minNotionalUsd: THRESHOLD,
+      loadPage: async () => {
+        calls += 1
+        return page([])
+      },
+    })
+    assert.equal(lowered.pagesRead, 0)
+    assert.equal(lowered.state.coverageMinNotionalUsd, THRESHOLD)
+    assert.equal(calls, 1)
+  })
+
+  it('re-walks from the head once after a raise, a page at the raised filter and a partial lower', async () => {
+    const { cache } = harnessState()
+    const requested: Array<{
+      before: number | null | undefined
+      minNotionalUsd: number | null | undefined
+    }> = []
+    let calls = 0
+    const head = await load({
+      cache,
+      loadPage: async (params) => {
+        calls += 1
+        requested.push({ before: params.before, minNotionalUsd: params.minNotionalUsd })
+        return page([event(150_000, T0 + 10, 'head')], {
+          hasMore: true,
+          nextBefore: (T0 - 1_000) * 1000,
+          nextBeforeId: 'head',
+        })
+      },
+    })
+    const raised = await load({
+      cache,
+      state: head.state,
+      events: head.events,
+      minNotionalUsd: 250_000,
+      loadPage: async (params) => {
+        calls += 1
+        requested.push({ before: params.before, minNotionalUsd: params.minNotionalUsd })
+        return page([])
+      },
+    })
+    assert.equal(raised.pagesRead, 0)
+    assert.equal(raised.state.coverageMinNotionalUsd, THRESHOLD)
+
+    // Pan while raised: the next older page is fetched at min_notional=250000.
+    const panned = await load({
+      cache,
+      state: raised.state,
+      events: raised.events,
+      minNotionalUsd: 250_000,
+      requestedOldestTimeMs: (T0 - 5_000) * 1000,
+      loadPage: async (params) => {
+        calls += 1
+        requested.push({ before: params.before, minNotionalUsd: params.minNotionalUsd })
+        return page([event(300_000, T0 - 2_000, 'raised-page')], {
+          hasMore: false,
+          nextBefore: null,
+          nextBeforeId: null,
+        })
+      },
+    })
+    assert.equal(panned.pagesRead, 1)
+    assert.equal(requested.at(-1)?.minNotionalUsd, 250_000)
+    assert.equal(panned.state.coverageMinNotionalUsd, 250_000)
+
+    // Lower back to 100000: below the 250000 the coverage now uses, so exactly
+    // one fresh head page at the new filter restores the [100000, 250000) band.
+    const lowered = await load({
+      cache,
+      state: panned.state,
+      events: panned.events,
+      minNotionalUsd: THRESHOLD,
+      requestedOldestTimeMs: (T0 - 5_000) * 1000,
+      loadPage: async (params) => {
+        calls += 1
+        requested.push({ before: params.before, minNotionalUsd: params.minNotionalUsd })
+        return page([event(150_000, T0 + 20, 'band-restored')], {
+          hasMore: false,
+          nextBefore: null,
+          nextBeforeId: null,
+        })
+      },
+    })
+    assert.equal(lowered.pagesRead, 1)
+    assert.deepEqual(requested.at(-1), { before: null, minNotionalUsd: THRESHOLD })
+    assert.equal(lowered.state.coverageMinNotionalUsd, THRESHOLD)
+    assert.ok(lowered.events.some((item) => item.id === 'band-restored'))
+    // One cold head page, no page for the raise, one raised-filter page and one
+    // fresh head page after the lower.
+    assert.equal(calls, 3)
+  })
+
+  it('keeps a live event inside a raised band across raise and lower', async () => {
+    const { cache } = harnessState()
+    const head = await load({
+      cache,
+      loadPage: async () =>
+        page([event(150_000, T0 + 10, 'head')], {
+          hasMore: true,
+          nextBefore: (T0 - 1_000) * 1000,
+          nextBeforeId: 'head',
+        }),
+    })
+    const raised = await load({
+      cache,
+      state: head.state,
+      events: head.events,
+      minNotionalUsd: 250_000,
+      loadPage: async () => page([]),
+    })
+    assert.equal(raised.pagesRead, 0)
+
+    // The panel's live merge is unfiltered (the buffer is a superset and paint
+    // hides sub-threshold marks), so a live event in [100000, 250000) stays in
+    // the buffer while the threshold is raised.
+    const withLive = mergeLiquidationEventMarkEvents(
+      raised.events,
+      [event(150_000, T0 + 20, 'live-band')],
+      { candleTimes: [T0, T0 + MINUTE], interval: '1m' },
+    )
+    assert.ok(withLive.some((item) => item.id === 'live-band'))
+
+    const lowered = await load({
+      cache,
+      state: raised.state,
+      events: withLive,
+      minNotionalUsd: THRESHOLD,
+      loadPage: async () => page([]),
+    })
+    assert.equal(lowered.pagesRead, 0)
+    assert.ok(lowered.events.some((item) => item.id === 'live-band'))
   })
 })
 
@@ -262,7 +431,7 @@ describe('progressive liquidation event marks paging', () => {
       requestedOldestTimeMs: (T0 + 400) * 1000,
       loadPage,
     })
-    assert.equal(first.requests, 1)
+    assert.equal(first.pagesRead, 1)
     // Page 1 covers down to T0+300; T0+400 is already inside it.
 
     const second = await load({
@@ -272,7 +441,7 @@ describe('progressive liquidation event marks paging', () => {
       requestedOldestTimeMs: (T0 + 250) * 1000,
       loadPage,
     })
-    assert.equal(second.requests, 1)
+    assert.equal(second.pagesRead, 1)
     assert.equal(second.state.cursor?.before, (T0 + 100) * 1000)
 
     const third = await load({
@@ -282,7 +451,7 @@ describe('progressive liquidation event marks paging', () => {
       requestedOldestTimeMs: (T0 - 150) * 1000,
       loadPage,
     })
-    assert.equal(third.requests, 1)
+    assert.equal(third.pagesRead, 1)
     assert.equal(third.state.cursor?.before, (T0 - 200) * 1000)
     assert.deepEqual(
       third.events.map((item) => item.id),
@@ -310,7 +479,7 @@ describe('progressive liquidation event marks paging', () => {
         })
       },
     })
-    assert.equal(first.requests, 1)
+    assert.equal(first.pagesRead, 1)
 
     for (const oldest of [T0 - 500, T0 - 200, T0 + 100, T0 + 1_000]) {
       const inside = await load({
@@ -323,7 +492,7 @@ describe('progressive liquidation event marks paging', () => {
           return page([])
         },
       })
-      assert.equal(inside.requests, 0)
+      assert.equal(inside.pagesRead, 0)
     }
     assert.equal(calls, 1)
   })
@@ -461,7 +630,7 @@ describe('progressive liquidation event marks paging', () => {
     )
     const result = await promise
     // The request happened, so it is counted; the page is not applied.
-    assert.equal(result.requests, 1)
+    assert.equal(result.pagesRead, 1)
     assert.deepEqual(result.events, [])
     assert.equal(result.failed, null)
   })
@@ -524,7 +693,7 @@ describe('progressive liquidation event marks paging', () => {
       requestedOldestTimeMs: (T0 - 600) * 1000,
       loadPage,
     })
-    assert.equal(first.requests, 2)
+    assert.equal(first.pagesRead, 2)
     assert.equal(calls.length, 2)
 
     // A second walk on the same cache: the head is read fresh (it is the live
@@ -534,7 +703,7 @@ describe('progressive liquidation event marks paging', () => {
       requestedOldestTimeMs: (T0 - 600) * 1000,
       loadPage,
     })
-    assert.equal(second.requests, 1)
+    assert.equal(second.pagesRead, 1)
     assert.equal(calls.length, 3)
     assert.deepEqual(
       second.events.map((item) => item.id).sort(),
@@ -555,7 +724,7 @@ describe('progressive liquidation event marks paging', () => {
         })
       },
     })
-    assert.equal(first.requests, 1)
+    assert.equal(first.pagesRead, 1)
     assert.equal(first.state.exhausted, true)
     assert.equal(shouldLoadLiquidationEventMarksHistory(first.state, 0), false)
 
@@ -569,7 +738,7 @@ describe('progressive liquidation event marks paging', () => {
         return page([])
       },
     })
-    assert.equal(again.requests, 0)
+    assert.equal(again.pagesRead, 0)
     assert.equal(calls, 1)
   })
 
@@ -586,7 +755,7 @@ describe('progressive liquidation event marks paging', () => {
       },
     })
     assert.equal(calls, 2)
-    assert.equal(result.requests, 0)
+    assert.equal(result.pagesRead, 0)
     assert.ok(result.failed instanceof Error)
     assert.equal(result.state.failed, true)
     assert.deepEqual(
@@ -612,7 +781,7 @@ describe('progressive liquidation event marks paging', () => {
     })
     assert.equal(calls, 2)
     assert.equal(result.failed, null)
-    assert.equal(result.requests, 1)
+    assert.equal(result.pagesRead, 1)
     assert.deepEqual(
       result.events.map((item) => item.id),
       ['recovered'],
@@ -668,7 +837,7 @@ describe('progressive liquidation event marks paging', () => {
       requestedOldestTimeMs: (T0 - 200_000) * 1000,
       loadPage,
     })
-    assert.equal(again.requests, 0)
+    assert.equal(again.pagesRead, 0)
     assert.equal(calls, 1)
     assert.equal(again.truncated, true)
   })
@@ -864,7 +1033,7 @@ describe('liquidation event marks history state', () => {
     const state = createLiquidationEventMarksHistoryState(THRESHOLD)
     const prepared = prepareLiquidationEventMarksHistoryState(state, 500_000)
     assert.equal(prepared.minNotionalUsd, 500_000)
-    assert.equal(prepared.lowestFetchedMinNotionalUsd, THRESHOLD)
+    assert.equal(prepared.coverageMinNotionalUsd, THRESHOLD)
     assert.equal(state.minNotionalUsd, THRESHOLD)
   })
 

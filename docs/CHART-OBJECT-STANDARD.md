@@ -700,9 +700,16 @@ event is independent, and two events in one candle produce two marks.
   drawn. Independent long / short visibility toggles. The threshold is also the backend
   `min_notional` floor of every history page. Side toggles and the label threshold persist and repaint
   the existing buffer only: they MUST NOT refetch event history, klines or the viewport. The minimum
-  notional follows the threshold-keyed contract: **lowering** it re-reads the covered range below the
-  previous threshold, while **raising** it never refetches and only narrows what the existing buffer
-  draws.
+  notional follows the threshold-keyed contract, measured against the threshold the **covered pages
+  were actually fetched with** (never a historical minimum): **raising** it never refetches and only
+  narrows what the existing buffer draws; **lowering** it to a value at or above that fetched
+  threshold is also free, because those pages already contain the band; **lowering** it below that
+  fetched threshold starts exactly one new walk from the head at the new `min_notional` and re-reads
+  the covered range. The raise → pan → lower sequence is the case this wording exists for: raise
+  `$100,000 → $250,000` (**0** requests), pan so older pages load at `min_notional=250000`, then lower
+  back to `$100,000` — the walk re-reads once so the `[100000, 250000)` band those pages skipped is
+  restored. Live events are never filtered by the current threshold; the buffer is a superset and
+  paint hides sub-threshold marks, so a raise/lower cycle cannot lose a live event in the band.
 - **Hover and pointer target (MUST).** Every mark owns a pointer target of at least
   **10 px in its shorter dimension**, independent of the painted thickness: at the default 1 m zoom a
   mark paints as a sub-pixel tick (≈ 0.2 px wide × 2–3 px tall), so a target bound to the paint would
@@ -754,8 +761,9 @@ event is independent, and two events in one candle produce two marks.
   shows no notice; loading older shows no notice; exhaustion stops silently; a failed page is retried
   once, then the non-blocking failure notice appears and every mark already drawn stays. A retention
   truncation is **terminal** for the panel — no further backfill from the truncated edge, because
-  another page would only evict what it fetched — and only **lowering** the minimum notional starts a
-  new walk. The truncation notice names the retention bound that actually stopped that walk and is
+  another page would only evict what it fetched — and only **lowering** the minimum notional below
+  the threshold the covered pages were fetched with starts a new walk. The truncation notice names
+  the retention bound that actually stopped that walk and is
   shown only while the loaded candle window still reaches **older than the oldest retained event**; a
   window the retained events fully cover shows no notice even though the state stays truncated. The
   reconnect gap fill keeps its own legacy bound, `AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES` pages of

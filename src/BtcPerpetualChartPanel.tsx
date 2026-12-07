@@ -3605,10 +3605,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     (incoming: AggregatedLiquidationEvent[]) => {
       if (incoming.length === 0) return
       setLiquidationEventMarksEvents((current) =>
+        // Deliberately unfiltered: the buffer is a superset and paint hides the
+        // sub-threshold marks. Filtering here would drop a live event inside a
+        // raised band permanently once the threshold is lowered again.
         mergeLiquidationEventMarkEvents(current, incoming, {
           candleTimes: candlesRef.current.map((candle) => candle.time),
           interval: activeIntervalRef.current,
-          minNotionalUsd: liquidationEventMarksSettingsRef.current.minNotionalUsd,
         }),
       )
     },
@@ -3685,7 +3687,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
               const merged = mergeLiquidationEventMarkEvents(current, gapFill.events, {
                 candleTimes: candlesRef.current.map((candle) => candle.time),
                 interval: activeIntervalRef.current,
-                minNotionalUsd: threshold,
               })
               liquidationEventMarksEventsRef.current = merged
               newestLiquidationEventMarkTradeTimeRef.current =
@@ -3724,7 +3725,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
             const merged = mergeLiquidationEventMarkEvents(current, result.events, {
               candleTimes: candlesRef.current.map((candle) => candle.time),
               interval: activeIntervalRef.current,
-              minNotionalUsd: threshold,
             })
             liquidationEventMarksEventsRef.current = merged
             newestLiquidationEventMarkTradeTimeRef.current =

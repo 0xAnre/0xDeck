@@ -11,8 +11,10 @@
  *   loaded candle window reaches past the range already covered. The cursor is
  *   kept between window changes, so a pan never restarts at the head.
  * - History is requested with the persisted minimum-notional threshold as
- *   `min_notional`. Raising the threshold never refetches; lowering it resets
- *   the walk and re-reads the range below the previous threshold.
+ *   `min_notional`. Raising the threshold never refetches. Lowering it below the
+ *   threshold the covered pages were actually fetched with resets the walk and
+ *   re-reads the range at the new threshold; lowering it to a value at or above
+ *   that threshold is free, because the covered band is already present.
  * - Pages are cached by `(before, before_id, limit, min_notional)` for a bounded
  *   time and count, so panning inside loaded data (and returning to a page)
  *   issues no request. The head key is the exception: it has no keyset below it,
@@ -83,10 +85,15 @@ export type LiquidationEventMarksHistoryCursor = AggregatedLiquidationsHistoryCu
 
 export type LiquidationEventMarksHistoryState = {
   /**
-   * Lowest threshold history was fetched with. Raising the setting keeps this
-   * value (and the buffer) unchanged; lowering it starts a new walk.
+   * Highest `min_notional` used by any page in the current coverage chain.
+   *
+   * It only moves when a page is actually read at a raised threshold, so a
+   * raise that requests nothing keeps the covered band's real filter. Lowering
+   * below it starts a new walk (the covered pages skipped that band); lowering
+   * to a value at or above it keeps the cursor and coverage, because those
+   * pages already contain every event the narrower filter needs.
    */
-  lowestFetchedMinNotionalUsd: number
+  coverageMinNotionalUsd: number
   /** Threshold currently requested by the settings record. */
   minNotionalUsd: number
   /** At least one page has been requested. */
@@ -140,7 +147,7 @@ export function createLiquidationEventMarksHistoryState(
 ): LiquidationEventMarksHistoryState {
   const threshold = normalizeThreshold(minNotionalUsd)
   return {
-    lowestFetchedMinNotionalUsd: threshold,
+    coverageMinNotionalUsd: threshold,
     minNotionalUsd: threshold,
     started: false,
     exhausted: false,
@@ -159,10 +166,16 @@ function normalizeThreshold(value: number): number {
 /**
  * Apply a settings threshold to the walk state.
  *
- * - Raising the threshold is free: the already-loaded buffer is a superset of
- *   what the narrower filter needs, so the cursor and coverage are kept.
- * - Lowering it starts a new walk at the head, because pages fetched with the
- *   higher filter skipped every event between the two thresholds.
+ * The comparison is against `coverageMinNotionalUsd` — the threshold the
+ * **covered pages were actually fetched with** — never against a historical
+ * minimum. That distinction is the contract:
+ *
+ * - raising: coverage and cursor are kept; **0** history requests;
+ * - lowering to a value **at or above** the coverage threshold: also kept, and
+ *   **0** requests, because the covered pages already contain that band;
+ * - lowering **below** the coverage threshold: a fresh walk from the head at
+ *   the new `min_notional`, because the covered pages skipped the band between
+ *   the two thresholds. The caller keeps the existing buffer.
  * - `null` (first run) starts a fresh walk.
  */
 export function prepareLiquidationEventMarksHistoryState(
@@ -171,7 +184,7 @@ export function prepareLiquidationEventMarksHistoryState(
 ): LiquidationEventMarksHistoryState {
   const threshold = normalizeThreshold(minNotionalUsd)
   if (state === null) return createLiquidationEventMarksHistoryState(threshold)
-  if (threshold < state.lowestFetchedMinNotionalUsd) {
+  if (threshold < state.coverageMinNotionalUsd) {
     return createLiquidationEventMarksHistoryState(threshold)
   }
   return { ...state, minNotionalUsd: threshold }
@@ -221,18 +234,28 @@ export function advanceLiquidationEventMarksHistoryState(
   requestedCursor: LiquidationEventMarksHistoryCursor | null,
 ): LiquidationEventMarksHistoryState {
   const pages = state.pages + 1
+  // This page was read with the threshold `prepare…` put on the state, so it
+  // now belongs to the coverage chain. A walk that mixes a raise with older
+  // pages must compare later lowers against the highest threshold used.
+  const fetched: LiquidationEventMarksHistoryState = {
+    ...state,
+    coverageMinNotionalUsd: Math.max(
+      state.coverageMinNotionalUsd,
+      state.minNotionalUsd,
+    ),
+  }
   if (!page.hasMore || page.nextBefore === null) {
-    return exhaustedState(state, pages)
+    return exhaustedState(fetched, pages)
   }
   const next: LiquidationEventMarksHistoryCursor = {
     before: page.nextBefore,
     beforeId: page.nextBeforeId,
   }
   if (!liquidationHistoryCursorAdvances(requestedCursor, next)) {
-    return exhaustedState(state, pages)
+    return exhaustedState(fetched, pages)
   }
   return {
-    ...state,
+    ...fetched,
     pages,
     started: true,
     failed: false,
@@ -247,12 +270,6 @@ export type MergeLiquidationEventMarkEventsOptions = {
   /** Chart interval, used to include the whole last loaded candle. */
   interval?: CandleInterval
   maxEvents?: number
-  /**
-   * Drop **incoming** events below this threshold. Existing buffer entries are
-   * kept, so raising the setting never mutates marks already loaded; it only
-   * stops new sub-threshold live events from entering.
-   */
-  minNotionalUsd?: number
 }
 
 /**
@@ -264,18 +281,16 @@ export type MergeLiquidationEventMarkEventsOptions = {
  * **farthest** from that window first. Events inside the window are therefore
  * the last to go, so a pan inside the loaded range does not evict what the user
  * is looking at. Ties inside the window keep the newest events.
+ *
+ * This merge never filters by the notional threshold: the buffer is a superset
+ * and the paint pass hides sub-threshold marks. That keeps a live event inside
+ * a raised band when the threshold is lowered again.
  */
 export function mergeLiquidationEventMarkEvents(
   current: readonly AggregatedLiquidationEvent[],
   incoming: readonly AggregatedLiquidationEvent[],
   options: MergeLiquidationEventMarkEventsOptions = {},
 ): AggregatedLiquidationEvent[] {
-  const minNotional =
-    options.minNotionalUsd !== undefined &&
-    Number.isFinite(options.minNotionalUsd) &&
-    options.minNotionalUsd > 0
-      ? options.minNotionalUsd
-      : null
   const seen = new Set<string>()
   const merged: AggregatedLiquidationEvent[] = []
   for (const event of current) {
@@ -284,7 +299,6 @@ export function mergeLiquidationEventMarkEvents(
     merged.push(event)
   }
   for (const event of incoming) {
-    if (minNotional !== null && event.notional < minNotional) continue
     if (seen.has(event.id)) continue
     seen.add(event.id)
     merged.push(event)
@@ -465,7 +479,6 @@ export type FetchLiquidationEventMarksHistoryPageParams = {
   beforeId?: string | null
   limit?: number
   minNotionalUsd?: number | null
-  signal?: AbortSignal
   cache?: LiquidationEventMarksPageCache
   loadPage?: (
     params: FetchLiquidationEventMarksHistoryPageParams,
@@ -566,11 +579,12 @@ export type LoadLiquidationEventMarksHistoryResult = {
   events: AggregatedLiquidationEvent[]
   state: LiquidationEventMarksHistoryState
   /**
-   * Pages **this** call read from the page source. A cache hit, a page already
-   * in flight for another caller, and a page whose only attempt(s) failed (that
-   * one is reported through `failed`) are not counted.
+   * Pages **this** call read from the page source — a page count, not an HTTP
+   * attempt count. A cache hit, a page already in flight for another caller,
+   * and a page whose only attempt(s) failed (that one is reported through
+   * `failed`) are not counted; a page that succeeded on its retry counts once.
    */
-  requests: number
+  pagesRead: number
   /** The second failure of a page, or `null`. Marks are never cleared. */
   failed: unknown | null
   /** `state.truncated`, copied for convenience. */
@@ -607,7 +621,7 @@ export async function loadLiquidationEventMarksHistory(
   const threshold = normalizeThreshold(params.minNotionalUsd)
   let state = prepareLiquidationEventMarksHistoryState(params.state, threshold)
   let events = params.events as AggregatedLiquidationEvent[]
-  let requests = 0
+  let pagesRead = 0
   const maxEvents = Math.max(
     1,
     Math.trunc(params.maxEvents ?? LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS),
@@ -624,7 +638,7 @@ export async function loadLiquidationEventMarksHistory(
     shouldLoadLiquidationEventMarksHistory(state, params.requestedOldestTimeMs)
   ) {
     if (params.signal?.aborted) break
-    if (requests > 0 && intervalMs > 0) await wait(intervalMs)
+    if (pagesRead > 0 && intervalMs > 0) await wait(intervalMs)
     if (params.signal?.aborted) break
 
     const requestedCursor = state.cursor
@@ -635,21 +649,20 @@ export async function loadLiquidationEventMarksHistory(
         beforeId: requestedCursor?.beforeId ?? null,
         limit: params.limit,
         minNotionalUsd: threshold,
-        signal: params.signal,
         cache: params.cache,
         loadPage: params.loadPage,
         retryCount: params.retryCount,
       })
       page = fetched.page
-      // Count the request, not the application: this call did read a page even
+      // Count the page, not the application: this call did read a page even
       // when it is about to discard it because its own signal fired.
-      if (fetched.requested) requests += 1
+      if (fetched.requested) pagesRead += 1
     } catch (error) {
       if (params.signal?.aborted) {
         return {
           events,
           state,
-          requests,
+          pagesRead,
           failed: null,
           truncated: state.truncated,
           retentionMaxEvents: maxEvents,
@@ -659,7 +672,7 @@ export async function loadLiquidationEventMarksHistory(
       return {
         events,
         state,
-        requests,
+        pagesRead,
         failed: error,
         truncated: state.truncated,
         retentionMaxEvents: maxEvents,
@@ -675,7 +688,6 @@ export async function loadLiquidationEventMarksHistory(
         candleTimes: params.candleTimes,
         interval: params.interval,
         maxEvents,
-        minNotionalUsd: threshold,
       })
       const oldest = oldestLiquidationEventMarkTimeMs(events)
       if (
@@ -692,7 +704,7 @@ export async function loadLiquidationEventMarksHistory(
   return {
     events,
     state,
-    requests,
+    pagesRead,
     failed: null,
     truncated: state.truncated,
     retentionMaxEvents: maxEvents,
@@ -772,5 +784,6 @@ export const LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY =
   `${LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT} events, cursor pages cached for ` +
   `${Math.round(LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_CACHE_TTL_MS / 60_000)} minutes, ` +
   `up to ${LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS.toLocaleString('en-US')} retained events. ` +
-  `The history request uses the minimum notional as a backend filter, so lowering it re-reads ` +
-  `the covered range and raising it never refetches.`
+  `The history request uses the minimum notional as a backend filter: raising it never refetches, ` +
+  `lowering it below what the covered pages used re-reads the covered range, and lowering it ` +
+  `within that band is free.`
