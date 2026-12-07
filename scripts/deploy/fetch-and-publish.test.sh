@@ -602,7 +602,12 @@ check "LATEST cleared (no commit describes the live tree)" "[ ! -f '$LEG_STAGE/L
 check "rolled-back-from is in FAILED"    "[ \"\$(cat '$LEG_STAGE/FAILED')\" = '$SHA_Q8' ]"
 check "rollback says why LATEST is empty" "printf '%s' \"\$out\" | grep -q 'records no commit'"
 check "rollback hold set"                "grep -q rollback '$LEG_STAGE/HOLD'"
-# The documented resume must now reach the deployment (the FAILED gate), not answer
+# An operator upgrading this script mid-incident inherits a state left by an older
+# build of it, which kept LATEST at the commit it rolled back from. That lie must not
+# make the next run answer "already deployed": FAILED has to win.
+printf '%s\n' "$SHA_Q8" > "$LEG_STAGE/LATEST"
+check "simulated legacy LATEST points at the failed commit" "[ \"\$(cat '$LEG_STAGE/LATEST')\" = '$SHA_Q8' ]"
+# The documented resume must reach the deployment (the FAILED gate), not answer
 # "already deployed" for a build that is not served.
 leg_run --release-hold >/dev/null 2>&1
 out="$(leg_run 2>&1)"; code=$?
