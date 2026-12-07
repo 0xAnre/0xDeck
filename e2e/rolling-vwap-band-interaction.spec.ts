@@ -9,12 +9,22 @@ import { expect, test, type Page } from '@playwright/test'
  * rows and settings persistence across reload — all through the normal app
  * shell. The Rolling instance is seeded with distinctive band colors so the
  * pixel scan cannot confuse a band with candles, markers or another series.
- * The click target is also chosen clear of the native centre line, because the
- * shared hit test probes that line before the band primitive. That clearance is
- * a real guard: the seeded magenta centre line is found by channel dominance
- * (an exact RGB match finds antialiased pixels only by accident), and its own
+ *
+ * The pixel is not "the first band-colored pixel": an outline is a 2 px stroke,
+ * so its top-most exact-color pixel is the antialiased edge of a run that is
+ * often near-vertical, where a press leaves the halo probe's ink count
+ * unchanged. The click target is the interior row of a thin run — a
+ * near-horizontal stroke crossing that column — because `bandColumnInk` counts
+ * ink rows in the columns 8 px either side of the press.
+ *
+ * Two guards keep the press on this band. The target is chosen clear of the
+ * native centre line, because the shared hit test probes that line before the
+ * band primitive: the seeded magenta centre line is found by channel dominance
+ * (an exact RGB match finds antialiased pixels only by accident) and its own
  * test proves the guard rejects real centre ink and real near-centre band
- * pixels instead of handing back the top-most band pixel.
+ * pixels. It is chosen clear of every other seeded object's ink too, because
+ * the hit test resolves one object per press, so a band inside another object's
+ * shared hit radius selects that object instead.
  */
 
 const WORKSPACE_STORAGE_KEY = '0xdeck-workspace'
@@ -43,6 +53,35 @@ const OVERLAY_HIT_RADIUS_PX = 6
  * target when this much room separates it from the centre line.
  */
 const CENTER_LINE_CLEARANCE_PX = OVERLAY_HIT_RADIUS_PX + 4
+/**
+ * A band outline is a 2 px stroke and antialiasing spreads it over 2–5 px in a
+ * column. A run this thin is the stroke crossing that column near-horizontally,
+ * the only shape whose interior changes the `bandColumnInk` count when the halo
+ * is added. Measured on the seeded 4σ fixture: pressing the first exact pixel of
+ * a near-vertical run kept the column ink at 3 before and after the press, while
+ * pressing 1 px inside a 3 px run raised it from 6 to 16.
+ */
+const BAND_STROKE_MIN_PX = 2
+const BAND_STROKE_MAX_PX = 5
+/** `bandColumnInk`'s ink rule: the band's own channel leads the other two by this much. */
+const BAND_INK_DOMINANCE = 25
+/**
+ * The native centre line is a 1 px stroke, so one column crosses it in 1–3 rows
+ * once antialiasing is counted. A wider run is a glyph stem (measured: a 19 px
+ * stem in the legend label, which shares the seeded magenta) or a candle.
+ */
+const CENTER_LINE_MAX_STROKE_PX = 3
+/**
+ * Share of the measured pane width the line's thin stroke must be drawn across:
+ * the span proof that replaces a fixed 200 px. Coverage of the pane, not one
+ * contiguous run, because candle bodies hide the line in long stretches:
+ * measured on the live pane (626 px wide, composed 686×216), 544 px of a 0.25σ
+ * pane and 593 px of a 1σ pane carry the detector's thin stroke, while the
+ * longest uninterrupted stretch falls to 275 px. The widest legend-label row —
+ * the row the former detector picked, because it carries the most ink — spans
+ * 99 px.
+ */
+const CENTER_LINE_MIN_DRAWN_RATIO = 0.5
 
 type StoredInstance = {
   id: string
@@ -118,11 +157,24 @@ function settingsDialog(page: Page) {
   return page.getByRole('dialog', { name: 'Rolling VWAP settings' })
 }
 
+/** `#RRGGBB` -> `[r, g, b]`, the channel triple the pixel probes compare against. */
+function colorChannels(hex: string): [number, number, number] {
+  return [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16),
+  ]
+}
+
 type BandPixel = { cssX: number; cssY: number; bitmapX: number; bitmapY: number }
 
 type CenterLinePixel = BandPixel & {
-  /** Horizontal extent (px) of centre ink in this pixel's row: a line, not a glyph. */
-  span: number
+  /** Thickness (px) of the centre-ink run in this column: a 1 px stroke, not a glyph stem. */
+  stroke: number
+  /** Pane columns (px) that thin stroke is drawn in, occluded columns included. */
+  drawnColumns: number
+  /** Measured pane width (px) the drawn span is compared with. */
+  paneWidth: number
   /** Distance (px) from this pixel to the reconstructed centre line in its column. */
   distance: number
   /** The clearance guard's verdict: `false` means the guard rejects this pixel. */
@@ -134,21 +186,36 @@ type BandScan = {
   candidates: number
   /** Candidates the clearance guard skipped because the centre line was too close. */
   rejected: number
-  /** Candidates the guard accepted; the first one in scan order is `target`. */
+  /** Candidates the guard accepted. */
   accepted: number
   /** Smallest distance (px) from any candidate to the centre line in its column. */
   nearest: number
-  /** First accepted candidate in scan order; `null` when the guard rejected every one. */
+  /**
+   * Widest-margin pressable stroke interior; `null` when no candidate is both
+   * clear of the centre line and clear of every rival object's ink.
+   */
   target: BandPixel | null
   /** Distance (px) of `target` to the centre line; `Infinity` when there is no target. */
   targetDistance: number
+  /** Thickness (px) of the band stroke `target` sits in. */
+  targetStroke: number
+  /** Offset (px) of `target` from that stroke's top edge; the interior, never the edge. */
+  targetOffset: number
+  /** Distance (px) to the nearest rival object's ink; `Infinity` when there is no rival. */
+  targetRivalClearance: number
   /** A proven centre-line pixel; `null` when no clearance was requested. */
   centerPixel: CenterLinePixel | null
 }
 
 /**
- * Scans the composed chart pane for the top-most band pixel of `hex` and
- * classifies every candidate against the native centre line.
+ * Scans the composed chart pane for a pressable pixel of the `hex` band and
+ * classifies every band-colored candidate against the native centre line.
+ *
+ * The press target is the interior row of a thin band-ink run — a stroke that
+ * crosses the column near-horizontally — rather than the first exact-color
+ * pixel, which is the antialiased edge of whatever run the scan meets first.
+ * `targetStroke`/`targetOffset` report that measured geometry, so a caller can
+ * assert the pixel is the stroke's own body and not its edge.
  *
  * With a `clearance` above 0 the centre line is found by channel dominance (see
  * `CENTER_LINE`), reconstructed as one y per column — every column's own ink,
@@ -156,16 +223,31 @@ type BandScan = {
  * in an occluded column still gets a real distance instead of an infinite one.
  * A candidate whose column sits within `clearance` px of that line is rejected:
  * a click there would resolve the native centre, which the shared hit test
- * probes first.
+ * probes first. `rivals` are the seeded colors of the pane's other chart
+ * objects; a candidate with rival ink inside the shared hit radius is rejected
+ * too, because that press resolves the rival object (measured on the 4σ/9σ
+ * fixture: a red band pixel 5 px from the green band opened `Rolling VWAP 2`).
  */
-async function scanBand(page: Page, hex: string, clearance: number): Promise<BandScan> {
-  const rgb = [
-    Number.parseInt(hex.slice(1, 3), 16),
-    Number.parseInt(hex.slice(3, 5), 16),
-    Number.parseInt(hex.slice(5, 7), 16),
-  ]
+async function scanBand(
+  page: Page,
+  hex: string,
+  clearance: number,
+  rivals: readonly string[] = [],
+): Promise<BandScan> {
+  const rgb = colorChannels(hex)
+  const rivalRgb = rivals.map(colorChannels)
   return page.evaluate(
-    ({ target, dominance, clearance }) => {
+    ({
+      target,
+      dominance,
+      clearance,
+      rivalTargets,
+      inkDominance,
+      strokeMin,
+      strokeMax,
+      radius,
+      centerMaxStroke,
+    }) => {
       const container = document.querySelector('[data-testid="btc-perp-chart"]')
       if (!(container instanceof HTMLElement)) throw new Error('chart container missing')
       const composed = document.createElement('canvas')
@@ -205,6 +287,27 @@ async function scanBand(page: Page, hex: string, clearance: number): Promise<Ban
           Math.abs(data[index + 1] - target[1]) <= 2 &&
           Math.abs(data[index + 2] - target[2]) <= 2
         )
+      }
+      const matchesRival = (x: number, y: number) => {
+        if (x < 0 || x >= width || y < 0 || y >= height) return false
+        const index = (y * width + x) * 4
+        return rivalTargets.some(
+          (rival) =>
+            Math.abs(data[index] - rival[0]) <= 2 &&
+            Math.abs(data[index + 1] - rival[1]) <= 2 &&
+            Math.abs(data[index + 2] - rival[2]) <= 2,
+        )
+      }
+      // `bandColumnInk`'s ink rule: the band's own channel leads the other two.
+      // The seeded colors and the grey candles keep this band-specific.
+      const bandChannel = target.indexOf(Math.max(...target))
+      const isBandInk = (x: number, y: number) => {
+        if (x < 0 || x >= width || y < 0 || y >= height) return false
+        const index = (y * width + x) * 4
+        const values = [data[index], data[index + 1], data[index + 2]]
+        const value = values[bandChannel]
+        const others = values.filter((_, position) => position !== bandChannel)
+        return value > 120 && value - Math.max(...others) > inkDominance
       }
       // The candle pane is the widest, tallest layer; the price scale and the
       // time scale are separate layers and hold no centre-line ink.
@@ -262,8 +365,6 @@ async function scanBand(page: Page, hex: string, clearance: number): Promise<Ban
       let rejected = 0
       let accepted = 0
       let nearest = Number.POSITIVE_INFINITY
-      let targetPixel: BandPixel | null = null
-      let targetDistance = Number.POSITIVE_INFINITY
       for (let y = 0; y < Math.floor(height * 0.85); y += 1) {
         for (let x = Math.floor(width * 0.1); x < Math.floor(width * 0.75); x += 1) {
           if (!matchesBand(x, y)) continue
@@ -275,7 +376,78 @@ async function scanBand(page: Page, hex: string, clearance: number): Promise<Ban
             continue
           }
           accepted += 1
-          if (targetPixel !== null) continue
+        }
+      }
+
+      // Band ink runs in one column. A stroke crossing this column
+      // near-horizontally shows one run of 2–5 px; a steep segment spreads over
+      // many rows, and its edge pixel is the one whose press the halo probe
+      // cannot see.
+      const inkRuns = (x: number): Array<{ top: number; bottom: number }> => {
+        const runs: Array<{ top: number; bottom: number }> = []
+        let start = -1
+        for (let y = 0; y < height; y += 1) {
+          if (isBandInk(x, y)) {
+            if (start === -1) start = y
+            continue
+          }
+          if (start !== -1) {
+            runs.push({ top: start, bottom: y - 1 })
+            start = -1
+          }
+        }
+        if (start !== -1) runs.push({ top: start, bottom: height - 1 })
+        return runs
+      }
+      const crossesRow = (x: number, y: number) =>
+        inkRuns(x).some((run) => y >= run.top - 1 && y <= run.bottom + 1)
+      // How far the nearest rival object's ink is. The seeded colors are drawn
+      // at full opacity, so an exact match finds the rival stroke itself. The
+      // search reaches three hit radii, so a clear target reports where the rival
+      // actually is instead of only "nothing inside the radius".
+      const rivalReach = radius * 3
+      const rivalDistance = (x: number, y: number): number => {
+        let best = Number.POSITIVE_INFINITY
+        for (let dy = -rivalReach; dy <= rivalReach; dy += 1) {
+          for (let dx = -rivalReach; dx <= rivalReach; dx += 1) {
+            const squared = dx * dx + dy * dy
+            if (squared > rivalReach * rivalReach || squared >= best * best) continue
+            if (!matchesRival(x + dx, y + dy)) continue
+            best = Math.sqrt(squared)
+          }
+        }
+        return best
+      }
+
+      // The widest-margin press target, not the first acceptable one. The hit
+      // test resolves a single object per press and probes instances last-first,
+      // so a pixel inside a rival's hit radius selects the rival (measured: a
+      // press 3.6 px from the 9σ band opened Rolling VWAP 2 and the red halo never
+      // appeared). Keeping the candidate farthest from the rival leaves room for a
+      // live candle to shift the drawing by a few px without moving the press onto
+      // it; equal margins keep the first candidate in scan order.
+      let targetPixel: BandPixel | null = null
+      let targetDistance = Number.POSITIVE_INFINITY
+      let targetStroke = 0
+      let targetOffset = 0
+      let targetRivalClearance = Number.POSITIVE_INFINITY
+      for (let x = Math.floor(width * 0.1); x < Math.floor(width * 0.75); x += 1) {
+        for (const run of inkRuns(x)) {
+          const stroke = run.bottom - run.top + 1
+          if (stroke < strokeMin || stroke > strokeMax) continue
+          // The interior row of the run: never the run's antialiased edge.
+          const y = run.top + Math.round((stroke - 1) / 2)
+          if (y >= Math.floor(height * 0.85)) continue
+          // Full stroke coverage, so the press lands on the band's own color.
+          if (!matchesBand(x, y)) continue
+          // The stroke continues either side, so the ±8 px ink `bandColumnInk`
+          // probes crosses this same drawn line.
+          if (!crossesRow(x - 1, y) || !crossesRow(x + 1, y)) continue
+          const distance = centerDistance(x, y)
+          if (distance <= clearance) continue
+          const rivalClearance = rivalDistance(x, y)
+          if (rivalClearance <= radius) continue
+          if (targetPixel !== null && rivalClearance <= targetRivalClearance) continue
           targetPixel = {
             cssX: containerRect.left + x,
             cssY: containerRect.top + y,
@@ -283,58 +455,71 @@ async function scanBand(page: Page, hex: string, clearance: number): Promise<Ban
             bitmapY: y,
           }
           targetDistance = distance
+          targetStroke = stroke
+          targetOffset = y - run.top
+          targetRivalClearance = rivalClearance
         }
       }
 
-      // A known centre-line pixel: the middle of the longest contiguous ink run
-      // in the pane row with the most centre ink. The stroke is faint (≈40 % of a
-      // row's pixels pass the dominance test), so the row's *span* — not a
-      // 40-px run — is what proves it is the drawn line and not a price-scale
-      // label. Asserting the guard's verdict for it is what proves the detector
-      // matches the line, not text.
+      // A known centre-line pixel: the middle of a *thin* run in a column whose
+      // ink follows the reconstruction, i.e. a column where the drawn 1 px stroke
+      // is present and unoccluded. The former detector took the pane row with the
+      // most centre ink, but that row is the legend label that shares the seeded
+      // color (55 ink pixels in a 99 px span) — it hid the line, whose widest
+      // single row holds ~38 ink pixels because a 1 px stroke steps between rows
+      // and candles occlude it. The line's proof is instead its own drawn length:
+      // how many pane columns carry the thin stroke on the reconstruction,
+      // compared with the measured pane width.
       let centerPixel: CenterLinePixel | null = null
       if (centerLine !== null) {
-        let bestRow: { y: number; x: number; span: number } | null = null
-        let bestCount = 0
-        for (let y = 0; y < height; y += 1) {
-          let first = -1
-          let last = -1
-          let count = 0
-          let runStart = -1
-          let runLength = 0
-          let bestRun = 0
-          let runMiddle = -1
-          for (let x = paneLeft; x < paneRight; x += 1) {
-            if (!isCenterInk(x, y)) {
-              runStart = -1
-              runLength = 0
+        const centerRuns = (x: number): Array<{ top: number; bottom: number }> => {
+          const runs: Array<{ top: number; bottom: number }> = []
+          let start = -1
+          for (let y = 0; y < height; y += 1) {
+            if (isCenterInk(x, y)) {
+              if (start === -1) start = y
               continue
             }
-            if (first === -1) first = x
-            last = x
-            count += 1
-            if (runStart === -1) runStart = x
-            runLength += 1
-            if (runLength > bestRun) {
-              bestRun = runLength
-              runMiddle = runStart + Math.floor((runLength - 1) / 2)
+            if (start !== -1) {
+              runs.push({ top: start, bottom: y - 1 })
+              start = -1
             }
           }
-          if (count <= bestCount) continue
-          bestCount = count
-          bestRow = { y, x: runMiddle, span: last - first }
+          if (start !== -1) runs.push({ top: start, bottom: height - 1 })
+          return runs
         }
-        if (bestRow !== null) {
-          const distance = centerDistance(bestRow.x, bestRow.y)
+        const thinRunOnLine = (x: number): { top: number; bottom: number } | null => {
+          const onLine = centerRuns(x).filter(
+            (run) => Math.abs((run.top + run.bottom) / 2 - centerLine[x]) <= 1,
+          )
+          if (onLine.length !== 1) return null
+          const stroke = onLine[0].bottom - onLine[0].top + 1
+          return stroke <= centerMaxStroke ? onLine[0] : null
+        }
+        const strokeRuns: Array<{ top: number; bottom: number } | null> = []
+        for (let x = paneLeft; x < paneRight; x += 1) strokeRuns.push(thinRunOnLine(x))
+        let drawnColumns = 0
+        for (const run of strokeRuns) {
+          if (run !== null) drawnColumns += 1
+        }
+        for (let index = Math.floor(strokeRuns.length / 3); index < strokeRuns.length; index += 1) {
+          const run = strokeRuns[index]
+          if (run === null) continue
+          const x = paneLeft + index
+          const y = run.top + Math.floor((run.bottom - run.top) / 2)
+          const distance = centerDistance(x, y)
           centerPixel = {
-            cssX: containerRect.left + bestRow.x,
-            cssY: containerRect.top + bestRow.y,
-            bitmapX: bestRow.x,
-            bitmapY: bestRow.y,
-            span: bestRow.span,
+            cssX: containerRect.left + x,
+            cssY: containerRect.top + y,
+            bitmapX: x,
+            bitmapY: y,
+            stroke: run.bottom - run.top + 1,
+            drawnColumns,
+            paneWidth: paneRight - paneLeft,
             distance,
             clear: distance > clearance,
           }
+          break
         }
       }
 
@@ -345,10 +530,23 @@ async function scanBand(page: Page, hex: string, clearance: number): Promise<Ban
         nearest,
         target: targetPixel,
         targetDistance,
+        targetStroke,
+        targetOffset,
+        targetRivalClearance,
         centerPixel,
       }
     },
-    { target: rgb, dominance: CENTER_INK_DOMINANCE, clearance },
+    {
+      target: rgb,
+      dominance: CENTER_INK_DOMINANCE,
+      clearance,
+      rivalTargets: rivalRgb,
+      inkDominance: BAND_INK_DOMINANCE,
+      strokeMin: BAND_STROKE_MIN_PX,
+      strokeMax: BAND_STROKE_MAX_PX,
+      radius: OVERLAY_HIT_RADIUS_PX,
+      centerMaxStroke: CENTER_LINE_MAX_STROKE_PX,
+    },
   )
 }
 
@@ -365,8 +563,13 @@ function bandPixelError(hex: string, clearance: number, scan: BandScan): Error {
 }
 
 /** One scan that must return a click target. */
-async function requireBandPixel(page: Page, hex: string, clearance: number): Promise<BandPixel> {
-  const scan = await scanBand(page, hex, clearance)
+async function requireBandPixel(
+  page: Page,
+  hex: string,
+  clearance: number,
+  rivals: readonly string[] = [],
+): Promise<BandPixel> {
+  const scan = await scanBand(page, hex, clearance, rivals)
   if (scan.target === null) throw bandPixelError(hex, clearance, scan)
   return scan.target
 }
@@ -375,13 +578,14 @@ async function waitForBandScan(
   page: Page,
   hex: string,
   clearance: number,
+  rivals: readonly string[] = [],
   timeout = 45_000,
 ): Promise<BandScan & { target: BandPixel }> {
   await expect
     .poll(
       async () => {
         try {
-          return (await scanBand(page, hex, clearance)).target?.bitmapX ?? null
+          return (await scanBand(page, hex, clearance, rivals)).target?.bitmapX ?? null
         } catch {
           return null
         }
@@ -389,13 +593,21 @@ async function waitForBandScan(
       { timeout },
     )
     .not.toBeNull()
-  const scan = await scanBand(page, hex, clearance)
+  const scan = await scanBand(page, hex, clearance, rivals)
   if (scan.target === null) throw bandPixelError(hex, clearance, scan)
   return { ...scan, target: scan.target }
 }
 
-async function waitForBandPixel(page: Page, hex: string): Promise<BandPixel> {
-  return (await waitForBandScan(page, hex, 0)).target
+/**
+ * The press target for `hex`, always clear of the native centre line: a press
+ * inside the shared hit radius resolves the centre line, never the band.
+ */
+async function waitForBandPixel(
+  page: Page,
+  hex: string,
+  rivals: readonly string[] = [],
+): Promise<BandPixel> {
+  return (await waitForBandScan(page, hex, CENTER_LINE_CLEARANCE_PX, rivals)).target
 }
 
 /**
@@ -407,13 +619,14 @@ async function scanBandWhenDrawn(
   page: Page,
   hex: string,
   clearance: number,
+  rivals: readonly string[] = [],
   timeout = 45_000,
 ): Promise<BandScan> {
   await expect
     .poll(
       async () => {
         try {
-          return (await scanBand(page, hex, clearance)).candidates
+          return (await scanBand(page, hex, clearance, rivals)).candidates
         } catch {
           return 0
         }
@@ -421,7 +634,7 @@ async function scanBandWhenDrawn(
       { timeout },
     )
     .toBeGreaterThan(0)
-  return scanBand(page, hex, clearance)
+  return scanBand(page, hex, clearance, rivals)
 }
 
 /**
@@ -622,15 +835,25 @@ test.describe('Rolling VWAP band primitive interaction', () => {
       redScan.targetDistance,
       `accepted band pixel sits ${redScan.targetDistance.toFixed(1)}px from the centre line`,
     ).toBeGreaterThan(CENTER_LINE_CLEARANCE_PX)
+    // The press lands on the stroke's body, not on the edge of whatever run the
+    // scan meets first: a run this thin is the 2 px outline crossing the column
+    // near-horizontally, and the target sits `targetOffset` px inside it, which
+    // is the only offset whose selection the ±8 px column probe can see.
+    expect(
+      redScan.targetStroke,
+      `stroke ${redScan.targetStroke}px thick at x=${redPixel.bitmapX}, target ${redScan.targetOffset}px inside it`,
+    ).toBeLessThanOrEqual(BAND_STROKE_MAX_PX)
+    expect(redScan.targetOffset, `target offset inside the stroke`).toBeGreaterThan(0)
     expect(await pixelCount(page, BAND_RED)).toBeGreaterThan(0)
     const bareInk = await bandColumnInk(page, redPixel, BAND_RED)
 
     await page.mouse.click(redPixel.cssX, redPixel.cssY)
     await page.waitForTimeout(250)
     const selectedInk = await bandColumnInk(page, redPixel, BAND_RED)
-    expect(selectedInk, `band 1 halo (${bareInk} -> ${selectedInk})`).toBeGreaterThan(
-      bareInk + 2,
-    )
+    expect(
+      selectedInk,
+      `band 1 halo ${redScan.targetOffset}px inside a ${redScan.targetStroke}px stroke (${bareInk} -> ${selectedInk})`,
+    ).toBeGreaterThan(bareInk + 2)
 
     // Esc clears the transient selection without opening any dialog.
     await page.keyboard.press('Escape')
@@ -681,10 +904,18 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     const centerPixel = scan.centerPixel
     if (centerPixel === null) throw new Error('centre line ink missing from the composed pane')
 
-    // The detector matches the drawn line, not a label or a candle: a >200 px
-    // horizontal span of channel-dominant ink, at distance 0 from its own
-    // reconstruction, and the guard rejects it (it fires on real centre ink).
-    expect(centerPixel.span, `centre-line ink span in row ${centerPixel.bitmapY}`).toBeGreaterThan(200)
+    // The detector matches the drawn line, not a label or a candle. The pixel is
+    // the middle of a thin run in a column the reconstruction also finds it in,
+    // and its proof is the drawn length: the stroke is followed across most of
+    // the measured pane width, so it cannot be a label row (99 px) or a candle.
+    expect(
+      centerPixel.stroke,
+      `centre-line stroke thickness in column ${centerPixel.bitmapX}`,
+    ).toBeLessThanOrEqual(CENTER_LINE_MAX_STROKE_PX)
+    expect(
+      centerPixel.drawnColumns,
+      `centre-line ink drawn in ${centerPixel.drawnColumns} of the ${centerPixel.paneWidth} pane columns`,
+    ).toBeGreaterThan(Math.round(centerPixel.paneWidth * CENTER_LINE_MIN_DRAWN_RATIO))
     expect(
       centerPixel.clear,
       `guard verdict for centre ink ${centerPixel.distance.toFixed(1)}px from the line`,
@@ -729,8 +960,16 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     await page.goto('/')
     await expect(indicatorsTrigger(page)).toBeVisible()
 
-    const red = await waitForBandPixel(page, BAND_RED)
-    const green = await waitForBandPixel(page, BAND_GREEN)
+    // The two instances sit 5σ apart, but a band pixel can still land inside the
+    // other instance's hit radius (measured: 5 px), where the press resolves that
+    // instance instead — the failure this probe rules out.
+    const redScan = await waitForBandScan(page, BAND_RED, CENTER_LINE_CLEARANCE_PX, [BAND_GREEN])
+    const red = redScan.target
+    expect(
+      redScan.targetRivalClearance,
+      `nearest Rolling VWAP 2 ink ${redScan.targetRivalClearance.toFixed(1)}px away`,
+    ).toBeGreaterThan(OVERLAY_HIT_RADIUS_PX)
+    const green = await waitForBandPixel(page, BAND_GREEN, [BAND_RED])
     const redBare = await bandColumnInk(page, red, BAND_RED)
     const greenBare = await bandColumnInk(page, green, BAND_GREEN)
 
