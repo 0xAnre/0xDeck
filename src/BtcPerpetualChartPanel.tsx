@@ -22,13 +22,13 @@ import {
 } from '@/market/applyChartHistorySeries'
 import { applyChartLiveCandle, type ChartSeriesBundle } from '@/market/applyChartLiveCandle'
 import { resolveChartIndicatorSeriesPlan } from '@/market/chartIndicatorSeriesPlan'
-import {
-  candleCandlestickSeriesOptions,
-  type CandleColors,
-} from '@/market/candleColors'
+import { type CandleColors } from '@/market/candleColors'
 import { useCandleColors } from '@/market/useCandleColors'
+import {
+  btcPerpetualCandleSeriesColorOptions,
+  btcPerpetualCandleSeriesCreateOptions,
+} from '@/market/btcPerpetualCandleSeriesOptions'
 import { btcPerpetualCurrentPriceLineOptions } from '@/market/btcPerpetualCurrentPriceLineOptions'
-import { PRICE_LABEL_INTEGER_FORMAT } from '@/market/priceLabelFormat'
 import {
   countPrependedCandles,
   fetchBtcPerpKlinesForContextLevel,
@@ -1324,10 +1324,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     const candleSeries = seriesRef.current?.candle
     const container = containerRef.current
     if (!candleSeries || !container) return
-    candleSeries.applyOptions({
-      ...candleCandlestickSeriesOptions(candleColors),
-      priceFormat: PRICE_LABEL_INTEGER_FORMAT,
-    })
+    candleSeries.applyOptions(btcPerpetualCandleSeriesColorOptions(candleColors))
     publishCandleSeriesColorOptions(container, candleSeries)
   }, [candleColors, chartReady])
 
@@ -4460,11 +4457,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         height,
       })
 
-      const candleSeries = chart.addSeries(CandlestickSeries, {
-        ...candleCandlestickSeriesOptions(candleColorsRef.current),
-        ...btcPerpetualCurrentPriceLineOptions(colors.text),
-        priceFormat: PRICE_LABEL_INTEGER_FORMAT,
-      })
+      const candleSeries = chart.addSeries(
+        CandlestickSeries,
+        btcPerpetualCandleSeriesCreateOptions(candleColorsRef.current, colors.text),
+      )
       publishCandleSeriesColorOptions(container, candleSeries)
       registerCandleChartSeries(chart, candleSeries)
       // One marker primitive for the lifetime of this chart instance. Account

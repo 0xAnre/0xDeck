@@ -9,10 +9,14 @@ import type { PriceFormatCustom } from 'lightweight-charts'
  * leak into panes that show percentages, RSI or volume.
  *
  * `minMove` is deliberately omitted: the library merges this partial format into
- * the series default (`minMove` 0.01), and `1 / minMove` also drives the price
- * scale's tick spacing. Keeping the default leaves tick density exactly as it
- * was and changes only the label text. A fractional-tick symbol must pass its
- * own `priceFormat` instead of reusing this one.
+ * the series default (`minMove` 0.01), and `1 / minMove` drives the price scale's
+ * tick spacing. Keeping the default leaves price tick positions, autoscale and
+ * scale margins exactly as they were. The label text does change, and because the
+ * price axis is sized from the text it renders, the axis becomes narrower and the
+ * plot wider. Tick spacing is unchanged, so a price scale zoomed to a ~$1–2
+ * visible range can show adjacent ticks that round to the same integer — an
+ * accepted trade-off, never a reason to set `minMove: 1`. A fractional-tick
+ * symbol must pass its own `priceFormat` instead of reusing this one.
  */
 export function formatPriceLabelInteger(price: number): string {
   if (!Number.isFinite(price)) return 'n/a'
