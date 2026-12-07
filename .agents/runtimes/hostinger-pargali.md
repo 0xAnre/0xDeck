@@ -14,7 +14,7 @@ or making unrelated infrastructure changes.
 | Unit | Purpose | Listens |
 | --- | --- | --- |
 | `0xdeck-backend.service` | FastAPI + DuckDB API, from `/srv/0xdeck/backend` | `127.0.0.1:57342` |
-| `caddy.service` | log-in gate + `/srv/0xdeck/dist` + `/api/*` proxy | `:443`, `:46491` |
+| `caddy.service` | log-in gate + `/srv/0xdeck/dist` + `/api/*` proxy | `*:443`, **`*:46491`** |
 | `deck-gate.service` | password gate for the deck host | `127.0.0.1:8791` |
 | `pargali-collector.service` | Binance market collector | `:9100` |
 | `pargali-normalizer.service` | normalizer | `:9101` |
@@ -42,6 +42,15 @@ https://deck.72-61-140-74.sslip.io
 - `/previews/*` is **reserved and retired**: one protected handler answers an
   explicit `410`, and it must stay the last `/previews` matcher so a retired or
   unknown prefix can never fall through to the canonical SPA.
+- **`:46491` is not loopback-only, contrary to the chain above.** `ss -ltn` shows
+  `*:46491` and `ufw` allows `46491/tcp` on v4 and v6; on that ungated listener
+  `/previews/*` answers `200` (SPA fallback) instead of `410`. Measured
+  2026-12-07: an external probe times out and the `ufw-user-input` counter for that
+  port reads 0 packets, so it is defence-in-depth drift, not a live exposure. Do
+  not add a second site block on `:46491`. The fix (loopback bind + UFW removal)
+  is an authorized infrastructure change, tracked in
+  [docs/DEPLOY.md](../../docs/DEPLOY.md#verification-checklist); this adapter does
+  not authorize it.
 - `/srv/0xdeck-previews` no longer exists. Never point a Caddy `root *` at it.
 - The other site blocks on the host (`srv1888833.hstgr.cloud`, `condor.*`) are
   unrelated and must stay byte-identical.
@@ -64,13 +73,19 @@ per-deploy request. The publish path is a **fetch**, never a build:
    then fast-forwards `/srv/0xdeck` and restarts `0xdeck-backend` only when
    `backend/` changed.
 3. Rollback is one step: `--rollback` republishes the newest complete backup,
-   consumes it, and writes `HOLD=rollback` so the timer cannot undo it;
-   `--release-hold` resumes automatic publishing. Rollback is frontend-only.
+   consumes it, writes `HOLD=rollback` **before** the swap and records the
+   replaced commit in `FAILED`, so neither the timer nor `--release-hold` can
+   republish the build that was rolled back. Rollback is frontend-only.
+4. The **first** publish on a host with no `LATEST` and more than
+   `OXDECK_KEEP_BACKUPS` legacy backups refuses to run unattended
+   (`HOLD=cold-start`): it is done once by hand with `--allow-first-publish`.
 
 State files under `/srv/0xdeck-prod-stage/`: `LATEST`, `INDEX`, `ASSETS`,
 `REPO_SHA` (checkout), `BACKEND_SHA` (commit the service was last started from),
-`REQS_ACK` (acknowledged `pip install`), `HOLD`, `FAILED`. Do not edit them by
-hand. Staged artifact directories are pruned to the newest 3 after a publish.
+`REQS_ACK` (acknowledged `pip install`), `HOLD`, `FAILED` (failed verification or a
+deliberate rollback). Do not edit them by hand. Staged artifact directories are
+pruned to the newest 3 after a publish or rollback; `.partial-*` backup scratch
+trees older than a day are removed.
 
 Additional standing conditions:
 
@@ -82,6 +97,8 @@ Additional standing conditions:
   <full-sha>` so the restart is allowed.
 - Do not restart the collectors, `deck-gate` or `caddy` for a deploy.
 - A dirty `/srv/0xdeck` checkout blocks the publish: resolve it, never `git reset`.
+- `--release-hold` after a rollback does **not** revive the rolled-back commit
+  (it is in `FAILED`): publish a new commit, or use `--force --sha` deliberately.
 
 ## Forbidden on this host
 
@@ -93,6 +110,18 @@ Additional standing conditions:
 - Creating preview routes, preview backends or per-PR artifact directories.
 - Coder worktrees on the host (see [pi.md](pi.md)); read-only git inspection is
   fine.
+
+## What is installed vs what runs
+
+"Production only" is about execution, not inventory. The host still carries
+`/srv/0xdeck/node_modules` (354 MB), `node`/`npm`/`npx` v22.23.4, ~85 review probe
+files in `/srv/`, `/srv/0xdeck-preview-stage` (26 MB), `/srv/0xdeck-preview-archive`
+(27 MB), `/srv/0xdeck-research` (119 MB) and the disabled
+`0xdeck-preview-287-backend` unit. `dist` is prebuilt and `node_modules` is
+gitignored, so `rm -rf /srv/0xdeck/node_modules` is safe; deleting it and the
+probes is a deliberate host-cleanup change, not part of a deploy. The prohibition
+above is documentary, which is why a repeat Playwright loop is possible — check
+`ps -eo pid,args | grep -E 'playwright|vite'` first when the host is loaded.
 
 ## Legacy: the locked Caddy route helper
 

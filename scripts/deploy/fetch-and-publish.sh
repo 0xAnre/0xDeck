@@ -16,13 +16,15 @@
 #   REPO_SHA     commit currently checked out in $REPO
 #   BACKEND_SHA  commit the 0xdeck-backend service was last started from
 #   HOLD         present => automatic runs must not publish (rollback/failure/requirements)
-#   FAILED       commit whose artifact failed served verification; never auto-retried
+#   FAILED       commit whose artifact failed served verification, or that an operator
+#                deliberately rolled back from; never auto-retried
 #
 #   sudo ./scripts/deploy/fetch-and-publish.sh                  # publish current origin/main
 #   sudo ./scripts/deploy/fetch-and-publish.sh --sha <full-sha> # publish one exact commit
 #   sudo ./scripts/deploy/fetch-and-publish.sh --rollback       # restore the last complete backup
 #   sudo ./scripts/deploy/fetch-and-publish.sh --release-hold   # let automatic runs publish again
 #   ... --requirements-installed: record a manual `pip install` for that commit
+#   ... --allow-first-publish: one attended first publish on a host with legacy backups
 #   sudo ./scripts/deploy/fetch-and-publish.sh --dry-run        # print the plan, change nothing
 #
 # Runbook: docs/DEPLOY.md
@@ -48,6 +50,7 @@ FROM_TARBALL=""
 ROLLBACK=0
 RELEASE_HOLD=0
 REQS_INSTALLED=0
+FIRST_PUBLISH_OK=${OXDECK_ALLOW_FIRST_PUBLISH:-0}
 DRY_RUN=0
 FORCE=0
 SYNC_REPO=1
@@ -83,13 +86,15 @@ started from changed.
   sudo ./scripts/deploy/fetch-and-publish.sh --requirements-installed
                                # after a manual pip install for the target commit
   sudo ./scripts/deploy/fetch-and-publish.sh --dry-run        # print the plan, change nothing
+  sudo ./scripts/deploy/fetch-and-publish.sh --allow-first-publish
+                               # one supervised first publish on a host with legacy backups
 
 --from-tarball <path> requires --sha (it publishes that exact commit's artifact and
 never claims to be origin/main). --force overrides the check/HOLD/failed-artifact
-gates for a deliberate, recorded manual publish. --no-repo-sync publishes the
-frontend only (no git fast-forward, no backend restart); the ancestry check still
-runs when the target is a git checkout. --no-verify-served skips only the served
-byte check (test use).
+and cold-start gates for a deliberate, recorded manual publish. --no-repo-sync
+publishes the frontend only (no git fast-forward, no backend restart); the ancestry
+check still runs when the target is a git checkout. --no-verify-served skips only
+the served byte check (test use).
 Runbook: docs/DEPLOY.md
 USAGE
 }
@@ -101,6 +106,7 @@ while [ $# -gt 0 ]; do
     --rollback)        ROLLBACK=1; shift ;;
     --release-hold)    RELEASE_HOLD=1; shift ;;
     --requirements-installed) REQS_INSTALLED=1; shift ;;
+    --allow-first-publish) FIRST_PUBLISH_OK=1; shift ;;
     --dry-run)         DRY_RUN=1; shift ;;
     --force)           FORCE=1; shift ;;
     --no-repo-sync)    SYNC_REPO=0; shift ;;
@@ -111,8 +117,10 @@ while [ $# -gt 0 ]; do
 done
 
 # An automatic run is the timer: no commit, no tarball and no explicit override.
+# An operator who names a commit or asks to be attended is not the timer.
 AUTO=1
-if [ -n "$SHA" ] || [ -n "$FROM_TARBALL" ] || [ "$ROLLBACK" = "1" ] || [ "$FORCE" = "1" ]; then
+if [ -n "$SHA" ] || [ -n "$FROM_TARBALL" ] || [ "$ROLLBACK" = "1" ] || [ "$FORCE" = "1" ] \
+   || [ "$FIRST_PUBLISH_OK" = "1" ]; then
   AUTO=0
 fi
 
@@ -140,6 +148,20 @@ state_get()   { cat "$STAGE_ROOT/$1" 2>/dev/null || true; }
 state_set()   { printf '%s\n' "$2" > "$STAGE_ROOT/$1"; }
 state_clear() { rm -f "$STAGE_ROOT/$1"; }
 asset_list()  { ( cd "$1" && ls -A ); }
+
+# Backups this script can select for a rollback (complete, not a scratch tree).
+# Used by the cold-start guard, which must know how much legacy history a first
+# publish on this host would prune in one unattended step.
+complete_backups() {
+  local d n=0
+  for d in "$BACKUP_ROOT"/*/; do
+    [ -d "$d" ] || continue
+    case "$d" in *"/.partial-"*) continue ;; esac
+    [ -f "$d/COMPLETE" ] || continue
+    n=$((n + 1))
+  done
+  printf '%s\n' "$n"
+}
 
 # A requirements change blocks the publish until an operator installs it. The
 # acknowledgement is per commit and is invalidated only by a *further* change to
@@ -421,7 +443,8 @@ stage_artifact() {
 }
 
 # Keep a few stage directories for provenance; an unbounded stage tree is the same
-# leak as an unbounded dist.
+# leak as an unbounded dist. Legacy stage names (a predecessor tool left 7-char
+# prefixes) are pruned by the same mtime ordering.
 prune_stages() {
   local keep="$1" old
   for old in $(ls -1dt "$STAGE_ROOT"/*/ 2>/dev/null | tail -n +$((KEEP_STAGES + 1))); do
@@ -430,6 +453,14 @@ prune_stages() {
     log "pruning old stage: $old"
     rm -rf "$old"
   done
+}
+
+# An interrupted run leaves a `.partial-*` scratch tree behind. It is never selected
+# for a rollback, but it does occupy a slot in the mtime ordering below, so it is
+# aged out instead of evicting a usable backup forever.
+prune_partial_backups() {
+  find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -name '.partial-*' -mtime +1 \
+    -exec rm -rf {} + 2>/dev/null || true
 }
 
 # A backup is written to a scratch directory and renamed only when complete, so
@@ -444,6 +475,10 @@ backup_live() {
   scratch="$BACKUP_ROOT/.partial-$stamp-$prev_index.$$"
   mkdir -p "$scratch/dist"
   cp -a "$DIST/." "$scratch/dist/"
+  # The live build's OWN asset set, not the tree's two-build listing: after a
+  # rollback this is what tells the next publish which files may go (the two-build
+  # rule is about the build being replaced, and a rollback replaces the live build).
+  if [ -f "$STAGE_ROOT/ASSETS" ]; then cp "$STAGE_ROOT/ASSETS" "$scratch/ASSETS"; fi
   printf '{"backup":"%s","at":"%s","previousSha":"%s","previousIndexSha256":"%s","reason":"publish"}\n' \
     "$backup" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${prev_sha:-unknown}" "$(index_sha "$DIST")" \
     > "$scratch/meta.json"
@@ -453,9 +488,11 @@ backup_live() {
   log "backup: $backup ($(du -sh "$backup" | cut -f1))"
 
   local old
-  for old in $(ls -1dt "$BACKUP_ROOT"/*/ 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1))); do
+  prune_partial_backups
+  # Partial scratch trees are filtered out BEFORE the keep-N cut so a stale one can
+  # never evict a usable backup.
+  for old in $(ls -1dt "$BACKUP_ROOT"/*/ 2>/dev/null | grep -v '/\.partial-' | tail -n +$((KEEP_BACKUPS + 1)) || true); do
     old="${old%/}"
-    case "$old" in *"/.partial-"*) continue ;; esac
     if [ "$old" = "$BACKUP_DIR" ]; then continue; fi
     log "pruning old backup: $old"
     rm -rf "$old"
@@ -464,7 +501,7 @@ backup_live() {
 
 # ------------------------------------------------------------------- rollback --
 do_rollback() {
-  local backup="" candidate prev_sha
+  local backup="" candidate prev_sha prev_latest
   for candidate in $(ls -1dt "$BACKUP_ROOT"/*/ 2>/dev/null); do
     candidate="${candidate%/}"
     case "$candidate" in *"/.partial-"*) continue ;; esac
@@ -476,26 +513,49 @@ do_rollback() {
   [ -n "$backup" ] || die "no complete, unconsumed backup under $BACKUP_ROOT — nothing to roll back to"
 
   prev_sha="$(sed -n 's/.*"previousSha": *"\([0-9a-f]\{7,40\}\)".*/\1/p' "$backup/meta.json" | head -1)"
+  prev_latest="$(state_get LATEST)"
   log "rollback source: $backup (serves ${prev_sha:-unknown})"
   log "  restoring over: $(index_sha "$DIST") (index.html)"
 
   if [ "$DRY_RUN" = "1" ]; then
-    log "dry-run: would republish $backup/dist and set HOLD=rollback"
+    log "dry-run: would republish $backup/dist, set HOLD=rollback and mark ${prev_latest:-none} FAILED"
     return 0
   fi
 
-  # Hold FIRST: if anything below fails, the timer must not republish the build
-  # this operator is rolling back from.
+  # HOLD comes FIRST: every step below can fail, and a swapped tree without a HOLD
+  # is exactly how a rollback gets undone by the timer two minutes later.
   state_set HOLD "rollback:$(basename "$backup")"
+
+  # From here the served tree is the backup, so the bookkeeping that describes it is
+  # written even when the verification below fails. A rollback is an operator
+  # statement that the previous build is bad: it is recorded in FAILED so that
+  # --release-hold cannot silently republish the build that was just rolled back.
   publish_tree "$backup/dist"
-  asset_list "$backup/dist/assets" > "$STAGE_ROOT/ASSETS"
-  verify_frontend
-  : > "$backup/CONSUMED"
+  # Prefer the backup's recorded own set; a backup written before that existed falls
+  # back to its tree listing (two builds, which the next publish converges to one).
+  if [ -f "$backup/ASSETS" ]; then
+    cp "$backup/ASSETS" "$STAGE_ROOT/ASSETS"
+  else
+    asset_list "$backup/dist/assets" > "$STAGE_ROOT/ASSETS"
+  fi
   if [ -n "$prev_sha" ]; then state_set LATEST "$prev_sha"; fi
   state_set INDEX "$(index_sha "$DIST")"
+  : > "$backup/CONSUMED"
+  if [ -n "$prev_latest" ] && [ "$prev_latest" != "${prev_sha:-}" ]; then
+    state_set FAILED "$prev_latest"
+  fi
+
+  if ! ( verify_frontend ); then
+    state_set HOLD "rollback-unverified:$(basename "$backup")"
+    die "rolled back to $backup, but the served bytes could not be verified. The backup tree is LIVE, HOLD is set so the timer cannot undo it, ${prev_latest:0:8} is in FAILED so it will not auto-republish, and the backup is consumed. Fix the canonical site, then rerun --rollback to step one backup further back."
+  fi
   check_api_health
+  prune_stages ""
   log "ROLLED BACK to $backup"
   log "  automatic publishes are held (HOLD=rollback) so the timer cannot undo this."
+  if [ -n "$prev_latest" ]; then
+    log "  ${prev_latest:0:8} is marked FAILED: --release-hold will NOT republish it. Use a new commit, or --force --sha ${prev_latest:0:8} deliberately."
+  fi
   log "  frontend only: the checkout and backend stay at $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') ($(state_get BACKEND_SHA | cut -c1-8))."
   log "  next step back:      $0 --rollback   (walks to the next older complete backup)"
   log "  resume automatic:    $0 --release-hold"
@@ -504,7 +564,7 @@ do_rollback() {
 
 # --------------------------------------------------------------------- deploy --
 do_deploy() {
-  local sha prev
+  local sha prev legacy_backups
   sha="$SHA"
 
   # dry-run changes nothing: no fetch, no mkdir, no state, no network.
@@ -516,6 +576,10 @@ do_deploy() {
     log "target: ${sha:-unknown} (currently deployed: $(state_get LATEST || true))"
     log "dry-run: would publish ${sha:-origin/main} (back up $DIST, fetch ${FROM_TARBALL:-artifact ${ARTIFACT_PREFIX}${sha}}, verify served); nothing fetched, staged or changed"
     if [ -f "$STAGE_ROOT/HOLD" ]; then log "dry-run: automatic publishing is currently held ($(state_get HOLD))"; fi
+    if [ -z "$(state_get LATEST)" ] && [ -d "$BACKUP_ROOT" ]; then
+      legacy_backups="$(complete_backups)"
+      log "dry-run: cold start — $legacy_backups complete backup(s) exist and the first publish keeps $KEEP_BACKUPS; it needs --allow-first-publish by hand"
+    fi
     return 0
   fi
 
@@ -549,7 +613,22 @@ do_deploy() {
   fi
 
   if [ -f "$STAGE_ROOT/FAILED" ] && [ "$(state_get FAILED)" = "$sha" ] && [ "$FORCE" != "1" ]; then
-    die "artifact $sha already failed served verification once (FAILED). Fix the cause and publish a new commit, or pass --force deliberately."
+    # Hold as well as refuse: a condition that will not self-heal must stop the timer
+    # instead of firing a failed unit every two minutes.
+    state_set HOLD "failed-artifact:$sha"
+    die "artifact $sha already failed served verification once or was deliberately rolled back (FAILED). Fix the cause and publish a new commit, or pass --force deliberately."
+  fi
+
+  # Cold start: this script has never published from here, so there is no LATEST and
+  # the backup root still carries the legacy history. The first publish keeps only
+  # OXDECK_KEEP_BACKUPS backups, so the mass deletion needs a human, not a 2-minute
+  # timer tick.
+  if [ "$FIRST_PUBLISH_OK" != "1" ] && [ -z "$prev" ] && [ -d "$BACKUP_ROOT" ]; then
+    legacy_backups="$(complete_backups)"
+    if [ "$legacy_backups" -gt "$KEEP_BACKUPS" ]; then
+      state_set HOLD "cold-start:$sha"
+      die "cold start: no LATEST yet and $legacy_backups complete backups in $BACKUP_ROOT; the first publish keeps only $KEEP_BACKUPS and deletes the rest. Inspect them, then run once by hand: $0 --sha $sha --allow-first-publish. Nothing was published and the timer is now held."
+    fi
   fi
 
   if requirements_blocked "$sha" && [ "$FORCE" != "1" ]; then
@@ -604,7 +683,7 @@ do_deploy() {
   state_clear HOLD
   prune_stages "$STAGE_ROOT/$sha"
 
-  printf '{"deployedSha":"%s","previousSha":"%s","backendSha":"%s","backup":"%s","indexSha256":"%s","assets":%s,"at":"%s"}\n' \
+  printf '{"deployedSha":"%s","previousSha":"%s","backendSha":"%s","backup":"%s","indexSha256":"%s","assetsInDist":%s,"at":"%s"}\n' \
     "$sha" "$(sed -n 's/.*"previousSha": *"\([^"]*\)".*/\1/p' "$BACKUP_DIR/meta.json" | head -1)" \
     "$(state_get BACKEND_SHA)" "$BACKUP_DIR" "$(index_sha "$DIST")" \
     "$(asset_list "$DIST/assets" | wc -l | tr -d ' ')" \

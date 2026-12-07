@@ -28,17 +28,24 @@ reason for the hard rule, not a preference.
 /srv/0xdeck-prod-stage/BACKEND_SHA commit the backend service was last started from
 /srv/0xdeck-prod-stage/REQS_ACK commit whose `pip install` an operator acknowledged
 /srv/0xdeck-prod-stage/HOLD     present => automatic publishing paused (reason inside)
-/srv/0xdeck-prod-stage/FAILED   commit whose artifact failed served verification
+/srv/0xdeck-prod-stage/FAILED   commit whose artifact failed served verification, or that an
+                                operator deliberately rolled back from (never auto-retried)
 /srv/0xdeck-prod-backup/<UTC>-<index-sha8>/
                                 complete copy of a replaced build + meta.json + COMPLETE
 ```
 
 The live `dist` holds at most **two builds'** assets (the current one and the
 previous one), so it does not grow with every merge; the publish prunes anything
-older, and `ASSETS` records the set of the build that is live. A rollback
-republishes from a complete backup tree, which keeps its own full copy. Stage
+older, and `ASSETS` records the set of **one** build — the one that is live — never
+the post-prune directory listing, which would grow on every publish. A rollback
+republishes from a complete backup tree and restores that build's own `ASSETS`
+record (each backup carries it as a sidecar); it deliberately leaves the rolled-back
+build's files in place for browsers that still hold its document, so a rollback can
+hold three builds until the next publish converges it back to two. Stage
 directories (`prod-stage/<sha>/`) are pruned to the newest `OXDECK_KEEP_STAGES`
-(default 3) after a successful publish.
+(default 3) after a publish or rollback, and `.partial-*` scratch backups older
+than a day are removed before the keep-N cut, so an interrupted run cannot evict a
+usable backup.
 
 Routing is unchanged: `https://deck.72-61-140-74.sslip.io/` → `deck-gate`
 (`:8791`) → `127.0.0.1:46491` → `root /srv/0xdeck/dist`, and `/api/*` on that
@@ -105,6 +112,26 @@ The timer is a **poller**, not a webhook: the VPS holds no inbound deploy
 credential. It runs as root with `HOME=/root` because the root `gh`
 authentication lives in `~/.config/gh/hosts.yml`.
 
+### The first publish is attended, not automatic
+
+Before the first publish on this host there is no `LATEST` state while
+`/srv/0xdeck-prod-backup` still carries the legacy history, and the first publish
+keeps only `OXDECK_KEEP_BACKUPS` (default 5) backups. That is a one-way mass
+deletion on a path that has never executed here, so the script refuses to let a
+2-minute tick do it: an automatic run with no `LATEST` and more than
+`OXDECK_KEEP_BACKUPS` complete backups stops, writes `HOLD=cold-start:<sha>` and
+names the command to run. Publish the first build by hand, with the journal open:
+
+```bash
+sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --dry-run   # shows the cold-start count
+sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --sha <full-40-hex> --allow-first-publish
+```
+
+`--allow-first-publish` (or `OXDECK_ALLOW_FIRST_PUBLISH=1`) is the deliberate,
+recorded acknowledgement. It is only needed while `LATEST` is empty; afterwards
+the timer publishes normally. The `HOLD` written by the refusal makes the timer
+inert, so the same stop is not repeated every two minutes.
+
 ## Manual deploy
 
 ```bash
@@ -122,17 +149,20 @@ Other flags: `--no-repo-sync` (frontend only: no fast-forward, no backend
 restart — the "is this commit on `origin/main`?" check still runs when the target
 is a git checkout), `--from-tarball <path> --sha <full-sha>` (recovery from a local
 tarball; the SHA is required so the bookkeeping cannot claim a build it does not
-serve), `--force` (override the check/HOLD/failed-artifact gates),
-`--requirements-installed`, `--no-verify-served` (test use).
+serve), `--force` (override the check/HOLD/failed-artifact/cold-start gates),
+`--requirements-installed`, `--allow-first-publish`, `--no-verify-served` (test
+use).
 A whole-script `flock` on `/var/lock/0xdeck-publish.lock` serializes the timer and
 manual runs; a second concurrent run exits with "another publish holds …".
 
 The publish work on the host is seconds (a 2.8 MB artifact, a copy, a rename and a
 few `curl` checks). **Merge-to-live** is longer and honest: measured `pr-checks`
 frontend job on `ubuntu-latest` is ~85 s, plus the `deploy-dist` build (~90 s),
-plus up to one timer period (2 min) — so **up to ~3.5 minutes**, not "under two".
-If a tighter bound matters, shorten `OnUnitActiveSec` in the timer; the
-already-deployed path costs one `git fetch` and no download.
+plus up to one timer period (2 min) — so **up to ~3.5 minutes**. The Issue's
+"under two minutes" acceptance criterion is therefore **partially met**: the
+host-side publish is seconds, end-to-end merge-to-live is not. If a tighter bound
+matters, shorten `OnUnitActiveSec` in the timer; the already-deployed path costs
+one `git fetch` and no download.
 
 ## Rollback — one step, and it holds
 
@@ -141,14 +171,22 @@ sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --rollback
 ```
 
 That republishes the newest **complete, unconsumed** backup, re-verifies the
-served bytes, marks the backup `CONSUMED`, sets `LATEST` to the commit the backup
-came from, and writes `HOLD=rollback` so **the timer cannot undo the rollback**.
+served bytes, marks the backup `CONSUMED`, sets `LATEST`/`INDEX`/`ASSETS` to the
+restored build, and writes `HOLD=rollback` **before it touches the served tree** so
+the timer cannot undo the rollback — even if the verification below then fails.
 
+- A rollback whose served verification fails keeps the **backup live** (the swap
+  happened; the bytes could not be proven), keeps `HOLD`, and exits non-zero. It
+  does **not** leave a swapped tree without a hold.
+- A rollback is an operator statement that the build being replaced is bad, so it
+  is recorded in `FAILED`. `--release-hold` therefore does **not** republish it
+  when `origin/main` has not moved: the gate stops, sets `HOLD`, and requires a new
+  commit or a deliberate `--force --sha <that commit>`. A new commit publishes
+  normally and clears `FAILED`.
 - Repeating `--rollback` walks one step further back (each rollback consumes its
   backup), until no complete backup remains.
-- Resume automatic publishing when the incident is over:
-  `--release-hold`, then the next tick publishes `origin/main` again.
-- Go forward to a specific build: `--sha <full-sha>`.
+- Go forward to a specific build: `--sha <full-sha>` (or `--force --sha` if it is
+  the commit in `FAILED`).
 - **Rollback is frontend-only.** The checkout and the backend stay at the newer
   commit — roll the backend back with git + `systemctl restart 0xdeck-backend`
   if the incident needs that too.
@@ -165,9 +203,10 @@ came from, and writes `HOLD=rollback` so **the timer cannot undo the rollback**.
   verification: a backend outage never reverts a good artifact and never marks
   the artifact `FAILED`.
 
-Backups are complete-marked (`.partial-*` scratch directories are never selected)
-and the newest `OXDECK_KEEP_BACKUPS` (default 5) are kept; each holds a full build
-plus `meta.json`. Prune further deliberately with
+Backups are complete-marked (`.partial-*` scratch directories are never selected,
+and one older than a day is removed before the keep-N cut) and the newest
+`OXDECK_KEEP_BACKUPS` (default 5) are kept; each holds a full build, `meta.json`,
+its own `ASSETS` sidecar and `COMPLETE`. Prune further deliberately with
 `ls -1dt /srv/0xdeck-prod-backup/*/ | tail -n +6 | xargs -r rm -rf`.
 
 ## Backend code changes
@@ -207,14 +246,38 @@ systemctl is-active 0xdeck-backend caddy deck-gate pargali-collector \
 curl -s -o /dev/null -w '%{http_code}\n' https://deck.72-61-140-74.sslip.io/   # 303 to /login
 ```
 
-**Known exposure, not changed by this Issue:** caddy listens on `*:46491` and UFW
-allows 46491/tcp, while the chain above describes `127.0.0.1:46491`. An external
-probe from the Mac timed out, so public reachability is unverified, but the
-listener/firewall state does not match the documented design. Binding the port to
-loopback and tightening UFW is an unrelated infrastructure change that needs its
-own authorization. `--sha <full-sha>` and a rollback leave `HEAD` and
-`BACKEND_SHA` at the newer commit, so `git rev-parse HEAD` equals the deployed
-SHA only after a plain forward publish.
+**Known exposure, fixed in the docs, not in the bind.** caddy listens on
+`*:46491` and UFW allows `46491/tcp` (v4 and v6), while the chain above describes
+`127.0.0.1:46491`. On that ungated listener `/previews/*` answers `200` (SPA
+fallback) instead of the gated `410`, because the reserved handler only exists in
+the `deck.72-61-140-74.sslip.io` site block. Measured on 2026-12-07: a 10 s
+external probe to `http://72.61.140.74:46491/` times out while
+`https://deck.72-61-140-74.sslip.io/` answers `303`, and the `ufw-user-input`
+counter for `tcp dport 46491` shows **0 packets** — so this is defence-in-depth
+drift, not a live exposure. This PR corrects the runbook; it does **not** change
+the bind or the firewall, because those are unrelated production infrastructure
+touches that need their own authorization and a reload window. Doing it is:
+`bind 127.0.0.1:46491` (or `bind ::1` too) in the Caddyfile site block, then
+`systemctl reload caddy`, and `ufw delete allow 46491/tcp`; verify with
+`ss -ltn | grep 46491` and a repeat external probe.
+
+**Known installed state, not changed by this Issue.** "Production only" is a
+statement about what *executes* on the host, not about everything installed on
+it. Measured on 2026-12-07: `/srv/0xdeck/node_modules` is 354 MB, `node`/`npm`/
+`npx` (v22.23.4) are installed, ~85 `.mjs`/`.png`/`.json`/`.log` review probes sit
+in `/srv/`, and `/srv/0xdeck-preview-stage` (26 MB), `/srv/0xdeck-preview-archive`
+(27 MB) and `/srv/0xdeck-research` (119 MB) remain. `dist` is prebuilt and both
+`dist` and `node_modules` are gitignored, so `rm -rf /srv/0xdeck/node_modules` is
+safe and is the recommended cleanup; it has not been done here because deleting
+1.1 GB of unrelated host state is the same kind of unprompted infrastructure
+touch as the port above. The prohibition on building on this host is
+documentary: nothing structural prevents a repeated Playwright loop, which is why
+`ps -eo pid,args | grep -E 'playwright|vite'` is the first check when the host is
+loaded (see [the adapter](../.agents/runtimes/hostinger-pargali.md)).
+
+`--sha <full-sha>` and a rollback leave `HEAD` and `BACKEND_SHA` at the newer
+commit, so `git rev-parse HEAD` equals the deployed SHA only after a plain forward
+publish.
 
 The deploy itself verifies the served document **and every `/assets/` URL that
 document references**, plus `/api/health`, and logs the public gate status.

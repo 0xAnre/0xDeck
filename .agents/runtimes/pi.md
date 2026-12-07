@@ -18,7 +18,7 @@ Verified on 2026-12-07 on the user's Mac:
 | Python | `brew python@3.12` → `3.12.16`; backend venv at `backend/.venv` (3.12.16, matches the VPS interpreter minor) |
 | Frontend deps | `npm install` done |
 | Playwright | browsers installed in `~/Library/Caches/ms-playwright` |
-| GitHub auth | **not configured** — `gh auth status` reports "not logged in"; run `gh auth login` before a task needs to push or open a PR from the Mac |
+| GitHub auth | configured — `gh auth status` reports `✓ Logged in to github.com account 0xAnre` with `repo` + `workflow` scopes (verified 2026-12-07), so pushing and opening PRs from the Mac works without a setup step |
 | Ports | frontend `57341`, backend `57342` (same as the historical convention) |
 
 The legacy single-commit stub that previously occupied that path is archived at

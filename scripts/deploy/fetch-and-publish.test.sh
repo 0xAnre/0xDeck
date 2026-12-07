@@ -269,6 +269,12 @@ cd "$REPO" && git checkout -q --detach "$SHA_R" && cd - >/dev/null
 run_deploy --requirements-installed --sha "$SHA_R" >/dev/null 2>&1
 out="$(run_deploy 2>&1)"; code=$?
 check "same artifact refused" "[ $code -ne 0 ] && printf '%s' \"\$out\" | grep -q 'failed served verification'"
+check "refusal holds the timer" "grep -q failed-artifact '$STAGE/HOLD'"
+: > "$GH_LOG"
+out="$(run_deploy 2>&1)"; code=$?
+check "timer inert after the refusal" "[ $code -eq 0 ] && ! grep -q 'PUBLISHED' <<< \"\$out\" && [ ! -s '$GH_LOG' ]"
+run_deploy --release-hold >/dev/null 2>&1
+check "HOLD released"   "[ ! -f '$STAGE/HOLD' ]"
 
 start_test "12. pending pr-checks retries quietly instead of failing"
 cd "$REPO" && printf 'v4\n' > backend/app.txt && git add -A && git commit -qm D && git push -q origin HEAD:main && cd - >/dev/null
@@ -397,6 +403,120 @@ check "exit 0"          "[ $code -eq 0 ]"
 check "says dry-run"    "printf '%s' \"\$out\" | grep -q 'dry-run'"
 check "tree unchanged"  "[ \"\$(ls -R '$DIST' '$STAGE' | sort)\" = \"\$before_listing\" ]"
 
+# A build is 3 files (2 referenced from index.html + 1 chunk nobody references), so a
+# stable two-build live tree is exactly 6 files and ASSETS always describes ONE build.
+start_test "18. five sequential publishes keep the asset set stable (B1)"
+seq_tag=0
+for tag in Q1 Q2 Q3 Q4 Q5; do
+  seq_tag=$((seq_tag + 1))
+  cd "$REPO" && printf 'q%s\n' "$seq_tag" > src/frontend.txt && git add -A && git commit -qm "$tag" \
+    && git push -q origin HEAD:main && cd - >/dev/null
+  seq_sha="$(git -C "$REPO" rev-parse HEAD)"
+  make_artifact "$seq_sha" "$tag"
+  out="$(run_deploy 2>&1)"; code=$?
+  check "$tag: published"            "[ $code -eq 0 ] && grep -q '$tag-1.js' '$DIST/index.html'"
+  check "$tag: exactly two builds"   "[ \$(ls '$DIST/assets' | wc -l) -eq 6 ]"
+  check "$tag: ASSETS is one build"  "[ \$(grep -c . '$STAGE/ASSETS') -eq 3 ]"
+done
+check "first sequential build gone"     "[ ! -f '$DIST/assets/Q1-1.js' ]"
+check "second sequential build gone"    "[ ! -f '$DIST/assets/Q2-1.js' ]"
+check "third sequential build gone"     "[ ! -f '$DIST/assets/Q3-1.js' ]"
+check "previous build still rollbackable" "[ -f '$DIST/assets/Q4-1.js' ]"
+check "live build present"              "[ -f '$DIST/assets/Q5-1.js' ]"
+check "no unbounded stage tree"         "[ \$(ls -1d '$STAGE'/*/ | wc -l) -le 3 ]"
+
+start_test "19. a rollback whose verification fails keeps the backup live and the timer inert (B2/M1)"
+rollback_target=""
+for candidate in $(ls -1dt "$BACKUP"/*/); do
+  candidate="${candidate%/}"
+  case "$candidate" in *"/.partial-"*) continue ;; esac
+  [ -f "$candidate/COMPLETE" ] || continue
+  [ -f "$candidate/CONSUMED" ] && continue
+  rollback_target="$candidate"; break
+done
+check "a complete unconsumed backup exists" "[ -n '$rollback_target' ]"
+rolled_back_from="$(cat "$STAGE/LATEST")"
+rm -rf "$ROOT/wrongrb" && mkdir -p "$ROOT/wrongrb" \
+  && printf '<html><script src="/assets/WRONG-1.js"></script></html>\n' > "$ROOT/wrongrb/index.html"
+serve "$ROOT/wrongrb"
+WRONG_RB="http://127.0.0.1:$SERVE_PORT"
+out="$(env OXDECK_REPO="$REPO" OXDECK_DIST="$DIST" OXDECK_STAGE_ROOT="$STAGE" \
+  OXDECK_BACKUP_ROOT="$BACKUP" OXDECK_CANONICAL_URL="$WRONG_RB" \
+  OXDECK_API_HEALTH_URL="$CANON/index.html" OXDECK_PUBLIC_URL="$WRONG_RB" \
+  OXDECK_LOCK_FILE="$ROOT/publish.lock" bash "$SCRIPT" --rollback 2>&1)"; code=$?
+check "non-zero exit"                 "[ $code -ne 0 ]"
+check "service stays on the backup"   "cmp -s '$rollback_target/dist/index.html' '$DIST/index.html'"
+check "HOLD present"                  "[ -f '$STAGE/HOLD' ]"
+check "HOLD says rollback"            "grep -q rollback '$STAGE/HOLD'"
+check "LATEST follows the rollback"   "[ \"\$(cat '$STAGE/LATEST')\" != '$rolled_back_from' ]"
+check "rolled-back-from marked FAILED" "[ \"\$(cat '$STAGE/FAILED')\" = '$rolled_back_from' ]"
+check "backup consumed"               "[ -f '$rollback_target/CONSUMED' ]"
+check "rolled-back-from assets still served-safe" "[ -f '$DIST/assets/Q5-1.js' ]"
+check "ASSETS names the restored build" "[ \$(grep -c . '$STAGE/ASSETS') -eq 3 ]"
+serve "$DIST"
+CANON="http://127.0.0.1:$SERVE_PORT"
+: > "$GH_LOG"
+out="$(run_deploy 2>&1)"; code=$?
+check "timer inert after the failed rollback" \
+  "[ $code -eq 0 ] && ! grep -q 'PUBLISHED' <<< \"\$out\" && [ ! -s '$GH_LOG' ] && cmp -s '$rollback_target/dist/index.html' '$DIST/index.html'"
+run_deploy --release-hold >/dev/null 2>&1
+: > "$GH_LOG"
+out="$(run_deploy 2>&1)"; code=$?
+check "release-hold does not resurrect the rolled-back build" \
+  "[ $code -ne 0 ] && printf '%s' \"\$out\" | grep -q 'deliberately rolled back'"
+check "still on the rollback"          "cmp -s '$rollback_target/dist/index.html' '$DIST/index.html'"
+run_deploy --release-hold >/dev/null 2>&1
+cd "$REPO" && printf 'post-rollback\n' > src/frontend.txt && git add -A && git commit -qm Q6 \
+  && git push -q origin HEAD:main && cd - >/dev/null
+SHA_Q6="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_Q6" Q6
+out="$(run_deploy 2>&1)"; code=$?
+check "a new commit moves forward"     "[ $code -eq 0 ] && grep -q Q6-1.js '$DIST/index.html'"
+check "forward publish converges to two builds" "[ \$(ls '$DIST/assets' | wc -l) -eq 6 ]"
+check "forward publish clears HOLD"    "[ ! -f '$STAGE/HOLD' ]"
+check "forward publish clears FAILED"  "[ ! -f '$STAGE/FAILED' ]"
+
+start_test "20. cold start with legacy backups needs an explicit first-publish guard (M4)"
+COLD_DIST="$ROOT/cold-dist"
+COLD_STAGE="$ROOT/cold-stage"
+COLD_BACKUP="$ROOT/cold-backup"
+cp -a "$DIST" "$COLD_DIST"
+mkdir -p "$COLD_STAGE" "$COLD_BACKUP"
+for n in 1 2 3 4 5 6 7; do
+  d="$COLD_BACKUP/2026120${n}T000000Z-abc0000$n"
+  mkdir -p "$d/dist/assets"
+  cp "$COLD_DIST/index.html" "$d/dist/index.html"
+  printf 'legacy-%s\n' "$n" > "$d/dist/assets/legacy-$n.js"
+  printf '{"previousSha":"unknown"}\n' > "$d/meta.json"
+  : > "$d/COMPLETE"
+done
+# an interrupted run's scratch tree must not evict a usable backup
+mkdir -p "$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242/dist"
+printf 'old\n' > "$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242/dist/index.html"
+touch -t 202601010000 "$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242"
+serve "$COLD_DIST"
+COLD_CANON="http://127.0.0.1:$SERVE_PORT"
+cold_run() {
+  env OXDECK_REPO="$REPO" OXDECK_DIST="$COLD_DIST" OXDECK_STAGE_ROOT="$COLD_STAGE" \
+      OXDECK_BACKUP_ROOT="$COLD_BACKUP" OXDECK_CANONICAL_URL="$COLD_CANON" \
+      OXDECK_PUBLIC_URL="$COLD_CANON" OXDECK_API_HEALTH_URL="$COLD_CANON/index.html" \
+      OXDECK_LOCK_FILE="$ROOT/cold.lock" bash "$SCRIPT" "$@"
+}
+before_cold="$(ls -1 "$COLD_DIST/assets" | wc -l)"
+out="$(cold_run 2>&1)"; code=$?
+check "unattended cold start refuses"   "[ $code -ne 0 ] && printf '%s' \"\$out\" | grep -q 'cold start'"
+check "cold start names the flag"       "printf '%s' \"\$out\" | grep -q 'allow-first-publish'"
+check "cold start holds the timer"      "grep -q cold-start '$COLD_STAGE/HOLD'"
+check "no legacy backup deleted yet"    "[ \$(ls -1d '$COLD_BACKUP'/*/ | wc -l) -eq 7 ]"
+out="$(cold_run 2>&1)"; code=$?
+check "timer inert after the cold-start stop" "[ $code -eq 0 ] && ! grep -q 'PUBLISHED' <<< \"\$out\""
+check "still 7 legacy backups"          "[ \$(ls -1d '$COLD_BACKUP'/*/ | wc -l) -eq 7 ]"
+out="$(cold_run --sha "$SHA_Q6" --allow-first-publish 2>&1)"; code=$?
+check "attended first publish succeeds" "[ $code -eq 0 ] && grep -q Q6-1.js '$COLD_DIST/index.html'"
+check "backups bounded to 5"            "[ \$(ls -1d '$COLD_BACKUP'/*/ | wc -l) -eq 5 ]"
+check "cold start prunes accumulated assets" "[ \$(ls -1 '$COLD_DIST/assets' | wc -l) -eq 3 ]"
+check "stale partial scratch removed"   "[ ! -d '$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242' ]"
+check "HOLD cleared"                   "[ ! -f '$COLD_STAGE/HOLD' ]"
+printf 'before cold start: %s asset(s) in dist\n' "$before_cold"
 printf '\n--------------------------------------------\n'
 printf 'passed %d, failed %d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
