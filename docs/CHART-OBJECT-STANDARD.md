@@ -754,6 +754,21 @@ event is independent, and two events in one candle produce two marks.
   return to an already-read page is also 0. The **head** key (`before` absent) is the one exception:
   it has no keyset below it, so only its in-flight request is shared and a settled head page is never
   reused — a walk that restarts at the live edge reads it exactly once.
+- **Known deviation — no prefetch margin (#299 scope item 1).** Issue #299 asked for a small
+  prefetch margin, "e.g. ~1 screen"; the walk deliberately has none. One page is
+  `LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT` = 1 000 events, which at the measured store density
+  covers ≈7.9 h at 1m (≈470 bars), ≈4.7 h at 5m (≈56 bars) and ≈7.7 h at 15m (≈31 bars), while one
+  screen is `MARKET_CHART_INITIAL_VISIBLE_BARS` = 500 bars: a page is about one screen at 1m but only
+  ≈1/9 and ≈1/16 of one at 5m and 15m. A one-screen lead therefore costs ≈1 extra page at 1m but
+  ≈9 and ≈16 at 5m and 15m, taking the measured cold walk from 4 → 5, 14 → 23 and 28 → 44 pages
+  (**+25 % / +64 % / +57 %** of the fetched bytes) — and it would still not cover the next kline page
+  the chart requests on one drag (750 bars, `DEFAULT_BINANCE_KLINES_LIMIT`; the endpoint's own cap is
+  1 000), so a freshly exposed range would still paint markless until the walk caught up. The walk
+  therefore starts only when the loaded candle window reaches past `coveredOldestTimeMs`
+  (`shouldLoadLiquidationEventMarksHistory`), and it shows no misleading state while that happens:
+  covered shows no notice, the pending backfill shows no notice, and no notice claims a range is
+  covered. Adding the margin would change the request counts this feature is verified against, so it
+  needs its own Issue instead of a silent change here.
 - **Retention and honest states.** The marks buffer has its own **40 000-event** bound
   (`LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS`), decoupled from the Aggregated Liquidations pane's
   20 000. When it is reached, events **farthest from the loaded candle window** are evicted first, so
