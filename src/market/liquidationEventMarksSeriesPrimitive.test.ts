@@ -141,6 +141,8 @@ function setup(options: {
   visibleTo?: number
   barSpacing?: number
   paneClientWidth?: number
+  /** Chart `layout.textColor` the primitive reads its label ink from. */
+  labelTextColor?: string
 } = {}) {
   const visible = {
     from: (options.visibleFrom ?? T0) as never,
@@ -176,7 +178,7 @@ function setup(options: {
   const chart = {
     timeScale: () => timeScale,
     priceScale: () => ({ width: () => 0 }),
-    options: () => ({ layout: { textColor: '#ABCDEF' } }),
+    options: () => ({ layout: { textColor: options.labelTextColor ?? '#ABCDEF' } }),
   }
 
   const context: LiquidationEventMarksPrimitiveContext = {
@@ -353,6 +355,21 @@ describe('liquidation event marks primitive painting', () => {
     assert.equal(canvas.texts[0].align, 'left')
     // Labels use the chart's theme text color, not a fixed light gray.
     assert.equal(canvas.texts[0].style, 'rgba(171, 205, 239, 0.9)')
+  })
+
+  it('keeps its own 90 % label alpha when the chart text token already carries an alpha', () => {
+    // #317 paints the axis/value ink as `--muted-foreground` at 50 %. This object
+    // reads the same `layout.textColor` key, so its value labels must keep their
+    // own 90 % alpha instead of compounding to 45 %, and their ink stays the muted
+    // role — the same single ink source, documented in the chart standard.
+    const h = setup({
+      events: defaultEvents(),
+      labelTextColor: 'rgba(161, 161, 161, 0.5)',
+    })
+    h.updateViews()
+    const canvas = h.draw()
+    assert.equal(canvas.texts.length, 1)
+    assert.equal(canvas.texts[0].style, 'rgba(161, 161, 161, 0.9)')
   })
 
   it('resolves one colour string per distinct side/opacity pair on a dense buffer', () => {

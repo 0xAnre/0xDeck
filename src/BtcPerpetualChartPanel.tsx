@@ -569,7 +569,8 @@ function readThemeColors() {
     // pane-separator hover highlight; it is no longer the axis/value label color.
     text: resolveThemeCssColor(style.getPropertyValue('--foreground'), '#d4d4d8'),
     // Axis and value-scale label text: the existing muted role reads as chrome, not as a series
-    // color, and stays theme-derived instead of a per-theme hex.
+    // color, and stays theme-derived instead of a per-theme hex. It stays opaque here — the chart
+    // chrome (`chartLabelTextColor`) applies the label's 50 % alpha once, for both axes.
     labelText: resolveThemeCssColor(
       style.getPropertyValue('--muted-foreground'),
       CHART_LABEL_TEXT_FALLBACK_COLOR,

@@ -4,16 +4,20 @@ import { ColorType } from 'lightweight-charts'
 import { btcPerpetualCurrentPriceLineOptions } from './btcPerpetualCurrentPriceLineOptions.ts'
 import {
   CHART_LABEL_TEXT_FALLBACK_COLOR,
+  CHART_LABEL_TEXT_OPACITY,
+  chartLabelTextColor,
   chartThemeChromeOptions,
   type ChartThemeChromeColors,
 } from './chartThemeChrome.ts'
 
+/** `--muted-foreground` resolved for the dark themes (still opaque here). */
 const DARK = {
   background: 'transparent',
   text: 'rgb(250, 250, 250)',
   labelText: 'rgb(161, 161, 161)',
 } satisfies ChartThemeChromeColors
 
+/** `--muted-foreground` resolved for the light `cream` theme (still opaque here). */
 const CREAM = {
   background: '#fdf6e3',
   text: 'rgb(47, 36, 28)',
@@ -47,27 +51,54 @@ function walk(value: unknown, path = ''): Leaf[] {
   return leaves
 }
 
+/** Alpha carried by an `rgba(...)` chrome colour. */
+function alphaOf(color: unknown): number {
+  const match = /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([\d.]+)\s*\)$/.exec(
+    String(color).trim(),
+  )
+  assert.ok(match, `expected an rgba() colour, got ${String(color)}`)
+  return Number.parseFloat(match[1])
+}
+
 describe('chartThemeChromeOptions', () => {
-  it('sends the label gray to the bottom time axis (layout.textColor)', () => {
+  it('sends the muted gray at 50 % alpha to the bottom time axis (layout.textColor)', () => {
     const options = chartThemeChromeOptions(DARK)
-    assert.equal(options.layout?.textColor, DARK.labelText)
+    assert.equal(options.layout?.textColor, 'rgba(161, 161, 161, 0.5)')
+    assert.equal(alphaOf(options.layout?.textColor), CHART_LABEL_TEXT_OPACITY)
+    // No longer the opaque token and never the full-strength text colour.
+    assert.notEqual(options.layout?.textColor, DARK.labelText)
     assert.notEqual(options.layout?.textColor, DARK.text)
-    assert.equal(options.layout?.textColor, 'rgb(161, 161, 161)')
   })
 
-  it('sends the label gray to the right price scale tick labels', () => {
+  it('sends the same half-strength ink to the right price scale tick labels', () => {
     const options = chartThemeChromeOptions(DARK)
-    assert.equal(options.rightPriceScale?.textColor, DARK.labelText)
+    assert.equal(options.rightPriceScale?.textColor, 'rgba(161, 161, 161, 0.5)')
+    assert.equal(alphaOf(options.rightPriceScale?.textColor), CHART_LABEL_TEXT_OPACITY)
+    assert.equal(options.rightPriceScale?.textColor, options.layout?.textColor)
     assert.notEqual(options.rightPriceScale?.textColor, DARK.text)
   })
 
-  it('uses the darker cream label gray on the light theme', () => {
+  it('uses the darker cream label gray at the same alpha on the light theme', () => {
     const options = chartThemeChromeOptions(CREAM)
-    assert.equal(options.layout?.textColor, CREAM.labelText)
-    assert.equal(options.rightPriceScale?.textColor, CREAM.labelText)
-    assert.equal(options.layout?.textColor, 'rgb(103, 87, 75)')
+    assert.equal(options.layout?.textColor, 'rgba(103, 87, 75, 0.5)')
+    assert.equal(options.rightPriceScale?.textColor, 'rgba(103, 87, 75, 0.5)')
+    assert.equal(alphaOf(options.layout?.textColor), CHART_LABEL_TEXT_OPACITY)
+    // The alpha is the only change: the token channels are untouched.
+    assert.match(String(options.layout?.textColor), /^rgba\(103, 87, 75, /)
     assert.notEqual(options.layout?.textColor, CREAM.text)
     assert.notEqual(options.rightPriceScale?.textColor, CREAM.text)
+  })
+
+  it('composes the alpha from the resolved token instead of a new hex', () => {
+    // The alpha channel is folded into the theme-derived colour, so no per-theme
+    // translucent hex is introduced anywhere.
+    assert.equal(CHART_LABEL_TEXT_OPACITY, 0.5)
+    assert.equal(chartLabelTextColor('rgb(161, 161, 161)'), 'rgba(161, 161, 161, 0.5)')
+    assert.equal(chartLabelTextColor('rgb(103, 87, 75)'), 'rgba(103, 87, 75, 0.5)')
+    assert.equal(chartLabelTextColor(CHART_LABEL_TEXT_FALLBACK_COLOR), 'rgba(161, 161, 170, 0.5)')
+    assert.equal(chartLabelTextColor('#67574B'), 'rgba(103, 87, 75, 0.5)')
+    // An unexpected value keeps the previous opaque ink instead of breaking.
+    assert.equal(chartLabelTextColor('transparent'), 'transparent')
   })
 
   it('keeps the background, pane separator and crosshair chrome unchanged', () => {
@@ -91,7 +122,7 @@ describe('chartThemeChromeOptions', () => {
     assert.equal(cream.layout?.panes?.separatorHoverColor, 'rgba(47, 36, 28, 0.24)')
   })
 
-  it('carries no series or label-plate option, so plates cannot follow the label gray', () => {
+  it('carries no series or label-plate option, so plates cannot follow the label ink', () => {
     for (const colors of [DARK, CREAM]) {
       const options = chartThemeChromeOptions(colors)
       const leaves = walk(options)
@@ -112,7 +143,8 @@ describe('chartThemeChromeOptions', () => {
       assert.equal(options.layout?.background?.color, colors.background)
     }
 
-    // The plate/box source stays on the full text token, so group 3 plates are untouched.
+    // The plate/box source stays the opaque full text token, so group 3 plates
+    // are untouched by the label alpha and keep their library auto-contrast glyph.
     assert.equal(
       btcPerpetualCurrentPriceLineOptions('rgb(250, 250, 250)').priceLineColor,
       'rgba(250, 250, 250, 0.5)',

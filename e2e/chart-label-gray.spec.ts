@@ -6,14 +6,18 @@ import { mockApi } from '../perf/workload.mjs'
 import { mockHistoryMarket, seedHistoryWorkspace } from '../perf/history-workload.mjs'
 
 /**
- * Issue #317: BTC Perpetual scale label text is the theme's muted gray.
+ * Issue #317: BTC Perpetual scale label text is the theme's muted gray at 50 % alpha.
  *
  * The time axis (bottom row) and every price/value axis cell must paint their
  * label glyphs in `--muted-foreground` (mid gray on the dark themes, a darker
- * gray on Cream) instead of the previous full-strength `--foreground`. The
+ * gray on Cream) rendered at 50 % opacity, instead of the previous full-strength
+ * `--foreground`. The alpha is proved at the canvas level: on the dark themes the
+ * chart canvas is transparent, so the glyph core is still the opaque token's RGB
+ * with alpha ≈ 128, and the visible ink is that core composited over the panel
+ * backdrop (asserted per theme together with the measured contrast). The
  * last-value plates keep their solid series colour and the library's
  * `generateContrastColors()` auto-contrast glyph, so this spec samples the plate
- * separately and proves it did not move to the label gray.
+ * separately and proves it did not move to the label ink.
  *
  * Setup mirrors `e2e/chart-pane-separators.spec.ts`: one BTC Perp panel with the
  * RSI and Rolling VWAP distance panes, deterministic candles from the shared
@@ -31,6 +35,8 @@ type Rgba = Rgb & { a: number }
 
 type AxisSample = {
   labelInk: Rgb | null
+  /** Canvas alpha of the modal label pixel: ≈128 at 50 % alpha, 255 once composited. */
+  labelAlpha: number | null
   labelInkPixels: number
   plateColor: Rgb | null
   platePixels: number
@@ -164,10 +170,11 @@ async function chartBackground(page: Page): Promise<Rgba> {
 /**
  * One axis cell's label ink plus its last-value plate.
  *
- * Label ink = modal exact colour of pixels with `alpha > 0` that are not within a
- * small distance of the painted background. Plate = the colour with the longest
- * solid horizontal runs (the plate spans the axis); the label histogram excludes
- * its bounding box so the plate cannot win the label vote.
+ * Label ink = modal exact RGBA of pixels with `alpha > 0` that are not within a
+ * small distance of the painted background, so the label alpha is measured too.
+ * Plate = the colour with the longest solid horizontal runs (the plate spans the
+ * axis); the label histogram excludes its bounding box so the plate cannot win
+ * the label vote.
  */
 async function readAxisSample(
   page: Page,
@@ -301,8 +308,8 @@ async function readAxisSample(
             const b = layer.data[offset + 2]
             if (isBackground(r, g, b)) continue
             if (insidePlate(layerIndex, x, y)) continue
-            const key = `${r},${g},${b}`
-            if (plateKey !== null && key === plateKey) continue
+            const key = `${r},${g},${b},${layer.data[offset + 3]}`
+            if (plateKey !== null && key.startsWith(`${plateKey},`)) continue
             labelHistogram.set(key, (labelHistogram.get(key) ?? 0) + 1)
           }
         }
@@ -344,9 +351,14 @@ async function readAxisSample(
         const [r, g, b] = key.split(',').map(Number)
         return { r, g, b }
       }
+      const alphaOf = (key: string | null): number | null => {
+        if (key === null) return null
+        return Number(key.split(',')[3])
+      }
 
       return {
         labelInk: parse(labelKey),
+        labelAlpha: alphaOf(labelKey),
         labelInkPixels: labelPixels,
         plateColor: parse(plateKey),
         platePixels,
@@ -386,6 +398,72 @@ function expectFar(actual: Rgb | null, other: Rgb, minimum = 40) {
   expect(Math.abs(actual.b - other.b)).toBeGreaterThanOrEqual(minimum)
 }
 
+/** The panel backdrop behind the chart's transparent dark-theme canvas. */
+async function panelBackdrop(page: Page): Promise<Rgb> {
+  return page.evaluate(() => {
+    const root = document.querySelector('[data-testid="btc-perp-chart"]')
+    if (!(root instanceof HTMLElement)) throw new Error('chart root missing')
+    const card = root.closest('[data-slot="card"]')
+    if (!(card instanceof HTMLElement)) throw new Error('panel card missing')
+    const background = getComputedStyle(card).backgroundColor
+    // Resolve through a 1×1 canvas, the same colour pipeline the chart paints
+    // with: a computed style can stay `oklch(...)` in this Chromium build.
+    const canvas = document.createElement('canvas')
+    canvas.width = 1
+    canvas.height = 1
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('2d context missing')
+    context.fillStyle = '#000000'
+    context.fillStyle = background
+    context.fillRect(0, 0, 1, 1)
+    const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data
+    if (a !== 255) throw new Error(`panel background is not opaque: ${background}`)
+    return { r, g, b }
+  })
+}
+
+/** What the eye sees: the translucent label core over the panel backdrop. */
+function compositeOver(ink: Rgb, backdrop: Rgb, alpha: number): Rgb {
+  const opacity = alpha / 255
+  return {
+    r: Math.round(ink.r * opacity + backdrop.r * (1 - opacity)),
+    g: Math.round(ink.g * opacity + backdrop.g * (1 - opacity)),
+    b: Math.round(ink.b * opacity + backdrop.b * (1 - opacity)),
+  }
+}
+
+function channelLuminance(channel: number): number {
+  const value = channel / 255
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+}
+
+function relativeLuminance(color: Rgb): number {
+  return (
+    0.2126 * channelLuminance(color.r) +
+    0.7152 * channelLuminance(color.g) +
+    0.0722 * channelLuminance(color.b)
+  )
+}
+
+function contrastRatio(a: Rgb, b: Rgb): number {
+  const high = Math.max(relativeLuminance(a), relativeLuminance(b))
+  const low = Math.min(relativeLuminance(a), relativeLuminance(b))
+  return (high + 0.05) / (low + 0.05)
+}
+
+/**
+ * The half-strength label appearance of one theme: the opaque token, the modal
+ * canvas pixel (RGB + alpha), the ink it renders as over the panel backdrop and
+ * that ink's measured contrast on the backdrop.
+ */
+type ExpectedLabelInk = {
+  token: Rgb
+  canvasInk: Rgb
+  canvasAlpha: number
+  rendered: Rgb
+  contrastOnBackdrop: number
+}
+
 async function screenshotPath(name: string): Promise<string> {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const directory =
@@ -401,40 +479,65 @@ function requestsOutsidePreview(requests: string[]): string[] {
   const prefix = new URL(rawPrefix)
   return requests.filter((url) => {
     const parsed = new URL(url)
-    if (parsed.origin !== prefix.origin) return false
     if (parsed.pathname.startsWith('/api/')) return false
+    // A cross-origin asset is outside the preview even though it cannot start
+    // with the preview prefix, so check the origin before the prefix.
+    if (parsed.origin !== prefix.origin) return true
     return !url.startsWith(prefix.href)
   })
 }
 
-/** Shared per-theme assertions: gray labels on every axis, unchanged solid plates. */
-async function expectLabelGrayChrome(
+/**
+ * Shared per-theme assertions: the muted gray at 50 % alpha on every axis,
+ * unchanged solid plates.
+ */
+async function expectHalfStrengthLabelChrome(
   page: Page,
-  labelGray: Rgb,
+  expected: ExpectedLabelInk,
   fullText: Rgb,
   plateColor: Rgb,
 ): Promise<AxisSample[]> {
   const background = await chartBackground(page)
+  const backdrop = await panelBackdrop(page)
 
   const timeAxis = await readAxisSample(page, 'time', background)
   console.log('time-axis', JSON.stringify(timeAxis))
   expect(timeAxis).not.toBeNull()
-  expectNear(timeAxis!.labelInk, labelGray)
+  expectNear(timeAxis!.labelInk, expected.canvasInk)
   expectFar(timeAxis!.labelInk, fullText)
+  expect(Math.abs((timeAxis!.labelAlpha ?? 0) - expected.canvasAlpha)).toBeLessThanOrEqual(4)
 
   const samples: AxisSample[] = []
   for (const paneIndex of [0, 1, 2]) {
     const sample = await readAxisSample(page, paneIndex, background)
     console.log(`price-axis pane ${paneIndex}`, JSON.stringify(sample))
     expect(sample).not.toBeNull()
-    expectNear(sample!.labelInk, labelGray)
+    expectNear(sample!.labelInk, expected.canvasInk)
     expectFar(sample!.labelInk, fullText)
+    expect(Math.abs((sample!.labelAlpha ?? 0) - expected.canvasAlpha)).toBeLessThanOrEqual(4)
     samples.push(sample!)
   }
 
+  // The visible ink is the canvas pixel composited over the panel backdrop: the
+  // muted token at 50 % alpha there, not the opaque token and not full text.
+  const rendered = compositeOver(
+    timeAxis!.labelInk ?? expected.canvasInk,
+    backdrop,
+    timeAxis!.labelAlpha ?? expected.canvasAlpha,
+  )
+  console.log('label ink', JSON.stringify({ backdrop, rendered }))
+  expectNear(rendered, expected.rendered, 3)
+  expectFar(rendered, expected.token)
+  const measuredContrast = contrastRatio(rendered, backdrop)
+  console.log('label ink contrast on backdrop', measuredContrast.toFixed(2))
+  expect(Math.abs(measuredContrast - expected.contrastOnBackdrop)).toBeLessThanOrEqual(0.05)
+  // Half strength is still legible, and stays below the opaque 4.5:1 it replaced.
+  expect(measuredContrast).toBeGreaterThanOrEqual(2)
+  expect(measuredContrast).toBeLessThan(4.5)
+
   // The candle pane's last-value plate keeps its existing source (the stripped
   // current-price-line colour = full text) and its library auto-contrast
-  // black/white glyph — it is not the label gray.
+  // black/white glyph — it is not the label ink.
   const candlePlate = samples[0]!
   expect(candlePlate.plateColor).not.toBeNull()
   expectNear(candlePlate.plateColor, plateColor)
@@ -446,7 +549,10 @@ async function expectLabelGrayChrome(
       : { r: 255, g: 255, b: 255 }
   expect(candlePlate.plateGlyph).toEqual(expectedGlyph)
   expect(candlePlate.plateGlyphPixels).toBeGreaterThan(0)
-  expect(Math.abs(grayscale(candlePlate.plateGlyph!) - grayscale(labelGray))).toBeGreaterThan(40)
+  // The plate is opaque (alpha 255) and its glyph stays black or white, so it
+  // never picks up the label alpha or the label ink.
+  expect(candlePlate.plateColor).not.toEqual(expected.rendered)
+  expect(Math.abs(grayscale(candlePlate.plateGlyph!) - grayscale(expected.rendered))).toBeGreaterThan(40)
 
   // Three panes (candles + RSI + Rolling VWAP distance), each painting inside itself.
   const panes = await readPaneInk(page)
@@ -468,7 +574,7 @@ function collectErrors(page: Page): string[] {
   return errors
 }
 
-test('neutral: time and value axis labels use the muted gray; plates unchanged', async ({
+test('neutral: time and value axis labels use the muted gray at 50 %; plates unchanged', async ({
   page,
 }) => {
   test.setTimeout(180_000)
@@ -479,9 +585,18 @@ test('neutral: time and value axis labels use the muted gray; plates unchanged',
 
   const requests: string[] = []
   await reloadIntoChart(page, 'neutral', requests)
-  await expectLabelGrayChrome(
+  await expectHalfStrengthLabelChrome(
     page,
-    { r: 161, g: 161, b: 161 },
+    {
+      token: { r: 161, g: 161, b: 161 },
+      // The neutral chart canvas is transparent, so the glyph core keeps the
+      // token's RGB and carries the 50 % alpha (128) instead.
+      canvasInk: { r: 161, g: 161, b: 161 },
+      canvasAlpha: 128,
+      // Over the neutral card rgb(23,23,23): 2.68:1 on the backdrop.
+      rendered: { r: 92, g: 92, b: 92 },
+      contrastOnBackdrop: 2.68,
+    },
     { r: 250, g: 250, b: 250 },
     { r: 250, g: 250, b: 250 },
   )
@@ -501,7 +616,7 @@ test('neutral: time and value axis labels use the muted gray; plates unchanged',
   expect(errors).toEqual([])
 })
 
-test('cream: labels use the darker cream gray; plates unchanged', async ({ page }) => {
+test('cream: labels use the darker cream gray at 50 %; plates unchanged', async ({ page }) => {
   test.setTimeout(180_000)
   const errors = collectErrors(page)
   await seedWorkspace(page, 'cream')
@@ -510,9 +625,17 @@ test('cream: labels use the darker cream gray; plates unchanged', async ({ page 
 
   const requests: string[] = []
   await reloadIntoChart(page, 'cream', requests)
-  await expectLabelGrayChrome(
+  await expectHalfStrengthLabelChrome(
     page,
-    { r: 103, g: 87, b: 75 },
+    {
+      token: { r: 103, g: 87, b: 75 },
+      // The cream chart background is opaque, so the canvas pixel is already the
+      // 50 % blend of the token over rgb(253,246,227) and carries full alpha.
+      canvasInk: { r: 178, g: 167, b: 151 },
+      canvasAlpha: 255,
+      rendered: { r: 178, g: 167, b: 151 },
+      contrastOnBackdrop: 2.2,
+    },
     { r: 47, g: 36, b: 28 },
     { r: 47, g: 36, b: 28 },
   )
