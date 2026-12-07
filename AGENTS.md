@@ -12,6 +12,19 @@ Context for AI agents helping users customize this repository.
 - **Only the user merges to `main`.** Agents never merge or enable auto-merge.
 - Do not infer authorization from a GitHub event/comment or automatically invoke an optional specialist.
 
+## Where development runs (Issue #333)
+
+| Machine | Role |
+| --- | --- |
+| **Mac** — `/Users/0xanrelins/0xdeck` | **All development and verification.** Agents work here: `npm install`, `npm run dev`, `npm run build`, lint, unit tests, `test:e2e`, Playwright, perf, the backend venv. |
+| **GitHub Actions** | `pr-checks.yml` (build/lint/tests) and `deploy-dist.yml` — the only frontend build that reaches production. |
+| **VPS `hostinger-pargali`** — `/srv/0xdeck` | **Production only**: `0xdeck-backend`, the three `pargali-*` collectors, `caddy`, `deck-gate`, plus the artifact publish job. **Never** build, `npm ci`, test, run e2e/Playwright or start a dev server there. |
+
+- **No hosted PR previews.** A preview is a local run on the Mac (`npm run dev`, `:57341`). The VPS `/previews/*` prefix stays reserved and answers `410`.
+- Production receives a prebuilt artifact: on merge to `main`, `deploy-dist.yml` uploads an immutable checksummed tarball, and the VPS only fetches it and swaps `/srv/0xdeck/dist`, with one-step rollback. Runbook: [docs/DEPLOY.md](docs/DEPLOY.md).
+- VPS worktrees, per-PR preview backends and a build-on-the-host deploy are retired; do not reintroduce them.
+- Read-only git/service inspection on the VPS is fine (for example a deploy status check). Everything that compiles, tests or renders belongs to the Mac or to CI.
+
 ## Read order (bootstrap)
 
 1. This file (`AGENTS.md`)
@@ -242,6 +255,8 @@ Backend persistence: normalized Binance USD-M liquidation history is stored in `
 
 ## Run & build
 
+Runs on the **Mac** only. Never on the VPS (Issue #333, see [docs/DEPLOY.md](docs/DEPLOY.md)).
+
 ```bash
 # frontend
 npm install
@@ -255,6 +270,10 @@ uvicorn app.main:app --reload --port 57342
 
 ## Verification
 
+All checks below run on the **Mac** (or in GitHub Actions). Running any of them on
+`hostinger-pargali` is a workflow violation, not a shortcut: the host is 2 vCPU
+with no swap and shares the box with production and the trading stack.
+
 Use these for checks after changes. **Do not start dev servers** (`npm run dev`, `uvicorn`) unless the user explicitly asks — manual UI verification needs both (57341 proxies `/api` to 57342).
 
 ```bash
@@ -265,6 +284,7 @@ npm run test:market
 npm run test:ui          # pure model/storage/widget-settings tests
 npm run test:navigation  # workspace screen shortcuts
 npm run test:preview-route # locked Caddy preview-route helper (static fixture; needs caddy)
+npm run test:deploy      # deploy/rollback script behaviour (fixture; no network, no VPS)
 npm run test:perf        # chart interaction perf budgets (Playwright, local)
 npm run test:e2e         # Playwright suite; starts its own dev server on 57421
 
@@ -284,5 +304,6 @@ benchmark (mount, drag, 10 drag stops, resize) described in [perf/README.md](per
 - [docs/CHART-OBJECT-STANDARD.md](docs/CHART-OBJECT-STANDARD.md) — normative chart tool / indicator rules
 - [docs/CHART-PERFORMANCE-AUDIT.md](docs/CHART-PERFORMANCE-AUDIT.md) — chart object performance inventory, measured evidence and unmeasured risks
 - [docs/THEME-GUIDE.md](docs/THEME-GUIDE.md) — add/customize themes
+- [docs/DEPLOY.md](docs/DEPLOY.md) — Mac development vs production-only VPS, artifact deploy, one-step rollback
 - [docs/NEXT-STEPS.md](docs/NEXT-STEPS.md) — roadmap
 - [backend/README.md](backend/README.md) — API reference

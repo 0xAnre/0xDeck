@@ -1,0 +1,117 @@
+name: Publish frontend artifact
+
+# Issue #333: the VPS is production-only and never builds. This workflow is the
+# ONLY frontend build for `main`. It publishes an immutable, checksummed tarball
+# that `scripts/deploy/fetch-and-publish.sh` downloads on the VPS, which then
+# only fetches the artifact and swaps `/srv/0xdeck/dist`.
+#
+# The artifact is keyed by the full commit SHA, one artifact name per commit (a
+# workflow re-run refreshes that commit's artifact, never another's). A rollback
+# re-publishes from the local backup the deploy script keeps, so no rebuild is
+# needed anywhere.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A deploy build must never be cancelled half-way; the newest push wins only
+# after the previous run finished publishing its artifact.
+concurrency:
+  group: deploy-dist-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  artifact:
+    name: Build dist artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Stage artifact
+        run: |
+          set -euo pipefail
+          rm -rf artifact
+          mkdir -p artifact
+          cp -a dist/. artifact/
+          test -f artifact/index.html
+          test -d artifact/assets
+
+          node -e '
+            const fs = require("node:fs");
+            fs.writeFileSync(
+              "release.json",
+              JSON.stringify(
+                {
+                  repository: process.env.GITHUB_REPOSITORY,
+                  sha: process.env.GITHUB_SHA,
+                  ref: process.env.GITHUB_REF_NAME,
+                  runId: process.env.GITHUB_RUN_ID,
+                  runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+                  workflow: "deploy-dist.yml",
+                  builtAt: new Date().toISOString(),
+                },
+                null,
+                2
+              ) + "\n"
+            );
+          '
+
+      - name: Package artifact
+        run: |
+          set -euo pipefail
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+            --mtime='@0' -czf 0xdeck-dist.tar.gz -C artifact .
+          sha256sum 0xdeck-dist.tar.gz | cut -d' ' -f1 > 0xdeck-dist.tar.gz.sha256
+          echo "artifact sha256: $(cat 0xdeck-dist.tar.gz.sha256)"
+          echo "artifact bytes:  $(stat -c %s 0xdeck-dist.tar.gz)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          # The name carries the full commit SHA: the deploy script asks for
+          # exactly that name and refuses any other artifact.
+          name: 0xdeck-dist-${{ github.sha }}
+          path: |
+            0xdeck-dist.tar.gz
+            0xdeck-dist.tar.gz.sha256
+            release.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Summary
+        run: |
+          {
+            echo "### Frontend artifact published"
+            echo
+            echo '| field | value |'
+            echo '| --- | --- |'
+            echo "| commit | \`$GITHUB_SHA\` |"
+            echo "| artifact | \`0xdeck-dist-$GITHUB_SHA\` |"
+            echo "| sha256 | \`$(cat 0xdeck-dist.tar.gz.sha256)\` |"
+            echo "| bytes | $(stat -c %s 0xdeck-dist.tar.gz) |"
+            echo
+            echo "Deploy on the VPS (fetches only, never builds):"
+            echo
+            echo '```bash'
+            echo "sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --sha $GITHUB_SHA"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

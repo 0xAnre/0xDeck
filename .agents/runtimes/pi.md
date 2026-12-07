@@ -1,8 +1,70 @@
 # Pi Runtime Adapter — 0xDeck
 
-This is a **runtime-specific** deployment guide for the first implementation of the agent-agnostic [workflow](../WORKFLOW.md) and [role contracts](../roles/). Pi is one possible runtime; shared role definitions **must not** depend on it. The shared workflow does not assume a fixed number of Coder slots; this adapter records the verified VPS deployment (three Coder slots) and the historical Mac migration.
+This is a **runtime-specific** deployment guide for the agent-agnostic [workflow](../WORKFLOW.md) and [role contracts](../roles/). Pi is one possible runtime; shared role definitions **must not** depend on it.
+
+> **Current state (Issue #333): the Mac is the development machine and the VPS is production-only.** Every agent role works in `/Users/0xanrelins/0xdeck` on the Mac. The VPS build/test worktrees and the `deck-role` launcher described further down are **retired**; see [The Mac is the development machine](#the-mac-is-the-development-machine-issue-333) and [Deployment](hostinger-pargali.md#production-publish-authorized-automatic). Deploy/rollback: [docs/DEPLOY.md](../../docs/DEPLOY.md).
 
 > This document does not configure the user's Mac by itself. Its sample paths must be checked against the actual machine. Do not treat deployment examples as permissions to edit user machines, merge PRs or trigger agents.
+
+## The Mac is the development machine (Issue #333)
+
+Verified on 2026-12-07 on the user's Mac:
+
+| Component | Value |
+| --- | --- |
+| Hardware | 10 cores, 16 GB |
+| Repository | `/Users/0xanrelins/0xdeck` (clone of `0xAnre/0xDeck`, `main`) |
+| Node / npm | `v24.18.0` / `11.16.0` |
+| Python | `brew python@3.12` → `3.12.16`; backend venv at `backend/.venv` (3.12.16, matches the VPS interpreter minor) |
+| Frontend deps | `npm install` done |
+| Playwright | browsers installed in `~/Library/Caches/ms-playwright` |
+| GitHub auth | configured — `gh auth status` reports `✓ Logged in to github.com account 0xAnre` with `repo` + `workflow` scopes (verified 2026-12-07), so pushing and opening PRs from the Mac works without a setup step |
+| Ports | frontend `57341`, backend `57342` (same as the historical convention) |
+
+The legacy single-commit stub that previously occupied that path is archived at
+`~/0xdeck-legacy-archive/orchestrator-stub-20261207/`. The system Python (3.15)
+is **not** used for the backend: the venv pins 3.12 to match production.
+
+### What belongs on which machine
+
+**Concurrency:** the Mac uses one checkout, so tasks are serialized there. The
+shared workflow's preference for separate task worktrees still applies when more
+than one task runs at once; on the Mac that means a local `git worktree` under
+`/Users/0xanrelins/`, never a worktree on the VPS.
+
+| Work | Mac | VPS |
+| --- | --- | --- |
+| Editing, commits, branches, PRs | yes | no |
+| `npm install` / `npm ci` | yes | **never** |
+| `npm run build`, `npm run lint` | yes | **never** |
+| `test:market`, `test:ui`, `test:navigation`, `test:e2e`, `test:perf` | yes | **never** |
+| `uvicorn` for local testing, backend unit tests | yes | prod service only |
+| Read-only git/service inspection | — | yes |
+| Fetching the prebuilt artifact, swapping `dist`, restarting a service | — | yes |
+
+The VPS has 2 vCPU, 7.8 GB and no swap and shares the host with the trading
+stack: a Playwright run there once took the load average from ~0.6 to ~2.3. That
+is the reason for the hard rule, not a preference.
+
+### `deck-role` is invalid on the Mac
+
+`/usr/local/bin/deck-role` (VPS) starts a role through `hc` — the **herdr**
+terminal multiplexer, which was removed from the Mac on 2026-11-16 together with
+`herdr-core`/`hc`/`herdr-app`. Calling `deck-role` on the Mac fails at the `hc`
+lookup; it is not the Mac launch path and must not be reinstalled to make it
+work. It also resolves `coder-1|coder-2|coder-3` to `/srv/0xdeck-wt1..wt3`, which
+no longer exist (Issue #333 removed them), so even on the VPS those three slots
+are retired.
+
+**Replacement path on the Mac:** run `pi` in `/Users/0xanrelins/0xdeck`, or launch
+a role with the harness's own delegation tool (`subagent` for the native path, or
+`delegate_task` where the T3 Code MCP tools are configured) using the role
+definitions in `~/.pi/agent/agents/` (`coder.md`, `reviewer.md`,
+`principal-engineer.md`). The role prompts formerly loaded by `deck-role` live at
+`/root/.config/0xdeck-agent-app/roles/` on the VPS only; they are not portable.
+Role behaviour is defined by the shared contract — `.agents/roles/*` — not by the
+launcher, so a subagent that reads the repository contract is a valid role on the
+Mac.
 
 ## Historical verified environment (2026-10-14, Mac)
 
@@ -111,7 +173,12 @@ Both runtime paths now carry the same provider, model and level: these child def
 
 No copying of long workflow or role prompts into child definitions. The adapter points each session to the appropriate shared documents.
 
-## Suggested Mac migration (perform **after** the documentation PR merges)
+## Suggested Mac migration (historical — superseded by Issue #333)
+
+> Historical proposal from the retired migration. Today every role works in the
+> single checkout `/Users/0xanrelins/0xdeck`; there are no separate Coder
+> worktrees on either machine. Do not follow the `~/Documents/0xdeck-pi*` paths
+> below as current instructions.
 
 1. **Verify state:** `git -C ~/Documents/0xdeck-pi status --short --branch`, `git -C ~/Documents/0xdeck-pi worktree list`, `pi list`. Do not clean, reset or delete existing worktrees automatically.
 2. **Back up the current local team workspace files** and child agent definitions with a timestamped copy before editing. Preserve an inventory/rollback record; this is a new runtime setup, not compatibility with the retired workflow.
@@ -146,7 +213,17 @@ tests actually run, and blockers to the Orchestrator. Never merge.
 
 Use the equivalent adapter for every additional Coder slot (`coder-2`, `coder-3`, …) with its own worktree CWD, and for `reviewer` with the Reviewer contract and **no write mandate**. Never share a worktree or an active branch between slots. Agent definitions remain short; repeat neither the old local `GITHUB-WORKFLOW.md` nor legacy isolation instructions.
 
-## Verified VPS deployment — three Coder slots (audited 2026-11-12)
+## Verified VPS deployment — three Coder slots (superseded 2026-12-07 by Issue #333)
+
+> **Obsolete as an inventory.** `/srv/0xdeck-wt1`, `-wt2` and `-wt3` were removed
+> on 2026-12-07, and `deck-role`'s `coder-1|coder-2|coder-3` names now resolve to
+> directories that do not exist. The three-slot VPS deployment is history: the
+> Mac is the only development machine ([above](#the-mac-is-the-development-machine-issue-333))
+> and the VPS runs production only. Keep this section for the record — the
+> credential-scope findings, the mergeability analysis and the `deck-role` model
+> pin still describe how the retired path was configured — but do not follow it as
+> current instructions, do not recreate the worktrees, and do not reinstall a
+> launcher that depends on `hc`/herdr.
 
 This section is the runtime-specific inventory for `hostinger-pargali`. The shared [workflow](../WORKFLOW.md) and [role contracts](../roles/) deliberately do not name slot counts, paths, launchers or credentials; this adapter does. Everything below was observed on the VPS on 2026-11-12; anything that could not be verified is marked as such.
 
