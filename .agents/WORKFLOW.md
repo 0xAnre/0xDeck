@@ -49,9 +49,11 @@ Use plain GitHub PR reviews/comments for durable findings. Any machine-readable 
 
 ## Preview and merge-readiness contract
 
-A task is **browser-visible** when it changes rendered UI, browser interaction, client-side behavior, browser routes or browser-delivered assets. A browser-visible PR requires a real URL the user can open before it may be called merge-ready. A screenshot, localhost URL, build log or textual claim is not a user-testable preview.
+A task is **browser-visible** when it changes rendered UI, browser interaction, client-side behavior, browser routes or browser-delivered assets. A browser-visible PR requires preview evidence the user can act on before it may be called merge-ready. A screenshot, build log or textual claim is not preview evidence.
 
-The preview mechanism is runtime-specific, but every implementation must satisfy these shared outcomes:
+**Current environment (Issue #333): the preview is a local run on the Mac.** There is no hosted preview host: the VPS is production-only, `/previews/*` is reserved and answers `410`, and no per-PR route or preview backend may be added. For a browser-visible task the preview evidence is therefore: the head SHA and branch, the exact local commands (`npm run dev` on `:57341` with the backend on `:57342`), the checks actually run at that head, and the browser-relevant acceptance criteria exercised locally — with the user or agent who ran it named. The user's own local run is the user-testable preview; the agent does not publish one. `docker`-less sandboxes, tunnels, Pages/Cloudflare and any new host stay out of scope unless the user explicitly asks for them.
+
+When a runtime adapter does define a hosted preview, that implementation must satisfy these shared outcomes:
 
 - Build and serve artifacts outside the canonical `main` deployment output. Never replace or mutate the canonical build to create a PR preview.
 - Tie the preview to the PR and exact head SHA. After every push, redeploy and re-verify before handing off; evidence from an older head is stale.
@@ -61,13 +63,15 @@ The preview mechanism is runtime-specific, but every implementation must satisfy
 - Record on the PR the preview URL, deployed head SHA, exact checks performed against the URL, result, verification time or run reference, and lifecycle owner. Deployment success alone is not preview verification.
 - Verify that the browser-loaded JavaScript, CSS and other acceptance-relevant assets come from the isolated preview artifact for the exact head. Evidence must identify the approved preview path/host and prove the served JS/CSS matches that artifact; a matching HTML page or SHA marker alone is insufficient.
 
-The Coder verifies that the URL loads the deployed head, verifies the loaded asset origin/integrity, and exercises the browser-relevant acceptance criteria it can test. The independent Reviewer opens the same URL, independently verifies the deployment and loaded assets correspond to the reviewed head, exercises the relevant acceptance criteria, and records limitations. The Orchestrator verifies that the required automated checks pass and that Coder and Reviewer evidence all refer to the same current head and isolated asset set before reporting MERGE-READY.
+The Coder records the preview evidence and exercises the browser-relevant acceptance criteria it can test. The independent Reviewer reproduces that evidence (or opens the hosted URL when the adapter defines one), and records limitations. The Orchestrator verifies that the required automated checks pass and that all evidence refers to the same current head before reporting MERGE-READY.
 
-If a required preview cannot be published, opened, matched to the reviewed head or verified, record the blocker and report NOT MERGE-READY. Do not substitute the canonical deployment. Docs-only and other non-browser tasks may mark preview **N/A** only with a concrete reason explaining why no rendered browser behavior or asset changes; "not needed" alone is insufficient.
+If the required preview evidence is missing, stale, or refers to another head, record the blocker and report NOT MERGE-READY. Do not substitute the canonical deployment. Docs-only and other non-browser tasks may mark preview **N/A** only with a concrete reason explaining why no rendered browser behavior or asset changes; "not needed" alone is insufficient.
 
-Runtime adapters may define artifact paths, host routing, deployment commands and cleanup procedures. They must preserve the outcomes above and must not redefine role ownership or the user-only merge policy. See [runtimes/hostinger-pargali.md](runtimes/hostinger-pargali.md) for the current VPS convention.
+Runtime adapters may define artifact paths, host routing, deployment commands and cleanup procedures. They must preserve the outcomes above and must not redefine role ownership or the user-only merge policy. See [runtimes/hostinger-pargali.md](runtimes/hostinger-pargali.md) for the current VPS convention and [docs/DEPLOY.md](../docs/DEPLOY.md) for the production runbook.
 
 ## Post-merge preview cleanup (mandatory)
+
+**Applies only when the task published a hosted preview.** Under the current environment (Issue #333) no task publishes one, so this section's housekeeping outcome is a recorded "no hosted preview published" instead of a route/artifact retirement. If a runtime adapter later defines hosted previews again, the full procedure below applies unchanged.
 
 A merged task's preview is retired as a routine, mandatory part of [post-merge housekeeping](#post-merge-housekeeping-before-each-new-task). The user's confirmed merge is the authorization for it; agents do not ask a second time, and this is workflow automation rather than a new long-running service.
 

@@ -1,0 +1,15 @@
+[Unit]
+# 0xDeck automatic publish (Issue #333). Polling, not a webhook: the VPS has no
+# inbound deploy credential, and one `gh run list` every 2 minutes costs nothing.
+# The script is a no-op when the deployed commit already equals origin/main.
+Description=0xDeck publish timer (poll origin/main for a new artifact)
+Documentation=https://github.com/0xAnre/0xDeck/blob/main/docs/DEPLOY.md
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Unit=0xdeck-publish.service
+
+[Install]
+WantedBy=timers.target

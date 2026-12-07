@@ -19,8 +19,9 @@ Guides for building and extending the 0xDeck market research workspace canvas.
 | [MARKETLENS-LIQUIDATIONS-DEMO.md](./MARKETLENS-LIQUIDATIONS-DEMO.md) | Standalone experiment: live BTC liquidation-price liquidity ladder from the public MarketLens L4 stream |
 | [../AGENTS.md](../AGENTS.md) | Architecture + AI agent conventions |
 | [../.agents/WORKFLOW.md](../.agents/WORKFLOW.md) | Agent-independent development lifecycle, including mandatory post-merge preview cleanup |
-| [../.agents/runtimes/pi.md](../.agents/runtimes/pi.md) | Pi runtime adapter: verified VPS three-Coder deployment and Mac migration runbook |
-| [../.agents/runtimes/hostinger-pargali.md](../.agents/runtimes/hostinger-pargali.md) | Hostinger preview artifact, routing and automatic merged-preview retirement procedure; separate user-confirmed production publish authorization |
+| [DEPLOY.md](./DEPLOY.md) | **Mac = development, VPS = production.** Artifact deploy on merge, one-step rollback, backend restart rules and the no-build-on-the-VPS rule (Issue #333) |
+| [../.agents/runtimes/pi.md](../.agents/runtimes/pi.md) | Pi runtime adapter: Mac development machine, why the VPS worktree slots are retired, and the `deck-role` launcher status |
+| [../.agents/runtimes/hostinger-pargali.md](../.agents/runtimes/hostinger-pargali.md) | Hostinger production-only adapter: what runs on the VPS, the artifact publish/rollback convention, and the retired per-PR preview mechanism |
 | [PRODUCT-POSITIONING.md](./PRODUCT-POSITIONING.md) | Product positioning + UX direction |
 
 ## AI-assisted development

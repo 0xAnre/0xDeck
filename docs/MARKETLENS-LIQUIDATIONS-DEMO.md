@@ -30,12 +30,12 @@ npm run build:liquidations   # artifact into experiments/liquidations-l4/dist
 npm run test:liquidations    # protocol/view/model/client tests (node:test)
 ```
 
-The PR preview is built with an isolated base so every asset URL stays beneath
-its prefix and nothing can fall through to the canonical app:
+Preview builds are local only (Issue #333): there is no hosted preview host, so
+the isolated base is kept for path isolation and the output stays on the Mac:
 
 ```bash
 LIQUIDATIONS_BASE=/previews/pr-<number>/ \
-LIQUIDATIONS_OUT_DIR=/srv/0xdeck-previews/pr-<number>/<full-sha>/dist \
+LIQUIDATIONS_OUT_DIR=$HOME/0xdeck-preview-builds/pr-<number>/dist \
   npm run build:liquidations
 ```
 
