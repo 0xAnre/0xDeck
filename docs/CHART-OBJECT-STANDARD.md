@@ -759,8 +759,8 @@ event is independent, and two events in one candle produce two marks.
   (`next_before`); there is **no** separate one-screen prefetch margin. That is a recorded scope
   deviation, not an oversight. A margin would be cheap only if one page spanned more than one
   screen, and the measurement says the opposite. At this head a cold walk at
-  `min_notional=100000` reads **4 pages / 927 185 B at 1m, 14 / 3 248 475 B at 5m and 28 /
-  6 488 528 B at 15m**, while one 1 000-event page spans **≈7.9 h at 1m, ≈4.7 h at 5m and ≈7.7 h
+  `min_notional=100000` reads **4 pages (≈0.93 MB) at 1m, 14 (≈3.25 MB) at 5m and 28 (≈6.49 MB)
+  at 15m**, while one 1 000-event page spans **≈7.9 h at 1m, ≈4.7 h at 5m and ≈7.6 h
   at 15m** — **≈470 / ≈56 / ≈31 bars** of the default 500-bar presentation
   (`MARKET_CHART_INITIAL_VISIBLE_BARS`), so one screen is **≈1 / ≈9 / ≈16 pages**. A one-screen
   margin would therefore add that many pages and, at the measured ≈232 000 B per page,
