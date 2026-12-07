@@ -754,21 +754,23 @@ event is independent, and two events in one candle produce two marks.
   return to an already-read page is also 0. The **head** key (`before` absent) is the one exception:
   it has no keyset below it, so only its in-flight request is shared and a settled head page is never
   reused — a walk that restarts at the live edge reads it exactly once.
-- **Known deviation — no prefetch margin (#299 scope item 1).** Issue #299 asked for a small
-  prefetch margin, "e.g. ~1 screen"; the walk deliberately has none. One page is
-  `LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT` = 1 000 events, which at the measured store density
-  covers ≈7.9 h at 1m (≈470 bars), ≈4.7 h at 5m (≈56 bars) and ≈7.7 h at 15m (≈31 bars), while one
-  screen is `MARKET_CHART_INITIAL_VISIBLE_BARS` = 500 bars: a page is about one screen at 1m but only
-  ≈1/9 and ≈1/16 of one at 5m and 15m. A one-screen lead therefore costs ≈1 extra page at 1m but
-  ≈9 and ≈16 at 5m and 15m, taking the measured cold walk from 4 → 5, 14 → 23 and 28 → 44 pages
-  (**+25 % / +64 % / +57 %** of the fetched bytes) — and it would still not cover the next kline page
-  the chart requests on one drag (750 bars, `DEFAULT_BINANCE_KLINES_LIMIT`; the endpoint's own cap is
-  1 000), so a freshly exposed range would still paint markless until the walk caught up. The walk
-  therefore starts only when the loaded candle window reaches past `coveredOldestTimeMs`
-  (`shouldLoadLiquidationEventMarksHistory`), and it shows no misleading state while that happens:
-  covered shows no notice, the pending backfill shows no notice, and no notice claims a range is
-  covered. Adding the margin would change the request counts this feature is verified against, so it
-  needs its own Issue instead of a silent change here.
+- **Prefetch margin (Issue #299 scope item 1): deliberately omitted — recorded deviation.** Each
+  older page is read only when the loaded candle window reaches the covered cursor
+  (`next_before`); there is **no** separate one-screen prefetch margin. That is a recorded scope
+  deviation, not an oversight. A margin would be cheap only if one page spanned more than one
+  screen, and the measurement says the opposite. At this head a cold walk at
+  `min_notional=100000` reads **4 pages / 927 185 B at 1m, 14 / 3 248 475 B at 5m and 28 /
+  6 488 528 B at 15m**, while one 1 000-event page spans **≈7.9 h at 1m, ≈4.7 h at 5m and ≈7.7 h
+  at 15m** — **≈470 / ≈56 / ≈31 bars** of the default 500-bar presentation
+  (`MARKET_CHART_INITIAL_VISIBLE_BARS`), so one screen is **≈1 / ≈9 / ≈16 pages**. A one-screen
+  margin would therefore add that many pages and, at the measured ≈232 000 B per page,
+  **≈+25 % / +64 % / +57 %** cold-load bytes (≈0.93→1.16 MB / 3.25→5.34 MB / 6.49→10.2 MB — an
+  estimate from the measured per-page size, not a measured margin build). It would not remove the
+  gap either: one older candle page is `HISTORY_BATCH_BARS` = **500 bars** (exactly one screen) and
+  still needs those same ≈1 / ≈9 / ≈16 mark pages, so a one-screen margin buys one candle page of
+  lead and a drag that crosses a second boundary outruns it again. The gap is closed instead by the
+  uncapped cursor walk above — one page per newly crossed boundary, 250 ms apart within one walk —
+  with no misleading state shown while a multi-page extension is still arriving.
 - **Retention and honest states.** The marks buffer has its own **40 000-event** bound
   (`LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS`), decoupled from the Aggregated Liquidations pane's
   20 000. When it is reached, events **farthest from the loaded candle window** are evicted first, so
@@ -917,7 +919,7 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 |----|-----|------------------|--------------------------|
 | P1 | History application derives and writes indicator/instance series even when the object is not rendered (inactive indicator, disabled/hidden instance) | `src/market/applyChartHistorySeries.ts:39-60` writes the candle, 5 EMA and 5 session VWAP levels (21 native `setData` calls) plus every Rolling and Anchored instance, and RSI when its pane exists | Panning back and restoring a deep viewport pay full-series derivation and native updates for objects the user cannot see; measured page and restore cost grows with loaded N — owned by the open history-application task (#264) |
 
-#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object. **#292 adds no row to this table:** its fixed side colours, data-encoded geometry and gear-only settings are recorded exceptions (see *Fixed / semantic geometry-less data overlays* and *Liquidation event marks*), and its progressive history with a 40 000-event retention bound is a stated data limit, not a capability gap.
+#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object. **#292 adds no row to this table:** its fixed side colours, data-encoded geometry and gear-only settings are recorded exceptions (see *Fixed / semantic geometry-less data overlays* and *Liquidation event marks*), and its progressive history with a 40 000-event retention bound is a stated data limit, not a capability gap. **#299 adds no row either:** its deliberately omitted prefetch margin (scope item 1) is a scope deviation recorded with its measured reason under *Liquidation event marks → History and progressive loading*, not a missing capability the matrix requires.
 
 ---
 
