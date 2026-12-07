@@ -519,6 +519,7 @@ async function probeCandleCanvas(
         // candle in 1 of 5 repeated runs (measured centerX 2, left 0,
         // leftBorderRun 0), so only consider bodies whose four edges are
         // inside the canvas. The border assertions themselves are unchanged.
+        // `first.x` breaks count ties so the previous lowest-x candidate wins.
         const candidates = columns
           .map((count, x) => ({ x, count }))
           .filter((candidate) => candidate.count > 3)

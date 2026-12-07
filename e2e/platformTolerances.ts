@@ -1,7 +1,8 @@
 /**
  * Platform-calibrated expectations for canvas pixel assertions (#335).
  *
- * The e2e pixel expectations were measured on Linux (CI and the VPS), where
+ * The e2e pixel expectations were measured on a Linux host — not in CI (no
+ * workflow runs e2e) and never on the VPS — where
  * Chromium's text rasteriser makes the label core the modal exact RGBA of an
  * axis cell: the neutral 50 % label is `rgba(161,161,161,128)` (324 px on the
  * time axis) and the cream 50 % label is `rgb(178,167,151)` (324 px).

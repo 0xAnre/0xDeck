@@ -38,9 +38,10 @@ Runtime adapters configure how a particular agent tool loads these rules; the sh
 
 `npm run test:e2e` runs **locally on the Mac** only (Playwright starts its own
 Vite dev server on `57421`). There is no hosted PR preview: the VPS is
-production-only and the reserved `/previews/*` prefix is not served (the gate
-answers `303`; Issue #333). Pixel/geometry assertions are calibrated against the Linux baseline
-(CI); platform-sensitive rasterisation lives in one shared helper,
+production-only and the reserved `/previews/*` prefix is retired, answering
+`410` (Issue #333). Pixel/geometry assertions are calibrated against the Linux
+baseline recorded on a Linux host — no workflow runs e2e, and Playwright is
+never run on the VPS; platform-sensitive rasterisation lives in one shared helper,
 [`e2e/platformTolerances.ts`](../e2e/platformTolerances.ts), whose Linux branch
 keeps the original values and whose macOS branch names the measured difference
 (for example, macOS text antialiasing makes an edge pixel the modal exact RGBA
