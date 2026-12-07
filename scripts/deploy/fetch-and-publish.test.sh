@@ -492,7 +492,9 @@ done
 # an interrupted run's scratch tree must not evict a usable backup
 mkdir -p "$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242/dist"
 printf 'old\n' > "$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242/dist/index.html"
-touch -t 202601010000 "$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242"
+# portable "3 days ago": BSD date takes -v, GNU date takes -d
+if old_stamp="$(date -u -v-3d +%Y%m%d%H%M 2>/dev/null)"; then :; else old_stamp="$(date -u -d '3 days ago' +%Y%m%d%H%M)"; fi
+touch -t "$old_stamp" "$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242"
 serve "$COLD_DIST"
 COLD_CANON="http://127.0.0.1:$SERVE_PORT"
 cold_run() {
