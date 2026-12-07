@@ -38,6 +38,8 @@ jobs:
         run: npm run test:ui
       - name: Navigation tests
         run: npm run test:navigation
+      - name: Deploy script tests
+        run: npm run test:deploy
 
   backend:
     name: Backend unit tests

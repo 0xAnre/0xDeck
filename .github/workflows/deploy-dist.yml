@@ -5,9 +5,10 @@ name: Publish frontend artifact
 # that `scripts/deploy/fetch-and-publish.sh` downloads on the VPS, which then
 # only fetches the artifact and swaps `/srv/0xdeck/dist`.
 #
-# The artifact is keyed by the full commit SHA and never reused: a new merge
-# produces a new artifact, and a rollback re-publishes the previous artifact
-# from the local backup the deploy script keeps (no rebuild anywhere).
+# The artifact is keyed by the full commit SHA, one artifact name per commit (a
+# workflow re-run refreshes that commit's artifact, never another's). A rollback
+# re-publishes from the local backup the deploy script keeps, so no rebuild is
+# needed anywhere.
 on:
   push:
     branches: [main]

@@ -12,6 +12,7 @@
     "test:liquidations": "node --experimental-strip-types --test experiments/liquidations-l4/src/*.test.ts",
     "test:market": "node --experimental-strip-types --test src/market/*.test.ts",
     "test:navigation": "node --experimental-strip-types --test src/screenNavigationShortcuts.test.ts",
+    "test:deploy": "bash scripts/deploy/fetch-and-publish.test.sh",
     "test:ui": "node --experimental-strip-types --test src/widgetSettings/*.test.ts src/lib/*.test.ts",
     "test:preview-route": "node --test scripts/preview-route.test.mjs",
     "test:e2e": "playwright test",

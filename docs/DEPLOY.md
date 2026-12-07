@@ -8,22 +8,32 @@ production runtime. This page is the only deploy runbook.
 | Where | Runs | Never runs |
 | --- | --- | --- |
 | **Mac** (`/Users/0xanrelins/0xdeck`) | every agent task, `npm install`, `npm run dev`, `npm run build`, lint, unit tests, `test:e2e`, Playwright, perf benchmarks, the backend venv | — |
-| **GitHub Actions** (`ubuntu-latest`) | `pr-checks.yml` (build, lint, tests) and `deploy-dist.yml` (the only frontend build that reaches production) | — |
-| **VPS `hostinger-pargali`** (`/srv/0xdeck`) | `0xdeck-backend`, the three `pargali-*` collectors, `caddy`, `deck-gate`, and the artifact publish job | **no build, no `npm ci`, no test, no e2e, no Playwright** |
+| **GitHub Actions** (`ubuntu-latest`) | `pr-checks.yml` (build, lint, tests, deploy-script tests) and `deploy-dist.yml` (the only frontend build that reaches production) | — |
+| **VPS `hostinger-pargali`** (`/srv/0xdeck`) | `0xdeck-backend`, the three `pargali-*` collectors, `caddy`, `deck-gate`, and the artifact publish job | **no build, no `npm ci`, no test, no e2e, no Playwright, no dev server** |
 
-The VPS has no `node_modules` install step and no browser. It is 2 vCPU / 7.8 GB
-with no swap; a build there competes with the collectors and the trading stack.
+The VPS is 2 vCPU / 7.8 GB with **no swap**, shared with the trading stack. A
+Playwright run there once pushed the load average from ~0.6 to ~2.3. That is the
+reason for the hard rule, not a preference.
 
 ## Production layout on the VPS
 
 ```text
-/srv/0xdeck                      git checkout of main (backend code + scripts; never built)
-/srv/0xdeck/dist                 the served frontend build (caddy root, prod only)
-/srv/0xdeck-prod-stage/<sha>/    one immutable staged artifact per deployed commit
-/srv/0xdeck-prod-stage/LATEST    the deployed commit ("rollback:<backup>" after a rollback)
+/srv/0xdeck                     git checkout of main (backend code + scripts; never built)
+/srv/0xdeck/dist                the served frontend build (caddy root, prod only)
+/srv/0xdeck-prod-stage/<sha>/   the staged artifact of the commit actually deployed
+/srv/0xdeck-prod-stage/LATEST   last successfully published commit
+/srv/0xdeck-prod-stage/REPO_SHA commit checked out in /srv/0xdeck (the running backend code)
+/srv/0xdeck-prod-stage/INDEX    sha256 of the index.html that was published
+/srv/0xdeck-prod-stage/ASSETS   asset filenames of the last published build
+/srv/0xdeck-prod-stage/HOLD     present => automatic publishing paused (reason inside)
+/srv/0xdeck-prod-stage/FAILED   commit whose artifact failed served verification
 /srv/0xdeck-prod-backup/<UTC>-<index-sha8>/
-                                 full copy of the replaced build + meta.json (rollback source)
+                                complete copy of a replaced build + meta.json + COMPLETE
 ```
+
+The live `dist` holds at most **two builds'** assets (the current one and the
+previous one), so it does not grow with every merge. A rollback republishes from
+a complete backup tree, which keeps its own full copy of the assets.
 
 Routing is unchanged: `https://deck.72-61-140-74.sslip.io/` → `deck-gate`
 (`:8791`) → `127.0.0.1:46491` → `root /srv/0xdeck/dist`, and `/api/*` on that
@@ -38,43 +48,57 @@ Mac (`npm run dev` on `:57341`).
 ```text
 merge to main
   └─ deploy-dist.yml            builds `dist/`, packages 0xdeck-dist.tar.gz,
-     (GitHub Actions)           writes 0xdeck-dist.tar.gz.sha256 + release.json,
-                                uploads artifact `0xdeck-dist-<full-sha>=`
+     (GitHub Actions)           writes .sha256 + release.json (with the commit),
+                                uploads artifact `0xdeck-dist-<full-sha>`
   └─ 0xdeck-publish.timer       every 2 min on the VPS: runs the deploy script
-     (systemd, fetch only)      └─ fetch artifact → verify checksum → stage
-                                → back up dist → publish (assets first,
-                                  index.html last, atomic)
-                                → verify what is actually served
+     (systemd, fetch only)      └─ already deployed? stop, no network call
+                                └─ fetch artifact → verify sha256 + release.json
+                                → stage → back up dist (complete-marked)
+                                → publish assets first, index.html last
+                                → prune everything older than two builds
+                                → verify the document AND the assets it references
                                 → fast-forward /srv/0xdeck, restart the backend
                                   only if backend/ changed
 ```
 
 ## Artifact contract
 
-- Name: `0xdeck-dist-<full 40-hex commit>`; retention 90 days.
+- Name: `0xdeck-dist-<full 40-hex commit>`; retention 90 days; one artifact per commit.
 - Contents: `0xdeck-dist.tar.gz` (the `dist/` tree at its root),
   `0xdeck-dist.tar.gz.sha256`, `release.json` (`sha`, `ref`, `runId`, `builtAt`).
-- The deploy script refuses an artifact whose checksum does not match and refuses
-  a commit that has no successful `deploy-dist` run.
-- It also refuses a commit whose `pr-checks` run is missing or not `success`, so
-  production only publishes a commit that passed its checks. `--force` is the
-  deliberate, recorded override.
+- The deploy script refuses a commit with no successful `deploy-dist` run, an
+  artifact whose checksum does not match, an artifact whose `release.json` names
+  another commit, and a commit whose `pr-checks` run is missing or red.
+  `--force` is the deliberate, recorded override.
+- A `pr-checks` run that is still **running** is not a failure: an automatic run
+  logs it and retries on the next tick.
 
-## Automatic deploy (one-time setup)
+## Automatic deploy (one-time setup, after this PR merges)
 
-Do this **after** this runbook and the script are on `main`:
+The VPS checkout is older than the merge until it is fast-forwarded, so the
+script does not exist on the host yet. Bring it over first — **git only, no build**:
 
 ```bash
-install -m 0644 /srv/0xdeck/scripts/deploy/0xdeck-publish.service /etc/systemd/system/
-install -m 0644 /srv/0xdeck/scripts/deploy/0xdeck-publish.timer   /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now 0xdeck-publish.timer
-systemctl list-timers 0xdeck-publish.timer
+sudo git -C /srv/0xdeck fetch origin
+sudo git -C /srv/0xdeck merge --ff-only origin/main
+sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --dry-run     # plan only
+```
+
+Then install the units and let the timer run:
+
+```bash
+sudo install -m 0644 /srv/0xdeck/scripts/deploy/0xdeck-publish.service /etc/systemd/system/
+sudo install -m 0644 /srv/0xdeck/scripts/deploy/0xdeck-publish.timer   /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now 0xdeck-publish.timer
+sudo systemctl list-timers 0xdeck-publish.timer
+sudo gh auth status           # the timer runs as root and needs read access to Actions artifacts
+sudo systemctl start 0xdeck-publish.service && sudo journalctl -u 0xdeck-publish -n 40
 ```
 
 The timer is a **poller**, not a webhook: the VPS holds no inbound deploy
-credential. It needs the root `gh` authentication (`~/.config/gh/hosts.yml`)
-for read access to Actions artifacts.
+credential. It runs as root with `HOME=/root` because the root `gh`
+authentication lives in `~/.config/gh/hosts.yml`.
 
 ## Manual deploy
 
@@ -85,78 +109,95 @@ sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh
 # publish one exact commit
 sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --sha <full-40-hex>
 
-# plan only, change nothing
+# plan only: prints the plan, fetches nothing, stages nothing, changes nothing
 sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --dry-run
 ```
 
-Useful flags: `--no-repo-sync` (artifact only, no `git pull`, no backend
-restart), `--from-tarball <path>` (deploy a local tarball, for recovery),
-`--force` (skip the `pr-checks` gate), `--no-verify-served` (test only).
+Other flags: `--no-repo-sync` (frontend only: no `git`, no backend restart),
+`--from-tarball <path> --sha <full-sha>` (recovery from a local tarball; the SHA is
+required so the bookkeeping cannot claim a build it does not serve), `--force`
+(override the check/HOLD/failed-artifact gates), `--no-verify-served` (test use).
+A whole-script `flock` on `/var/lock/0xdeck-publish.lock` serializes the timer and
+manual runs; a second concurrent run exits with "another publish holds …".
 
-Deploy duration on the VPS is a few seconds (a 2.8 MB artifact copy plus the
-served checks); it never includes a build.
+The publish work on the host is seconds (a 2.8 MB artifact, a copy, a rename and a
+few `curl` checks). **Merge-to-live** is longer: the CI build (~2 min) plus up to
+one timer period (2 min). If an exact merge-to-live bound matters, shorten
+`OnUnitActiveSec` in the timer — the no-op path costs one `git fetch` and no
+download.
 
-## Rollback — one step
+## Rollback — one step, and it holds
 
 ```bash
 sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --rollback
 ```
 
-That restores the **most recent backup** of `/srv/0xdeck/dist` (the build that
-was live before the last publish), re-verifies what is served, and writes
-`rollback:<backup>` to `LATEST`. It prints both `index.html` hashes.
+That republishes the newest **complete, unconsumed** backup, re-verifies the
+served bytes, marks the backup `CONSUMED`, sets `LATEST` to the commit the backup
+came from, and writes `HOLD=rollback` so **the timer cannot undo the rollback**.
 
-- Repeated rollbacks walk backwards through `/srv/0xdeck-prod-backup/` in
-  timestamp order.
-- To go forward again: `--sha <full-sha>` for a commit whose artifact still
-  exists, or `--from-tarball <path>` from a stage directory.
-- A publish whose served verification fails is **reverted automatically** inside
-  the same run (the backup it just made is restored), so a broken artifact never
-  stays live.
+- Repeating `--rollback` walks one step further back (each rollback consumes its
+  backup), until no complete backup remains.
+- Resume automatic publishing when the incident is over:
+  `--release-hold`, then the next tick publishes `origin/main` again.
+- Go forward to a specific build: `--sha <full-sha>`.
+- **Rollback is frontend-only.** The checkout and the backend stay at the newer
+  commit — roll the backend back with git + `systemctl restart 0xdeck-backend`
+  if the incident needs that too.
+- A publish whose served verification fails is reverted automatically inside the
+  same run: the backup is restored, `FAILED` records the artifact and `HOLD`
+  stops the timer from retrying the same failing build.
 
-Backups are kept indefinitely and cost about 3 MB each; prune deliberately, e.g.
+Backups are complete-marked (`.partial-*` scratch directories are never selected)
+and the newest `OXDECK_KEEP_BACKUPS` (default 5) are kept; each holds a full build
+plus `meta.json`. Prune further deliberately with
 `ls -1dt /srv/0xdeck-prod-backup/*/ | tail -n +6 | xargs -r rm -rf`.
 
 ## Backend code changes
 
 `/srv/0xdeck` is still a git checkout of `main`. After publishing, the script
 fast-forwards it and restarts `0xdeck-backend` when the diff touches `backend/`.
-Two cases need a human:
+The diff is measured against the **checked-out HEAD** (the code the service was
+started from), never against a state label.
 
-- `backend/requirements.txt` changed → run
-  `backend/.venv/bin/pip install -r backend/requirements.txt` once (the script
-  warns and does not install).
+- `backend/requirements.txt` changed → the publish **stops before publishing**
+  and sets `HOLD=requirements`. Install it once
+  (`backend/.venv/bin/pip install -r backend/requirements.txt`), move the
+  checkout forward if needed, then `--release-hold` and rerun. The backend is
+  never restarted onto a venv that lacks its dependencies.
 - The checkout is dirty → the publish refuses to touch it. Resolve the checkout,
   never `git reset` it blindly.
-
-The collectors, `deck-gate` and `caddy` are not restarted by a deploy.
+- The collectors, `deck-gate` and `caddy` are not restarted by a deploy.
 
 ## Verification checklist
 
 ```bash
 curl -s http://127.0.0.1:46491/ | sha256sum            # equals dist/index.html
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:46491/assets/<asset>
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:46491/assets/<asset from index.html>
 curl -s http://127.0.0.1:57342/api/health
-git -C /srv/0xdeck rev-parse --short HEAD              # equals the deployed sha
-cat /srv/0xdeck-prod-stage/LATEST
+cat /srv/0xdeck-prod-stage/LATEST /srv/0xdeck-prod-stage/REPO_SHA
+git -C /srv/0xdeck rev-parse --short HEAD              # equals REPO_SHA, not LATEST, after a rollback
 systemctl is-active 0xdeck-backend caddy deck-gate pargali-collector \
   pargali-normalizer pargali-orderbook-collector
 curl -s -o /dev/null -w '%{http_code}\n' https://deck.72-61-140-74.sslip.io/   # 303 to /login
 ```
 
+The deploy itself verifies the served document **and every `/assets/` URL that
+document references**, plus `/api/health`, and logs the public gate status.
+
 ## Hard rules
 
-1. **Never build, test or run a browser on the VPS.** No `npm ci`, `npm run
-   build`, `npm test`, `npm run test:e2e`, Playwright. If a check is needed, it
-   runs on the Mac or in GitHub Actions.
-2. **Never hand-edit `/srv/0xdeck/dist`.** It is replaced by the publish script
-   only, so the backup and `LATEST` stay truthful.
+1. **Never build, test or run a browser on the VPS.** No `npm ci`, `npm install`,
+   `npm run build`, `npm test`, `npm run test:*`, `npx playwright`, `pytest`, no
+   dev server. If a check is needed, it runs on the Mac or in GitHub Actions.
+2. **Never hand-edit `/srv/0xdeck/dist`.** The publish script owns it, so the
+   backup, `LATEST` and `ASSETS` records stay truthful.
 3. **Only the user merges.** The publish path never merges, never creates PRs and
    never bypasses the gate.
 4. **No hosted previews.** `/previews/*` is reserved and answers `410`; do not
    re-add a per-PR route on this host.
-5. A failed check is reported, not worked around: keep the backup, keep what is
-   live, and say what drifted.
+5. A failed check is reported, not worked around: keep the backup, restore the
+   last good build, and say what drifted.
 
 ## History — Issue #333 cleanup (2026-12-07)
 
@@ -170,5 +211,10 @@ curl -s -o /dev/null -w '%{http_code}\n' https://deck.72-61-140-74.sslip.io/   #
 | Caddy `/previews/pr-285`, `/previews/pr-287` | served | removed (reserved `410` handler kept) |
 | Worktrees `/srv/0xdeck-wt{1,2,3}` | 3 × ~383 MB | removed (wt3 pushed at `4bca97d`) |
 | Prod `index.html` sha256 | `a84d575d…` | `a84d575d…` (unchanged) |
+
+The first "after" snapshot was taken at 06:14 UTC. `wt3` was **re-created at
+06:29** by a detached Playwright loop launched from the Issue #330 work and
+removed again at 07:00 UTC; that recurrence is recorded on Issue #333 and is a
+coordination issue, not a deploy-configuration one.
 
 The full command/evidence/rollback record lives on Issue #333.

@@ -18,6 +18,7 @@ Verified on 2026-12-07 on the user's Mac:
 | Python | `brew python@3.12` → `3.12.16`; backend venv at `backend/.venv` (3.12.16, matches the VPS interpreter minor) |
 | Frontend deps | `npm install` done |
 | Playwright | browsers installed in `~/Library/Caches/ms-playwright` |
+| GitHub auth | **not configured** — `gh auth status` reports "not logged in"; run `gh auth login` before a task needs to push or open a PR from the Mac |
 | Ports | frontend `57341`, backend `57342` (same as the historical convention) |
 
 The legacy single-commit stub that previously occupied that path is archived at
@@ -25,6 +26,11 @@ The legacy single-commit stub that previously occupied that path is archived at
 is **not** used for the backend: the venv pins 3.12 to match production.
 
 ### What belongs on which machine
+
+**Concurrency:** the Mac uses one checkout, so tasks are serialized there. The
+shared workflow's preference for separate task worktrees still applies when more
+than one task runs at once; on the Mac that means a local `git worktree` under
+`/Users/0xanrelins/`, never a worktree on the VPS.
 
 | Work | Mac | VPS |
 | --- | --- | --- |
@@ -167,7 +173,12 @@ Both runtime paths now carry the same provider, model and level: these child def
 
 No copying of long workflow or role prompts into child definitions. The adapter points each session to the appropriate shared documents.
 
-## Suggested Mac migration (perform **after** the documentation PR merges)
+## Suggested Mac migration (historical — superseded by Issue #333)
+
+> Historical proposal from the retired migration. Today every role works in the
+> single checkout `/Users/0xanrelins/0xdeck`; there are no separate Coder
+> worktrees on either machine. Do not follow the `~/Documents/0xdeck-pi*` paths
+> below as current instructions.
 
 1. **Verify state:** `git -C ~/Documents/0xdeck-pi status --short --branch`, `git -C ~/Documents/0xdeck-pi worktree list`, `pi list`. Do not clean, reset or delete existing worktrees automatically.
 2. **Back up the current local team workspace files** and child agent definitions with a timestamped copy before editing. Preserve an inventory/rollback record; this is a new runtime setup, not compatibility with the retired workflow.

@@ -1,7 +1,8 @@
 [Unit]
 # 0xDeck automatic publish (Issue #333). Polling, not a webhook: the VPS has no
-# inbound deploy credential, and one `gh run list` every 2 minutes costs nothing.
-# The script is a no-op when the deployed commit already equals origin/main.
+# inbound deploy credential. Each tick costs one `git fetch` plus one `gh run list`
+# when something changed; when the deployed commit already equals origin/main the
+# script returns before any download or staging.
 Description=0xDeck publish timer (poll origin/main for a new artifact)
 Documentation=https://github.com/0xAnre/0xDeck/blob/main/docs/DEPLOY.md
 

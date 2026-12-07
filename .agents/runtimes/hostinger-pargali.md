@@ -55,21 +55,28 @@ per-deploy request. The publish path is a **fetch**, never a build:
 1. `deploy-dist.yml` builds on GitHub Actions for the pushed `main` commit and
    uploads `0xdeck-dist-<full-sha>` (tarball + sha256 + `release.json`).
 2. `scripts/deploy/fetch-and-publish.sh` (run by `0xdeck-publish.timer` every
-   2 minutes, or by hand) verifies the artifact checksum, stages it under
-   `/srv/0xdeck-prod-stage/<sha>/`, copies the live build to
-   `/srv/0xdeck-prod-backup/<UTC>-<index-sha8>/`, publishes hashed assets first
-   and `index.html` last by atomic rename, verifies what is actually served,
+   2 minutes, or by hand under a `flock`) is a no-op when `LATEST` already equals
+   the target and the served index matches — no `gh` call, no download, no stage.
+   Otherwise it verifies the artifact checksum and `release.json`, stages it,
+   copies the live build to a complete-marked backup, publishes hashed assets
+   first and `index.html` last, prunes everything older than the current and
+   previous build, verifies the served document plus every asset it references,
    then fast-forwards `/srv/0xdeck` and restarts `0xdeck-backend` only when
    `backend/` changed.
-3. Rollback is one step: `sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --rollback`.
+3. Rollback is one step: `--rollback` republishes the newest complete backup,
+   consumes it, and writes `HOLD=rollback` so the timer cannot undo it;
+   `--release-hold` resumes automatic publishing. Rollback is frontend-only.
+
+State files under `/srv/0xdeck-prod-stage/`: `LATEST`, `REPO_SHA` (running backend
+code), `INDEX`, `ASSETS`, `HOLD`, `FAILED`. Do not edit them by hand.
 
 Additional standing conditions:
 
 - Publish only commits on `origin/main` that passed their checks. A missing or
-  failing `pr-checks` run is a stop condition; `--force` is a deliberate,
-  recorded override, never a routine flag.
-- `backend/requirements.txt` changes still need one manual
-  `backend/.venv/bin/pip install -r backend/requirements.txt`.
+  failing `pr-checks` run is a stop condition (`--force` is the deliberate,
+  recorded override); a still-running run is retried on the next tick.
+- `backend/requirements.txt` changes stop the publish before anything is served
+  (`HOLD=requirements`): install by hand, then `--release-hold`.
 - Do not restart the collectors, `deck-gate` or `caddy` for a deploy.
 - A dirty `/srv/0xdeck` checkout blocks the publish: resolve it, never `git reset`.
 
@@ -104,7 +111,7 @@ host; `remove` exists only to finish a legacy retirement. Never hand-edit
 | `0xdeck-preview-287-backend` | running, `:57347` | stopped + disabled |
 | `/srv/0xdeck-previews` | 74 MB | moved to the #333 archive |
 | Caddy `@pr285` / `@pr287`(+`_api`) | served | removed; reserved `410` kept |
-| `/srv/0xdeck-wt{1,2,3}` | 3 × ~383 MB | removed |
+| `/srv/0xdeck-wt{1,2,3}` | 3 × ~383 MB | removed (re-created by a #330 loop at 06:29, removed again 07:00 — see Issue #333) |
 | Prod `index.html` sha256 | `a84d575d…` | `a84d575d…` |
 
 The wt3 branch was already pushed before removal: `origin/fix/band-probe-interior`
