@@ -99,34 +99,10 @@ Any missing or failed check is a blocker: keep the preview, keep serving it, and
 - Prefer distinct task branches and Git worktrees for parallel implementers, and avoid assigning overlapping files/tasks without coordination.
 - The runtime adapter defines how many Coder slots exist and where they live; this workflow assumes no fixed slot count and hard-codes no runtime path.
 - A worktree slot may have only one active task/PR at a time; role-specific operating locations are set by the runtime adapter.
+- A slot keeps its PR until it is merged, or until the **user** explicitly places that PR on hold (`on-hold` label plus a record comment); no slot is released automatically, and a PR still in review or under a change request never frees its slot.
 - Before assigning a slot, verify that its worktree is clean, its branch carries no unmerged work that is not the new task, ownership is clear, and the launcher, role loading and credentials work. A worktree existing is not proof of a usable agent; a dirty, unmerged or unclear slot is a stop condition, not a cleanup target.
 - Never modify another agent's worktree or a branch owned by another task.
 - Task branches always target `main` unless the user explicitly approves a different approach.
-
-### Active and parked slots
-
-A slot is **active** while a Coder is implementing the task or addressing review findings in it. A slot is **parked** when its PR is pushed, its checks and evidence are recorded, no Coder or delegated agent is working in it, and only the user's test/merge decision is outstanding.
-
-Parking is how the existing "one active task/PR per slot" rule stays true while a PR waits for the user: the waiting PR keeps its branch on `origin`, not the slot.
-
-**Parking preconditions.** The worktree MUST be clean (nothing uncommitted or unpushed), the branch MUST be in sync with `origin`, no Coder or delegated agent may be attached, and the PR and its head SHA MUST be recorded on the Issue/PR.
-
-**Parking action.** Detach the worktree to the current `origin/main`. The branch stays on `origin`; the PR, its preview route and its immutable per-SHA artifacts stay exactly as they are. Parking is never cancellation, never a merge and never preview cleanup.
-
-**Resume.** Check the branch out again in a free slot when review findings or user feedback require changes. A branch is checked out in at most one worktree at a time — git refuses the same branch in two — so a parked PR that needs work waits for a free slot instead of a second checkout. If the branch changed `package.json` or `package-lock.json`, reinstall dependencies before the first build in the resumed slot.
-
-**Invariants.** Parking never changes task state, review state, preview retention, merge authority or the preview/verify contract. Evidence always names the head SHA, never the worktree.
-
-### Slot utilisation
-
-Keeping every configured slot busy is dispatch work, not a user request (user decision, Issue #313): an idle slot while runnable queued work exists is a workflow defect, and correcting it needs no new approval. A workflow defect never authorizes creating an Issue for work the user did not request.
-
-1. **No idle slot while queued work exists.** When a slot's task ends — its PR is opened and the Coder has reported and released the slot, its PR is parked, or the task is cancelled — the Orchestrator assigns the next queued Issue to that slot without waiting to be asked. Parking and resuming still follow [Active and parked slots](#active-and-parked-slots).
-2. **Queue priority.** User-named priority first, then dependency order (an Issue that unblocks another goes first), then FIFO for the rest. An Issue blocked on an unmerged dependency is **skipped**, not waited on, and the next runnable Issue starts.
-3. **Slot preparation on assignment.** The slot starts from current `origin/main` — or an explicitly approved dependency branch — and its worktree is verified clean and clearly owned before the task starts, under the pre-assignment checks in *Concurrent work* above.
-4. **Who assigns.** The Orchestrator. Routine dispatch is not a user decision; the user is asked only about merge decisions, cancellations, blockers, technical disagreements, and scope or product changes.
-5. **Record of state.** The queue is the set of open, unblocked GitHub Issues that state an implementation task with acceptance criteria, recorded on GitHub rather than in chat. When a slot frees, the next Issue is named in the task record it feeds — the new Issue or its PR — or in the completed PR's handback line.
-6. **No silent overlap.** One active task per slot, per the existing one-active-task rule above; a parked PR does not reserve its slot.
 
 ## Post-merge housekeeping (before each new task)
 

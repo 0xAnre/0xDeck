@@ -162,7 +162,7 @@ Read-only. No token, key or secret is reproduced here. Commands ran in `/srv/0xd
 - The repository never named it. `git log origin/main -S"coder-3" -- .agents docs AGENTS.md` and `git log origin/main -S"wt3"` return nothing on `origin/main` before this change (`--all` now matches this change's own commit, which introduces both strings). `.agents/runtimes/pi.md` was added by `e2c1a05` and documents only the Mac `coder`/`coder-2` children; it was simply never updated after the VPS migration.
 - The current definition lives outside the repository: `~/.config/0xdeck-agent-app` (created 2026-11-02 08:46), `roles/coder-3/` (created 2026-11-02 10:57, 17 minutes after `roles/coder-1` and `roles/coder-2`), `roles/coder-3.gitconfig`, `cache/coder-3.json`, and the Pi prompt template `~/.pi/agent/prompts/coder-3.md` (2026-11-02 10:57).
 - `/srv/0xdeck-wt3` was used for exactly one cancelled task: PR #215 (`feat(chart): optional developing VAH/VAL and POC render mode for the FRVP`), head `team/wt3`, base `main`, author `app/0xdeck-vps`, state `CLOSED` at 2026-11-06T01:56:18Z, `mergedAt: null`, head `66fe123`. `origin/main..origin/team/wt3` holds five commits, all authored `0xdeck-vps-coder-3[bot]`. The remote branch still exists as the unmerged record of that cancelled PR.
-- The slot was therefore idle, not retired. What it lacked was a documented assignment rule, which this change adds.
+- The slot was therefore idle, not retired.
 
 ### Inventory
 
@@ -175,10 +175,6 @@ Read-only. No token, key or secret is reproduced here. Commands ran in `/srv/0xd
 `bin/setup-roles.sh` generates those identities (`coder-1|coder-2|coder-3) BOT="0xdeck-vps-$ROLE[bot]"`). The author string is a git `user.name`/`user.email` convention, **not** a GitHub account: there is no per-Coder GitHub user. Pushes and PRs authenticate as the App installation and appear as `app/0xdeck-vps` (PR #215 author; `gh auth status` → account `0xdeck-vps[bot]`).
 
 All three slots load the same project context and shared contract: `AGENTS.md`, `.agents/WORKFLOW.md`, `.agents/roles/coder.md`. Their role prompts contain only runtime wiring (worktree, identity, reporting line, branch rules) plus a pointer to the shared contract — not a second copy of the workflow. Orchestrator, Reviewer and the on-demand Principal Engineer remain separate roles. Coder 3 has no Reviewer or Orchestrator authority.
-
-A parked slot — detached at `origin/main` after its PR was pushed and its evidence recorded — is reusable for a new task. Parking and resume rules are shared in [Active and parked slots](../WORKFLOW.md#active-and-parked-slots); this adapter does not repeat them.
-
-The Orchestrator keeps these slots busy: when a slot's task ends it assigns the next queued Issue and brings the slot to current `origin/main` before the task starts. That rule and its queue priority are shared in [Slot utilisation](../WORKFLOW.md#slot-utilisation); this adapter does not repeat them.
 
 ### Launcher and role loading
 
@@ -240,7 +236,7 @@ Between tasks a slot may sit detached at `origin/main`; that is clean and safe f
 - Prepare every configured Coder worktree from current `origin/main` only when it is clean and its ownership is clear. `deck-role`'s `sync_worktree` implements exactly that: a dirty worktree is reported and started as-is, never reset.
 - Do not delete remote branches. `origin/team/wt3` stays as the closed-PR record. Delete only local branches verified merged into `origin/main` and not checked out anywhere.
 - Preview artifact and route retirement is not part of slot preparation: it follows the deployment adapter's [retention and cleanup](hostinger-pargali.md#retention-and-cleanup) and is automatic after a user-confirmed merge with verified production. Never fold another task's preview into slot housekeeping.
-- Stop and report if: the worktree is dirty; HEAD carries unmerged work that is not the new task; an open, non-parked PR whose branch is still checked out in the slot; the role prompt, `env.sh`, `bin/gh` or the mint script is missing or fails; the identity is not the App installation token or its scope differs from the table above; enabling the slot would need a retired trigger, webhook or credential; or the work would touch another slot's branch or worktree.
+- Stop and report if: the worktree is dirty; HEAD carries unmerged work that is not the new task; an open PR whose branch is still checked out in the slot; the role prompt, `env.sh`, `bin/gh` or the mint script is missing or fails; the identity is not the App installation token or its scope differs from the table above; enabling the slot would need a retired trigger, webhook or credential; or the work would touch another slot's branch or worktree.
 - The user alone merges; never enable auto-merge.
 
 ### Non-mutating smoke test (2026-11-12)
