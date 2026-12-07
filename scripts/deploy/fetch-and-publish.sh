@@ -7,18 +7,22 @@
 # checked backup of the live build, publishes the new one (hashed assets first,
 # index.html last by atomic rename), verifies the assets the new index actually
 # references, then fast-forwards the checkout and restarts the backend only when
-# backend code changed.
+# the code it was started from changed.
 #
 # State lives beside the staged artifacts, never in the served tree:
-#   LATEST     last successfully published commit
-#   REPO_SHA   commit currently checked out in $REPO (the running backend code)
-#   HOLD       present => automatic runs must not publish (rollback/failure/requirements)
-#   FAILED     commit whose artifact failed served verification; never auto-retried
+#   LATEST       last successfully published commit
+#   INDEX        sha256 of the index.html that was published
+#   ASSETS       asset filenames of the last published build (not the dist listing)
+#   REPO_SHA     commit currently checked out in $REPO
+#   BACKEND_SHA  commit the 0xdeck-backend service was last started from
+#   HOLD         present => automatic runs must not publish (rollback/failure/requirements)
+#   FAILED       commit whose artifact failed served verification; never auto-retried
 #
 #   sudo ./scripts/deploy/fetch-and-publish.sh                  # publish current origin/main
 #   sudo ./scripts/deploy/fetch-and-publish.sh --sha <full-sha> # publish one exact commit
 #   sudo ./scripts/deploy/fetch-and-publish.sh --rollback       # restore the last complete backup
 #   sudo ./scripts/deploy/fetch-and-publish.sh --release-hold   # let automatic runs publish again
+#   ... --requirements-installed: record a manual `pip install` for that commit
 #   sudo ./scripts/deploy/fetch-and-publish.sh --dry-run        # print the plan, change nothing
 #
 # Runbook: docs/DEPLOY.md
@@ -37,17 +41,22 @@ PUBLIC_URL=${OXDECK_PUBLIC_URL:-https://deck.72-61-140-74.sslip.io}
 API_HEALTH_URL=${OXDECK_API_HEALTH_URL:-http://127.0.0.1:57342/api/health}
 LOCK_FILE=${OXDECK_LOCK_FILE:-/var/lock/0xdeck-publish.lock}
 KEEP_BACKUPS=${OXDECK_KEEP_BACKUPS:-5}
+KEEP_STAGES=${OXDECK_KEEP_STAGES:-3}
 
 SHA=""
 FROM_TARBALL=""
 ROLLBACK=0
 RELEASE_HOLD=0
+REQS_INSTALLED=0
 DRY_RUN=0
 FORCE=0
 SYNC_REPO=1
 VERIFY_SERVED=1
 TMP_DIR=""
+BACKEND_RUNNING=""
 REQS_CHANGED=0
+RESTART_NEEDED=0
+FIRST_BACKEND_START=0
 
 log()  { printf '%s\n' "$*"; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
@@ -64,19 +73,23 @@ It never runs npm, vite, tsc, eslint, pytest or a browser: it downloads the
 artifact built by `.github/workflows/deploy-dist.yml`, verifies its checksum,
 backs up the live build, publishes the new one (hashed assets first, index.html
 last, atomically), verifies the assets the new index references, then
-fast-forwards the checkout and restarts the backend only if backend code changed.
+fast-forwards the checkout and restarts the backend only if the code it was
+started from changed.
 
   sudo ./scripts/deploy/fetch-and-publish.sh                  # publish current origin/main
   sudo ./scripts/deploy/fetch-and-publish.sh --sha <full-sha> # publish one exact commit
   sudo ./scripts/deploy/fetch-and-publish.sh --rollback       # restore the last complete backup
   sudo ./scripts/deploy/fetch-and-publish.sh --release-hold   # clear HOLD for automatic runs
+  sudo ./scripts/deploy/fetch-and-publish.sh --requirements-installed
+                               # after a manual pip install for the target commit
   sudo ./scripts/deploy/fetch-and-publish.sh --dry-run        # print the plan, change nothing
 
 --from-tarball <path> requires --sha (it publishes that exact commit's artifact and
 never claims to be origin/main). --force overrides the check/HOLD/failed-artifact
 gates for a deliberate, recorded manual publish. --no-repo-sync publishes the
-frontend only (no git fast-forward, no backend restart). --no-verify-served skips
-only the served byte check (test use).
+frontend only (no git fast-forward, no backend restart); the ancestry check still
+runs when the target is a git checkout. --no-verify-served skips only the served
+byte check (test use).
 Runbook: docs/DEPLOY.md
 USAGE
 }
@@ -87,6 +100,7 @@ while [ $# -gt 0 ]; do
     --from-tarball)    FROM_TARBALL="${2:?--from-tarball needs a path}"; shift 2 ;;
     --rollback)        ROLLBACK=1; shift ;;
     --release-hold)    RELEASE_HOLD=1; shift ;;
+    --requirements-installed) REQS_INSTALLED=1; shift ;;
     --dry-run)         DRY_RUN=1; shift ;;
     --force)           FORCE=1; shift ;;
     --no-repo-sync)    SYNC_REPO=0; shift ;;
@@ -125,6 +139,22 @@ index_sha()   { sha256_of "$1/index.html"; }
 state_get()   { cat "$STAGE_ROOT/$1" 2>/dev/null || true; }
 state_set()   { printf '%s\n' "$2" > "$STAGE_ROOT/$1"; }
 state_clear() { rm -f "$STAGE_ROOT/$1"; }
+asset_list()  { ( cd "$1" && ls -A ); }
+
+# A requirements change blocks the publish until an operator installs it. The
+# acknowledgement is per commit and is invalidated only by a *further* change to
+# backend/requirements.txt, so later merges do not re-block on the same install.
+requirements_blocked() {
+  local sha="$1" ack
+  [ "$REQS_CHANGED" = "1" ] || return 1
+  ack="$(state_get REQS_ACK)"
+  if [ -n "$ack" ] && git -C "$REPO" cat-file -e "$ack^{commit}" 2>/dev/null; then
+    if [ -z "$(git -C "$REPO" diff --name-only "$ack" "$sha" -- backend/requirements.txt)" ]; then
+      return 1
+    fi
+  fi
+  return 0
+}
 
 # Publish a complete build tree. Hashed assets land first so a browser holding
 # the new index.html never asks for a file that is not there yet; index.html is
@@ -134,42 +164,41 @@ publish_tree() {
   [ -f "$src/index.html" ] || die "$src has no index.html"
   [ -d "$src/assets" ]     || die "$src has no assets/"
   while IFS= read -r entry; do
-    [ "$entry" = "index.html" ] && continue
+    if [ "$entry" = "index.html" ]; then continue; fi
     cp -a "$src/$entry" "$DIST/"
-  done < <(cd "$src" && ls -A)
+  done < <( cd "$src" && ls -A )
   cp -f "$src/index.html" "$DIST/.index.html.incoming"
   mv -f "$DIST/.index.html.incoming" "$DIST/index.html"
 }
 
-# Growing `dist` by one build per merge is how the 7.8 GB host fills up. Keep
-# exactly the assets the new build references plus the previous build's set (so
-# a rollback still works); everything older cannot be needed by either.
+# Keep the new build's assets plus the previous published build's own set, so the
+# live tree is two builds and never grows with each merge. ASSETS records the set
+# of the build that is live NOW — writing the keep-set back would make it grow
+# forever, which is the bug this replaced.
 prune_assets() {
   local new_assets="$1" keep f removed=0
   [ -d "$DIST/assets" ] || return 0
   [ -n "$new_assets" ] || return 0
   keep="$(mktemp)"
-  ( cd "$new_assets" && ls -A ) >> "$keep"
-  # The previous *published* build's own set (recorded when it went live) stays
-  # so the live tree is always exactly two builds. Older leftovers — including
-  # anything an additive publish accumulated before this rule existed — go; a
-  # rollback republishes from the complete backup tree, not from here.
-  [ -f "$STAGE_ROOT/ASSETS" ] && cat "$STAGE_ROOT/ASSETS" >> "$keep"
+  asset_list "$new_assets" >> "$keep"
+  if [ -f "$STAGE_ROOT/ASSETS" ]; then cat "$STAGE_ROOT/ASSETS" >> "$keep"; fi
   sort -u -o "$keep" "$keep"
   while IFS= read -r f; do
     if ! grep -Fxq -- "$f" "$keep"; then
-      rm -f "$DIST/assets/$f"
+      rm -rf -- "$DIST/assets/$f"
       removed=$((removed + 1))
     fi
-  done < <( cd "$DIST/assets" && ls -A )
+  done < <( asset_list "$DIST/assets" )
   rm -f "$keep"
-  ( cd "$DIST/assets" && ls -A ) > "$STAGE_ROOT/ASSETS"
-  log "assets: kept $(grep -c . "$STAGE_ROOT/ASSETS" || true), removed $removed stale file(s)"
+  asset_list "$new_assets" > "$STAGE_ROOT/ASSETS"
+  log "assets: new $(asset_list "$new_assets" | wc -l | tr -d ' '), removed $removed stale file(s)"
 }
 
-# Verify the bytes the canonical site actually serves for the CURRENT index.html:
-# the document plus every /assets/ URL that document references.
-verify_served() {
+# Verify the frontend bytes the canonical site serves for the CURRENT index.html:
+# the document plus every /assets/ URL that document references. Backend health is
+# deliberately NOT part of this decision — a backend incident must never revert a
+# good artifact.
+verify_frontend() {
   local want_index got_index refs ref want got checked=0 TMP_ASSET
   want_index="$(index_sha "$DIST")"
   if [ "$VERIFY_SERVED" = "0" ]; then
@@ -181,9 +210,10 @@ verify_served() {
   [ "$got_index" = "$want_index" ] \
     || die "served index.html ($got_index) does not match the published file ($want_index)"
 
-  refs="$(grep -oE '/assets/[A-Za-z0-9._@-]+' "$DIST/index.html" | sort -u | head -8)"
+  refs="$(grep -oE '/assets/[A-Za-z0-9._@-]+' "$DIST/index.html" | sort -u)"
   [ -n "$refs" ] || die "the new index.html references no /assets/ file"
   for ref in $refs; do
+    [ -f "$DIST$ref" ] || die "index.html references $ref but the published build has no such file"
     want="$(sha256_of "$DIST${ref}")"
     TMP_ASSET="$(mktemp)"
     curl -fsS --max-time 10 "$CANONICAL_URL$ref" -o "$TMP_ASSET" \
@@ -193,17 +223,21 @@ verify_served() {
     [ "$got" = "$want" ] || die "served $ref does not match the published file"
     checked=$((checked + 1))
   done
-  curl -fsS --max-time 10 "$API_HEALTH_URL" >/dev/null \
-    || die "backend health $API_HEALTH_URL failed"
-  log "verified served: index.html $got_index, $checked referenced asset(s), api ok"
+  log "verified served: index.html $got_index, $checked referenced asset(s)"
+}
 
-  # The 443 gate is a separate hop; a TLS or gate problem must be visible in the
-  # deploy log, but it is not worth reverting a good artifact over.
+# Advisory only: the backend has its own restart+health path below.
+check_api_health() {
+  if curl -fsS --max-time 5 "$API_HEALTH_URL" >/dev/null 2>&1; then
+    log "api health: ok"
+  else
+    warn "api health $API_HEALTH_URL is failing — NOT a reason to revert the frontend; see journalctl -u 0xdeck-backend"
+  fi
   local public_code
   if public_code="$(curl -s -o /dev/null -m 8 -w '%{http_code}' "$PUBLIC_URL/" 2>/dev/null)"; then
     case "$public_code" in
       200|303|302|401) log "public gate: $PUBLIC_URL/ → $public_code" ;;
-      *) warn "public gate returned $public_code — check deck-gate and caddy, the artifact itself is fine" ;;
+      *) warn "public gate returned $public_code — check deck-gate and caddy; the artifact itself is fine" ;;
     esac
   else
     warn "public gate $PUBLIC_URL/ is unreachable from the host"
@@ -212,7 +246,6 @@ verify_served() {
 
 # ------------------------------------------------------------------ repo side --
 preflight_repo() {
-  [ -n "$SHA" ] || [ "$SYNC_REPO" = "1" ] || die "resolving origin/main needs repo sync; pass --sha together with --no-repo-sync"
   if [ "$SYNC_REPO" = "0" ]; then
     warn "repo sync disabled (--no-repo-sync): the checkout and backend stay as they are"
     return 0
@@ -220,80 +253,106 @@ preflight_repo() {
   [ -d "$REPO/.git" ] || die "$REPO is not a git checkout (use --sha --no-repo-sync for an artifact-only publish)"
   [ -z "$(git -C "$REPO" status --porcelain)" ] \
     || die "$REPO has uncommitted changes — resolve the checkout, the publish refuses to touch a dirty tree"
+  if [ "$DRY_RUN" = "1" ]; then
+    warn "dry-run: not fetching; origin/main is whatever this checkout last saw"
+    return 0
+  fi
   git -C "$REPO" fetch --prune origin || die "git fetch in $REPO failed"
 }
 
 # Refuse a target the checkout cannot fast-forward to BEFORE anything is served.
+# Also fixes what the backend is running: `BACKEND_SHA` is the commit the service
+# was last started from, which is what a restart decision must compare against —
+# `HEAD` alone cannot tell a skipped restart from a finished one.
 preflight_target() {
-  local sha="$1"
+  local sha="$1" diff_backend
+  [ "$SYNC_REPO" = "1" ] || [ "$FORCE" = "1" ] || [ -n "$SHA" ] \
+    || die "resolving origin/main needs repo sync; pass --sha with --no-repo-sync"
+  if [ ! -d "$REPO/.git" ]; then
+    [ "$FORCE" = "1" ] || die "$REPO is not a git checkout: the ancestry check needs it (or pass --force)"
+    return 0
+  fi
   git -C "$REPO" cat-file -e "$sha^{commit}" 2>/dev/null || die "unknown commit $sha in $REPO"
   git -C "$REPO" merge-base --is-ancestor "$sha" origin/main \
     || die "$sha is not on origin/main — refusing to deploy an unmerged commit"
   git -C "$REPO" merge-base --is-ancestor HEAD "$sha" \
     || die "$REPO has commits not contained in $sha — refusing to publish over a diverged checkout"
-  local dirty_reqs
-  dirty_reqs="$(git -C "$REPO" diff --name-only HEAD "$sha" -- backend/requirements.txt)"
+
+  BACKEND_RUNNING="$(state_get BACKEND_SHA)"
+  if [ -z "$BACKEND_RUNNING" ]; then
+    BACKEND_RUNNING="$(git -C "$REPO" rev-parse HEAD)"
+    FIRST_BACKEND_START=1
+  fi
+  diff_backend="$(git -C "$REPO" diff --name-only "$BACKEND_RUNNING" "$sha" -- backend/)"
   REQS_CHANGED=0
-  if [ -n "$dirty_reqs" ]; then REQS_CHANGED=1; fi
+  if printf '%s\n' "$diff_backend" | grep -qx 'backend/requirements.txt'; then REQS_CHANGED=1; fi
+  RESTART_NEEDED=0
+  if [ "$BACKEND_RUNNING" != "$sha" ] && [ -n "$diff_backend" ]; then RESTART_NEEDED=1; fi
+  # First run after installing this script: the service's start commit is unknown,
+  # so one restart makes "the backend runs this commit" true instead of assumed.
+  if [ "$FIRST_BACKEND_START" = "1" ]; then RESTART_NEEDED=1; fi
   return 0
 }
 
-# Backend changes are measured against the code that is actually checked out —
-# the code the running service was started from — never against a state label.
-backend_changed() {
-  local sha="$1"
-  [ "$SYNC_REPO" = "1" ] || return 1
-  [ -n "$(git -C "$REPO" diff --name-only HEAD "$sha" -- backend/)" ]
-}
-
+# Fast-forward the checkout and bring the backend onto the published commit.
+# A restart that is owed is always performed and always recorded — never inferred
+# from the absence of a failure.
 sync_repo() {
-  local sha="$1" restart=0
+  local sha="$1" i
   if [ "$SYNC_REPO" = "0" ]; then
     return 0
   fi
   if [ "$(git -C "$REPO" rev-parse HEAD)" = "$sha" ]; then
     log "repo already at $sha"
   else
-    if backend_changed "$sha"; then restart=1; fi
+    if [ "$RESTART_NEEDED" = "1" ]; then log "backend code changed — restart will follow"; fi
     log "fast-forwarding $REPO to $sha (git only, no build step)"
     git -C "$REPO" merge --ff-only "$sha" \
-      || { state_set HOLD "sync-fast-forward-failed:$sha"; die "fast-forward to $sha failed — new frontend is live, backend not moved; HOLD set"; }
+      || { state_set HOLD "sync-fast-forward-failed:$sha"; die "fast-forward to $sha failed — frontend is live, backend not moved; HOLD set"; }
     [ "$(git -C "$REPO" rev-parse HEAD)" = "$sha" ] \
       || die "checkout is not at $sha after the fast-forward"
   fi
-
-  if [ "$restart" = "1" ]; then
-    if [ "$REQS_CHANGED" = "1" ]; then
-      warn "backend/requirements.txt changed: install it by hand (backend/.venv/bin/pip install -r backend/requirements.txt), then rerun. Backend NOT restarted."
-      state_set HOLD "requirements:$sha"
-      return 0
-    fi
-    log "backend code changed — restarting 0xdeck-backend"
-    systemctl restart 0xdeck-backend
-    local i
-    for i in $(seq 1 30); do
-      curl -fsS --max-time 2 "$API_HEALTH_URL" >/dev/null 2>&1 && break
-      sleep 1
-    done
-    if ! curl -fsS --max-time 3 "$API_HEALTH_URL" >/dev/null; then
-      state_set HOLD "sync backend-unhealthy:$sha"
-      die "backend did not become healthy after restart — inspect journalctl -u 0xdeck-backend; HOLD set"
-    fi
-    log "backend healthy after restart"
-  else
-    log "no backend change to apply"
-  fi
   state_set REPO_SHA "$sha"
+
+  if [ "$RESTART_NEEDED" != "1" ]; then
+    if [ "$BACKEND_RUNNING" != "$sha" ]; then
+      log "no backend change between ${BACKEND_RUNNING:0:8} and ${sha:0:8} — service already runs this code"
+    fi
+    state_set BACKEND_SHA "$sha"
+    return 0
+  fi
+
+  if requirements_blocked "$sha" && [ "$FORCE" != "1" ]; then
+    state_set HOLD "requirements:$sha"
+    warn "backend/requirements.txt changed: install it by hand, then run --requirements-installed. Backend NOT restarted; BACKEND_SHA stays ${BACKEND_RUNNING:0:8}."
+    return 1
+  fi
+
+  log "restarting 0xdeck-backend (started from ${BACKEND_RUNNING:0:8}, target ${sha:0:8})"
+  if ! systemctl restart 0xdeck-backend; then
+    state_set HOLD "restart-failed:$sha"
+    die "systemctl restart 0xdeck-backend failed — frontend is live, backend unchanged; HOLD set"
+  fi
+  for i in $(seq 1 30); do
+    curl -fsS --max-time 2 "$API_HEALTH_URL" >/dev/null 2>&1 && break
+    sleep 1
+  done
+  if ! curl -fsS --max-time 3 "$API_HEALTH_URL" >/dev/null; then
+    state_set HOLD "backend-unhealthy:$sha"
+    die "backend did not become healthy after restart — journalctl -u 0xdeck-backend; HOLD set"
+  fi
+  state_set BACKEND_SHA "$sha"
+  log "backend healthy, started from $sha"
 }
 
-# ---------------------------------------------------------------- GH / artifact --
+# ------------------------------------------------------------------ GH / artifact --
 find_run() {
   local sha="$1" run
   run="$(gh run list --repo "$GITHUB_REPO" --workflow "$DEPLOY_WORKFLOW" --commit "$sha" \
           --limit 20 --json databaseId,headSha,conclusion \
           --jq "[.[] | select(.headSha==\"$sha\" and .conclusion==\"success\")][0].databaseId" \
           2>/dev/null || true)"
-  [ -n "$run" ] && [ "$run" != "null" ] || return 1
+  if [ -z "$run" ] || [ "$run" = "null" ]; then return 1; fi
   printf '%s\n' "$run"
 }
 
@@ -312,13 +371,16 @@ check_pr_checks() {
       if [ "$AUTO" = "1" ]; then log "pr-checks for ${sha:0:8}: still running — retrying on the next tick"; exit 0; fi
       die "pr-checks for ${sha:0:8} are still running; wait for them before a manual publish" ;;
     *)
-      [ "$FORCE" = "1" ] && { warn "pr-checks for ${sha:0:8}: $state — continuing because of --force"; return 0; }
+      if [ "$FORCE" = "1" ]; then
+        warn "pr-checks for ${sha:0:8}: $state — continuing because of --force"
+        return 0
+      fi
       die "pr-checks for ${sha:0:8}: $state. Only a verified commit is published; inspect the run or pass --force for a deliberate override." ;;
   esac
 }
 
 fetch_artifact() {
-  local sha="$1" run
+  local sha="$1" run declared
   run="$(find_run "$sha")" || die "no successful '$DEPLOY_WORKFLOW' run for $sha.
   The build runs on GitHub Actions, never on this host: gh run list --repo $GITHUB_REPO --workflow $DEPLOY_WORKFLOW"
   TMP_DIR="$(mktemp -d)"
@@ -328,14 +390,13 @@ fetch_artifact() {
   [ -f "$TMP_DIR/0xdeck-dist.tar.gz" ] || die "downloaded artifact has no 0xdeck-dist.tar.gz"
   [ -f "$TMP_DIR/0xdeck-dist.tar.gz.sha256" ] || die "downloaded artifact has no checksum file"
 
-  local want got declared
+  local want got
   want="$(grep -oE '^[0-9a-f]{64}' "$TMP_DIR/0xdeck-dist.tar.gz.sha256" | head -1)"
   got="$(sha256_of "$TMP_DIR/0xdeck-dist.tar.gz")"
   [ -n "$want" ] || die "checksum file is empty or malformed"
   [ "$want" = "$got" ] || die "artifact checksum mismatch: expected $want, got $got"
   log "artifact checksum ok: $got"
 
-  # Provenance: the artifact must say it is the commit we are about to publish.
   if [ -f "$TMP_DIR/release.json" ]; then
     declared="$(sed -n 's/.*"sha": *"\([0-9a-f]\{40\}\)".*/\1/p' "$TMP_DIR/release.json" | head -1)"
     [ "$declared" = "$sha" ] || die "release.json names '$declared', not $sha — refusing a mislabelled artifact"
@@ -344,12 +405,12 @@ fetch_artifact() {
 }
 
 stage_artifact() {
-  local sha="$1" stage="$STAGE_ROOT/$sha"
-  local bytes free_kb
+  local sha="$1" stage="$STAGE_ROOT/$sha" bytes free_kb need
   bytes="$(file_size "$TARBALL")"
   free_kb="$(df -Pk "$DIST" | awk 'NR==2{print $4}')"
-  [ "$free_kb" -gt $((bytes / 1024 * 4)) ] \
-    || die "not enough free space: ${free_kb}KB free, need ~$((bytes / 1024 * 4))KB"
+  need=$(( bytes / 1024 * 2 + $(du -sk "$DIST" | cut -f1) * 2 + 10240 ))
+  [ "$free_kb" -gt "$need" ] \
+    || die "not enough free space: ${free_kb}KB free, need ~${need}KB (artifact + a full backup copy of dist)"
   if [ -d "$stage" ]; then rm -rf "$stage"; fi
   mkdir -p "$stage/dist"
   tar -xzf "$TARBALL" -C "$stage/dist"
@@ -357,6 +418,18 @@ stage_artifact() {
   [ -d "$stage/dist/assets" ]    || die "artifact has no assets/"
   STAGE_DIR="$stage/dist"
   log "staged: $STAGE_DIR"
+}
+
+# Keep a few stage directories for provenance; an unbounded stage tree is the same
+# leak as an unbounded dist.
+prune_stages() {
+  local keep="$1" old
+  for old in $(ls -1dt "$STAGE_ROOT"/*/ 2>/dev/null | tail -n +$((KEEP_STAGES + 1))); do
+    old="${old%/}"
+    if [ "$old" = "$keep" ]; then continue; fi
+    log "pruning old stage: $old"
+    rm -rf "$old"
+  done
 }
 
 # A backup is written to a scratch directory and renamed only when complete, so
@@ -380,9 +453,10 @@ backup_live() {
   log "backup: $backup ($(du -sh "$backup" | cut -f1))"
 
   local old
-  old="$(ls -1dt "$BACKUP_ROOT"/*/ 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) || true)"
-  for old in $old; do
+  for old in $(ls -1dt "$BACKUP_ROOT"/*/ 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1))); do
+    old="${old%/}"
     case "$old" in *"/.partial-"*) continue ;; esac
+    if [ "$old" = "$BACKUP_DIR" ]; then continue; fi
     log "pruning old backup: $old"
     rm -rf "$old"
   done
@@ -390,18 +464,17 @@ backup_live() {
 
 # ------------------------------------------------------------------- rollback --
 do_rollback() {
-  local backup="" candidate
+  local backup="" candidate prev_sha
   for candidate in $(ls -1dt "$BACKUP_ROOT"/*/ 2>/dev/null); do
     candidate="${candidate%/}"
     case "$candidate" in *"/.partial-"*) continue ;; esac
     [ -f "$candidate/COMPLETE" ] || { warn "skipping incomplete backup $candidate"; continue; }
-    [ -f "$candidate/CONSUMED" ] && continue
+    if [ -f "$candidate/CONSUMED" ]; then continue; fi
     [ -d "$candidate/dist" ] || continue
     backup="$candidate"; break
   done
   [ -n "$backup" ] || die "no complete, unconsumed backup under $BACKUP_ROOT — nothing to roll back to"
 
-  local prev_sha
   prev_sha="$(sed -n 's/.*"previousSha": *"\([0-9a-f]\{7,40\}\)".*/\1/p' "$backup/meta.json" | head -1)"
   log "rollback source: $backup (serves ${prev_sha:-unknown})"
   log "  restoring over: $(index_sha "$DIST") (index.html)"
@@ -411,15 +484,19 @@ do_rollback() {
     return 0
   fi
 
+  # Hold FIRST: if anything below fails, the timer must not republish the build
+  # this operator is rolling back from.
+  state_set HOLD "rollback:$(basename "$backup")"
   publish_tree "$backup/dist"
-  ( cd "$backup/dist/assets" && ls -A ) > "$STAGE_ROOT/ASSETS"
-  verify_served
+  asset_list "$backup/dist/assets" > "$STAGE_ROOT/ASSETS"
+  verify_frontend
   : > "$backup/CONSUMED"
   if [ -n "$prev_sha" ]; then state_set LATEST "$prev_sha"; fi
-  state_set HOLD "rollback:$(basename "$backup")"
+  state_set INDEX "$(index_sha "$DIST")"
+  check_api_health
   log "ROLLED BACK to $backup"
   log "  automatic publishes are held (HOLD=rollback) so the timer cannot undo this."
-  log "  frontend only: the checkout/backend stay at $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?')."
+  log "  frontend only: the checkout and backend stay at $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') ($(state_get BACKEND_SHA | cut -c1-8))."
   log "  next step back:      $0 --rollback   (walks to the next older complete backup)"
   log "  resume automatic:    $0 --release-hold"
   log "  forward again:       $0 --sha <full-sha>"
@@ -427,16 +504,27 @@ do_rollback() {
 
 # --------------------------------------------------------------------- deploy --
 do_deploy() {
-  local sha prev latest_index repo_sha
+  local sha prev
+  sha="$SHA"
+
+  # dry-run changes nothing: no fetch, no mkdir, no state, no network.
+  if [ "$DRY_RUN" = "1" ]; then
+    if [ -z "$sha" ] && [ -d "$REPO/.git" ]; then
+      sha="$(git -C "$REPO" rev-parse origin/main)"
+      warn "dry-run: not fetching; using the last known origin/main ($sha)"
+    fi
+    log "target: ${sha:-unknown} (currently deployed: $(state_get LATEST || true))"
+    log "dry-run: would publish ${sha:-origin/main} (back up $DIST, fetch ${FROM_TARBALL:-artifact ${ARTIFACT_PREFIX}${sha}}, verify served); nothing fetched, staged or changed"
+    if [ -f "$STAGE_ROOT/HOLD" ]; then log "dry-run: automatic publishing is currently held ($(state_get HOLD))"; fi
+    return 0
+  fi
+
   mkdir -p "$STAGE_ROOT" "$BACKUP_ROOT"
-
   preflight_repo
-  sha="$(git -C "$REPO" rev-parse origin/main)"
-  if [ -n "$SHA" ]; then sha="$SHA"; fi
+  if [ -z "$sha" ]; then sha="$(git -C "$REPO" rev-parse origin/main)"; fi
   printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || die "not a full 40-hex commit: $sha"
-
+  preflight_target "$sha"
   prev="$(state_get LATEST)"
-  if [ "$SYNC_REPO" = "1" ]; then preflight_target "$sha"; fi
 
   if [ -f "$STAGE_ROOT/HOLD" ]; then
     if [ "$AUTO" = "1" ] && [ "$FORCE" != "1" ]; then
@@ -446,44 +534,36 @@ do_deploy() {
     log "HOLD present ($(state_get HOLD)); this manual run overrides it"
   fi
 
-  if [ "$REQS_CHANGED" = "1" ] && [ "$FORCE" != "1" ]; then
-    state_set HOLD "requirements:$sha"
-    die "backend/requirements.txt changed in $sha. Install it by hand (backend/.venv/bin/pip install -r backend/requirements.txt), then rerun this command. Nothing was published."
-  fi
-
-  # No-op and repair path: costs no network and no disk when nothing changed.
-  if [ "$(state_get LATEST)" = "$sha" ] && [ -f "$DIST/index.html" ]; then
-    if [ "$(index_sha "$DIST")" != "$(state_get INDEX)" ]; then
-      warn "LATEST is $sha but the live index.html does not match the recorded one — republishing"
-    else
-      log "already deployed: $sha"
-      repo_sha="$(state_get REPO_SHA)"
-      if [ "$SYNC_REPO" = "1" ] && [ "$repo_sha" != "$sha" ]; then
-        log "repair: checkout/backend still at ${repo_sha:-unknown}, converging to $sha"
-        if [ "$DRY_RUN" = "1" ]; then log "dry-run: would fast-forward $REPO and restart the backend if needed"; return 0; fi
-        sync_repo "$sha"
-        state_clear HOLD
+  # No-op and repair path: costs no network and no disk when nothing is owed.
+  if [ "$(state_get LATEST)" = "$sha" ] && [ -f "$DIST/index.html" ] \
+     && [ "$(index_sha "$DIST")" = "$(state_get INDEX)" ]; then
+    log "already deployed: $sha"
+    if [ "$SYNC_REPO" = "1" ] && { [ "$(state_get REPO_SHA)" != "$sha" ] || [ "$RESTART_NEEDED" = "1" ]; }; then
+      log "repair: checkout at $(state_get REPO_SHA), backend started from ${BACKEND_RUNNING:0:8} — converging to $sha"
+      if ! sync_repo "$sha"; then
+        warn "repair could not converge the backend — see HOLD"
+        exit 1
       fi
-      return 0
     fi
+    return 0
   fi
 
   if [ -f "$STAGE_ROOT/FAILED" ] && [ "$(state_get FAILED)" = "$sha" ] && [ "$FORCE" != "1" ]; then
     die "artifact $sha already failed served verification once (FAILED). Fix the cause and publish a new commit, or pass --force deliberately."
   fi
 
-  log "target: $sha (currently deployed: ${prev:-none})"
-
-  if [ "$DRY_RUN" = "1" ]; then
-    log "dry-run: would publish $sha (backup $DIST, fetch ${FROM_TARBALL:-artifact ${ARTIFACT_PREFIX}${sha}}, verify served); nothing fetched, staged or changed"
-    return 0
+  if requirements_blocked "$sha" && [ "$FORCE" != "1" ]; then
+    state_set HOLD "requirements:$sha"
+    die "backend/requirements.txt changed between the running backend (${BACKEND_RUNNING:0:8}) and $sha. Install it by hand (backend/.venv/bin/pip install -r backend/requirements.txt), then run --requirements-installed and rerun. Nothing was published."
   fi
 
+  log "target: $sha (currently deployed: ${prev:-none})"
+
   if [ -n "$FROM_TARBALL" ]; then
+    local want got
     [ -f "$FROM_TARBALL" ] || die "no tarball at $FROM_TARBALL"
     TARBALL="$FROM_TARBALL"
     if [ -f "$FROM_TARBALL.sha256" ]; then
-      local want got
       want="$(grep -oE '^[0-9a-f]{64}' "$FROM_TARBALL.sha256" | head -1)"
       got="$(sha256_of "$TARBALL")"
       [ "$want" = "$got" ] || die "tarball checksum mismatch: expected $want, got $got"
@@ -498,32 +578,40 @@ do_deploy() {
 
   stage_artifact "$sha"
   backup_live
-  publish_tree "$STAGE_DIR"
-  prune_assets "$STAGE_DIR/assets"
 
-  if ! ( verify_served ); then
-    warn "served verification failed — restoring $BACKUP_DIR"
+  # Any failure from the swap to the verification reverts the tree: a publish that
+  # cannot be proven must never stay live, and must never be retried blind.
+  if ! ( publish_tree "$STAGE_DIR" && prune_assets "$STAGE_DIR/assets" && verify_frontend ); then
+    warn "publish of $sha failed — restoring $BACKUP_DIR"
     publish_tree "$BACKUP_DIR/dist"
+    asset_list "$BACKUP_DIR/dist/assets" > "$STAGE_ROOT/ASSETS"
     state_set FAILED "$sha"
     state_set HOLD "verification:$sha"
     die "publish of $sha was reverted; production serves the previous build and automatic publishing is held"
   fi
 
-  local served_index
-  served_index="$(index_sha "$DIST")"
   state_set LATEST "$sha"
-  state_set INDEX "$served_index"
+  state_set INDEX "$(index_sha "$DIST")"
   state_clear FAILED
+  check_api_health
+
+  if ! sync_repo "$sha"; then
+    # The frontend is live and verified; the backend is held (requirements).
+    # Keep LATEST (no republish) but leave HOLD so the operator resolves it.
+    log "frontend PUBLISHED $sha; backend held — see HOLD above"
+    exit 1
+  fi
   state_clear HOLD
+  prune_stages "$STAGE_ROOT/$sha"
 
-  sync_repo "$sha"
-
-  printf '{"deployedSha":"%s","previousSha":"%s","backup":"%s","indexSha256":"%s","at":"%s"}\n' \
+  printf '{"deployedSha":"%s","previousSha":"%s","backendSha":"%s","backup":"%s","indexSha256":"%s","assets":%s,"at":"%s"}\n' \
     "$sha" "$(sed -n 's/.*"previousSha": *"\([^"]*\)".*/\1/p' "$BACKUP_DIR/meta.json" | head -1)" \
-    "$BACKUP_DIR" "$served_index" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE_ROOT/$sha/deploy.json"
+    "$(state_get BACKEND_SHA)" "$BACKUP_DIR" "$(index_sha "$DIST")" \
+    "$(asset_list "$DIST/assets" | wc -l | tr -d ' ')" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE_ROOT/$sha/deploy.json"
 
   log "PUBLISHED $sha"
-  log "  index.html $served_index"
+  log "  index.html $(index_sha "$DIST")"
   log "  backup     $BACKUP_DIR"
   log "  rollback   $0 --rollback"
 }
@@ -532,6 +620,15 @@ do_deploy() {
 if [ "$ROLLBACK" = "1" ]; then
   take_lock
   do_rollback
+elif [ "$REQS_INSTALLED" = "1" ]; then
+  take_lock
+  ack="$SHA"
+  if [ -z "$ack" ] && [ -d "$REPO/.git" ]; then ack="$(git -C "$REPO" rev-parse origin/main)"; fi
+  printf '%s' "$ack" | grep -Eq '^[0-9a-f]{40}$' || die "--requirements-installed needs a commit (or a git checkout to resolve origin/main)"
+  if [ "$DRY_RUN" = "1" ]; then log "dry-run: would record requirements installed for $ack"; exit 0; fi
+  state_set REQS_ACK "$ack"
+  state_clear HOLD
+  log "recorded: backend requirements installed for $ack — HOLD cleared, automatic publishing may resume"
 elif [ "$RELEASE_HOLD" = "1" ]; then
   take_lock
   if [ "$DRY_RUN" = "1" ]; then log "dry-run: would clear HOLD ($(state_get HOLD))"; exit 0; fi

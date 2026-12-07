@@ -67,8 +67,10 @@ per-deploy request. The publish path is a **fetch**, never a build:
    consumes it, and writes `HOLD=rollback` so the timer cannot undo it;
    `--release-hold` resumes automatic publishing. Rollback is frontend-only.
 
-State files under `/srv/0xdeck-prod-stage/`: `LATEST`, `REPO_SHA` (running backend
-code), `INDEX`, `ASSETS`, `HOLD`, `FAILED`. Do not edit them by hand.
+State files under `/srv/0xdeck-prod-stage/`: `LATEST`, `INDEX`, `ASSETS`,
+`REPO_SHA` (checkout), `BACKEND_SHA` (commit the service was last started from),
+`REQS_ACK` (acknowledged `pip install`), `HOLD`, `FAILED`. Do not edit them by
+hand. Staged artifact directories are pruned to the newest 3 after a publish.
 
 Additional standing conditions:
 
@@ -76,7 +78,8 @@ Additional standing conditions:
   failing `pr-checks` run is a stop condition (`--force` is the deliberate,
   recorded override); a still-running run is retried on the next tick.
 - `backend/requirements.txt` changes stop the publish before anything is served
-  (`HOLD=requirements`): install by hand, then `--release-hold`.
+  (`HOLD=requirements`): install by hand, then `--requirements-installed --sha
+  <full-sha>` so the restart is allowed.
 - Do not restart the collectors, `deck-gate` or `caddy` for a deploy.
 - A dirty `/srv/0xdeck` checkout blocks the publish: resolve it, never `git reset`.
 

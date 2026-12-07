@@ -128,26 +128,32 @@ GH_ARTIFACTS="$ROOT/artifacts"; export GH_ARTIFACTS
 SYSTEMCTL_LOG="$ROOT/systemctl.log"; export SYSTEMCTL_LOG
 : > "$GH_LOG"; : > "$SYSTEMCTL_LOG"
 
-# HTTP server standing in for Caddy's canonical site
+# HTTP server standing in for Caddy's canonical site. An ephemeral port plus a
+# readiness poll keeps the suite from failing when a fixed port is taken.
+free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()'; }
 serve() {
-  local dir="$1" port="$2"
+  local dir="$1" port="${2:-}" tries=0
   [ -n "$HTTP_PID" ] && kill "$HTTP_PID" 2>/dev/null
+  if [ -z "$port" ]; then port="$(free_port)"; fi
   python3 -m http.server "$port" --bind 127.0.0.1 --directory "$dir" >/dev/null 2>&1 &
   HTTP_PID=$!
-  sleep 1.2
+  until curl -fsS -m 1 "http://127.0.0.1:$port/" >/dev/null 2>&1; do
+    tries=$((tries+1)); [ "$tries" -gt 60 ] && { echo "server did not start on $port" >&2; exit 9; }
+    sleep 0.2
+  done
+  SERVE_PORT="$port"
 }
-serve "$DIST" 58100
-printf 'ok\n' > "$ROOT/health.txt"
-serve "$DIST" 58100
+serve "$DIST"
+CANON="http://127.0.0.1:$SERVE_PORT"
 
 run_deploy() {
   env OXDECK_REPO="$REPO" \
       OXDECK_DIST="$DIST" \
       OXDECK_STAGE_ROOT="$STAGE" \
       OXDECK_BACKUP_ROOT="$BACKUP" \
-      OXDECK_CANONICAL_URL="http://127.0.0.1:58100" \
-      OXDECK_PUBLIC_URL="http://127.0.0.1:58100" \
-      OXDECK_API_HEALTH_URL="http://127.0.0.1:58100/index.html" \
+      OXDECK_CANONICAL_URL="$CANON" \
+      OXDECK_PUBLIC_URL="$CANON" \
+      OXDECK_API_HEALTH_URL="$CANON/index.html" \
       OXDECK_LOCK_FILE="$ROOT/publish.lock" \
       bash "$SCRIPT" "$@"
 }
@@ -228,6 +234,7 @@ out="$(run_deploy 2>&1)"; code=$?
 check "non-zero exit"     "[ $code -ne 0 ]"
 check "nothing published" "[ \"\$(cat '$DIST/index.html')\" = \"\$before\" ]"
 check "HOLD = requirements" "grep -q requirements '$STAGE/HOLD'"
+check "REQS_ACK absent"     "[ ! -f '$STAGE/REQS_ACK' ]"
 run_deploy --release-hold >/dev/null 2>&1
 
 start_test "10. checksum mismatch is refused and nothing changes"
@@ -242,22 +249,24 @@ check "index unchanged"    "[ \"\$(cat '$DIST/index.html')\" = \"\$before\" ]"
 start_test "11. served-verification failure reverts and marks the artifact failed"
 make_artifact "$SHA_R" R          # restore the artifact tampered in test 10
 rm -rf "$ROOT/wrong" && mkdir -p "$ROOT/wrong" && printf '<html><script src="/assets/R-1.js"></script></html>\n' > "$ROOT/wrong/index.html"
-serve "$ROOT/wrong" 58101
+serve "$ROOT/wrong"
+WRONG="http://127.0.0.1:$SERVE_PORT"
 good_index="$(cat "$DIST/index.html")"
 out="$(env OXDECK_REPO="$REPO" OXDECK_DIST="$DIST" OXDECK_STAGE_ROOT="$STAGE" \
-  OXDECK_BACKUP_ROOT="$BACKUP" OXDECK_CANONICAL_URL="http://127.0.0.1:58101" \
-  OXDECK_API_HEALTH_URL="http://127.0.0.1:58101/index.html" OXDECK_PUBLIC_URL="http://127.0.0.1:58101" \
+  OXDECK_BACKUP_ROOT="$BACKUP" OXDECK_CANONICAL_URL="$WRONG" \
+  OXDECK_API_HEALTH_URL="$CANON/index.html" OXDECK_PUBLIC_URL="$WRONG" \
   OXDECK_LOCK_FILE="$ROOT/publish.lock" bash "$SCRIPT" --sha "$SHA_R" --force 2>&1)"; code=$?
 check "non-zero exit"     "[ $code -ne 0 ]"
 check "index reverted"    "[ \"\$(cat '$DIST/index.html')\" = \"\$good_index\" ]"
 check "FAILED recorded"   "[ \"\$(cat '$STAGE/FAILED' 2>/dev/null)\" = '$SHA_R' ]"
 check "HOLD recorded"     "grep -q verification '$STAGE/HOLD'"
-serve "$DIST" 58100
+serve "$DIST"
+CANON="http://127.0.0.1:$SERVE_PORT"
 
 # simulate the documented manual step: install the new requirements and move the
 # checkout to that commit, then let automatic publishing resume
 cd "$REPO" && git checkout -q --detach "$SHA_R" && cd - >/dev/null
-run_deploy --release-hold >/dev/null 2>&1
+run_deploy --requirements-installed --sha "$SHA_R" >/dev/null 2>&1
 out="$(run_deploy 2>&1)"; code=$?
 check "same artifact refused" "[ $code -ne 0 ] && printf '%s' \"\$out\" | grep -q 'failed served verification'"
 
@@ -283,8 +292,88 @@ check "LATEST = D"        "[ \"\$(cat '$STAGE/LATEST')\" = '$SHA_D' ]"
 printf '%s\n' "$SHA_A" > "$STAGE/REPO_SHA"
 out="$(run_deploy 2>&1)"; code=$?
 check "exit 0"            "[ $code -eq 0 ]"
-check "repair announced"  "printf '%s' \"\$out\" | grep -q 'repair: checkout/backend'"
+check "repair announced"  "printf '%s' \"\$out\" | grep -q 'repair: checkout'"
 check "REPO_SHA = D"      "[ \"\$(cat '$STAGE/REPO_SHA')\" = '$SHA_D' ]"
+
+start_test "14b. dist holds exactly two builds' assets (bounded growth)"
+cd "$REPO" && printf 'v5\n' > backend/app.txt && git add -A && git commit -qm E && git push -q origin HEAD:main && cd - >/dev/null
+SHA_E="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_E" E
+out="$(run_deploy 2>&1)"; code=$?
+check "publish E ok"       "[ $code -eq 0 ] && grep -q E-1.js '$DIST/index.html'"
+check "assets bounded"     "[ \$(ls '$DIST/assets' | wc -l) -le 6 ]"
+check "D assets kept"      "[ -f '$DIST/assets/D-1.js' ]"
+check "C assets dropped"   "[ ! -f '$DIST/assets/C-1.js' ]"
+check "B assets dropped"   "[ ! -f '$DIST/assets/B-1.js' ]"
+
+start_test "14c. a failed restart is not laundered into 'converged'"
+cat > "$BIN/systemctl" <<'SC'
+#!/usr/bin/env bash
+echo "$*" >> "${SYSTEMCTL_LOG:-/dev/null}"
+if [ -f "${SYSTEMCTL_FAIL:-/nonexistent}" ]; then exit 1; fi
+exit 0
+SC
+chmod +x "$BIN/systemctl"
+cd "$REPO" && printf 'v6\n' > backend/app.txt && git add -A && git commit -qm F && git push -q origin HEAD:main && cd - >/dev/null
+SHA_F="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_F" F
+: > "$SYSTEMCTL_LOG"; touch "$ROOT/fail-systemctl"
+out="$(SYSTEMCTL_FAIL="$ROOT/fail-systemctl" run_deploy 2>&1)"; code=$?
+check "non-zero exit"        "[ $code -ne 0 ]"
+check "HOLD = restart-failed" "grep -q restart-failed '$STAGE/HOLD'"
+check "BACKEND_SHA not advanced" "[ \"\$(cat '$STAGE/BACKEND_SHA')\" != '$SHA_F' ]"
+rm -f "$ROOT/fail-systemctl"
+run_deploy --release-hold >/dev/null 2>&1
+out="$(run_deploy 2>&1)"; code=$?
+check "repair restart runs"  "grep -q 'restarting 0xdeck-backend' <<< \"\$out\""
+check "repair converged"     "[ \"\$(cat '$STAGE/BACKEND_SHA')\" = '$SHA_F' ]"
+check "repair cleared HOLD"  "[ ! -f '$STAGE/HOLD' ]"
+
+start_test "14d. an aborted rollback still holds automatic publishing"
+before="$(cat "$DIST/index.html")"
+kill "$HTTP_PID" 2>/dev/null; HTTP_PID=""
+out="$(run_deploy --rollback 2>&1)"; code=$?
+check "non-zero exit"     "[ $code -ne 0 ]"
+check "HOLD present"      "[ -f '$STAGE/HOLD' ]"
+check "HOLD says rollback" "grep -q rollback '$STAGE/HOLD'"
+serve "$DIST"
+CANON="http://127.0.0.1:$SERVE_PORT"
+: > "$GH_LOG"
+out="$(run_deploy 2>&1)"; code=$?
+check "timer stays held"  "[ $code -eq 0 ] && ! grep -q 'PUBLISHED' <<< \"\$out\""
+run_deploy --release-hold >/dev/null 2>&1
+check "HOLD cleared again" "[ ! -f '$STAGE/HOLD' ]"
+
+start_test "14e. --no-repo-sync still refuses a commit that is not on origin/main"
+cd "$REPO" && git checkout -q -b side origin/main && printf 'side\n' > backend/side.txt && git add -A && git commit -qm side && cd - >/dev/null
+SHA_SIDE="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_SIDE" SIDE
+git -C "$REPO" checkout -q --detach origin/main
+before="$(cat "$DIST/index.html")"
+out="$(run_deploy --sha "$SHA_SIDE" --no-repo-sync 2>&1)"; code=$?
+check "non-zero exit"     "[ $code -ne 0 ]"
+check "refused as unmerged" "printf '%s' \"\$out\" | grep -q 'not on origin/main'"
+check "index unchanged"   "[ \"\$(cat '$DIST/index.html')\" = \"\$before\" ]"
+
+start_test "14f. a backend health failure does not revert the frontend or poison the artifact"
+# frontend-only commit: no restart, so the bad health endpoint is a pre-existing
+# backend problem that must not revert a good artifact
+cd "$REPO" && mkdir -p src && printf 'v7\n' > src/frontend.txt && git add -A && git commit -qm G && git push -q origin HEAD:main && cd - >/dev/null
+SHA_G="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_G" G
+out="$(env OXDECK_REPO="$REPO" OXDECK_DIST="$DIST" OXDECK_STAGE_ROOT="$STAGE" \
+  OXDECK_BACKUP_ROOT="$BACKUP" OXDECK_CANONICAL_URL="$CANON" OXDECK_PUBLIC_URL="$CANON" \
+  OXDECK_API_HEALTH_URL="http://127.0.0.1:1/api/health" OXDECK_LOCK_FILE="$ROOT/publish.lock" \
+  bash "$SCRIPT" 2>&1)"; code=$?
+check "deploy still succeeds" "[ $code -eq 0 ]"
+check "G published"           "grep -q G-1.js '$DIST/index.html'"
+check "no FAILED for a backend problem" "[ ! -f '$STAGE/FAILED' ]"
+check "health warned"         "printf '%s' \"\$out\" | grep -q 'api health'"
+
+start_test "14g. a directory inside dist/assets does not abort the publish"
+mkdir -p "$DIST/assets/legacy/sub" && printf 'x\n' > "$DIST/assets/legacy/sub/f.txt"
+cd "$REPO" && printf 'v8\n' > src/frontend.txt && git add -A && git commit -qm H && git push -q origin HEAD:main && cd - >/dev/null
+SHA_H="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_H" H
+out="$(run_deploy 2>&1)"; code=$?
+check "exit 0"              "[ $code -eq 0 ]"
+check "H published"         "grep -q H-1.js '$DIST/index.html'"
+check "legacy dir pruned"   "[ ! -d '$DIST/assets/legacy' ]"
 
 start_test "15. --from-tarball without --sha is refused"
 out="$(run_deploy --from-tarball "$ROOT/artifacts/$SHA_A/0xdeck-dist.tar.gz" 2>&1)"; code=$?

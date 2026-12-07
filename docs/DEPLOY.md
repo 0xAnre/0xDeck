@@ -22,9 +22,11 @@ reason for the hard rule, not a preference.
 /srv/0xdeck/dist                the served frontend build (caddy root, prod only)
 /srv/0xdeck-prod-stage/<sha>/   the staged artifact of the commit actually deployed
 /srv/0xdeck-prod-stage/LATEST   last successfully published commit
-/srv/0xdeck-prod-stage/REPO_SHA commit checked out in /srv/0xdeck (the running backend code)
 /srv/0xdeck-prod-stage/INDEX    sha256 of the index.html that was published
-/srv/0xdeck-prod-stage/ASSETS   asset filenames of the last published build
+/srv/0xdeck-prod-stage/ASSETS   asset filenames of that build (not the dist listing)
+/srv/0xdeck-prod-stage/REPO_SHA commit checked out in /srv/0xdeck
+/srv/0xdeck-prod-stage/BACKEND_SHA commit the backend service was last started from
+/srv/0xdeck-prod-stage/REQS_ACK commit whose `pip install` an operator acknowledged
 /srv/0xdeck-prod-stage/HOLD     present => automatic publishing paused (reason inside)
 /srv/0xdeck-prod-stage/FAILED   commit whose artifact failed served verification
 /srv/0xdeck-prod-backup/<UTC>-<index-sha8>/
@@ -32,8 +34,11 @@ reason for the hard rule, not a preference.
 ```
 
 The live `dist` holds at most **two builds'** assets (the current one and the
-previous one), so it does not grow with every merge. A rollback republishes from
-a complete backup tree, which keeps its own full copy of the assets.
+previous one), so it does not grow with every merge; the publish prunes anything
+older, and `ASSETS` records the set of the build that is live. A rollback
+republishes from a complete backup tree, which keeps its own full copy. Stage
+directories (`prod-stage/<sha>/`) are pruned to the newest `OXDECK_KEEP_STAGES`
+(default 3) after a successful publish.
 
 Routing is unchanged: `https://deck.72-61-140-74.sslip.io/` → `deck-gate`
 (`:8791`) → `127.0.0.1:46491` → `root /srv/0xdeck/dist`, and `/api/*` on that
@@ -113,18 +118,21 @@ sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --sha <full-40-hex>
 sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --dry-run
 ```
 
-Other flags: `--no-repo-sync` (frontend only: no `git`, no backend restart),
-`--from-tarball <path> --sha <full-sha>` (recovery from a local tarball; the SHA is
-required so the bookkeeping cannot claim a build it does not serve), `--force`
-(override the check/HOLD/failed-artifact gates), `--no-verify-served` (test use).
+Other flags: `--no-repo-sync` (frontend only: no fast-forward, no backend
+restart — the "is this commit on `origin/main`?" check still runs when the target
+is a git checkout), `--from-tarball <path> --sha <full-sha>` (recovery from a local
+tarball; the SHA is required so the bookkeeping cannot claim a build it does not
+serve), `--force` (override the check/HOLD/failed-artifact gates),
+`--requirements-installed`, `--no-verify-served` (test use).
 A whole-script `flock` on `/var/lock/0xdeck-publish.lock` serializes the timer and
 manual runs; a second concurrent run exits with "another publish holds …".
 
 The publish work on the host is seconds (a 2.8 MB artifact, a copy, a rename and a
-few `curl` checks). **Merge-to-live** is longer: the CI build (~2 min) plus up to
-one timer period (2 min). If an exact merge-to-live bound matters, shorten
-`OnUnitActiveSec` in the timer — the no-op path costs one `git fetch` and no
-download.
+few `curl` checks). **Merge-to-live** is longer and honest: measured `pr-checks`
+frontend job on `ubuntu-latest` is ~85 s, plus the `deploy-dist` build (~90 s),
+plus up to one timer period (2 min) — so **up to ~3.5 minutes**, not "under two".
+If a tighter bound matters, shorten `OnUnitActiveSec` in the timer; the
+already-deployed path costs one `git fetch` and no download.
 
 ## Rollback — one step, and it holds
 
@@ -145,8 +153,17 @@ came from, and writes `HOLD=rollback` so **the timer cannot undo the rollback**.
   commit — roll the backend back with git + `systemctl restart 0xdeck-backend`
   if the incident needs that too.
 - A publish whose served verification fails is reverted automatically inside the
-  same run: the backup is restored, `FAILED` records the artifact and `HOLD`
-  stops the timer from retrying the same failing build.
+  same run: the backup is restored, `LATEST`/`INDEX`/`ASSETS` go back to the
+  restored build, `FAILED` records the artifact and `HOLD` stops the timer from
+  retrying the same failing build. Any failure in the swap→prune→verify window
+  reverts the same way, not only a verification mismatch.
+- **A `HOLD` also pauses the automatic repair path.** After an operator-visible
+  failure (failed restart, unhealthy backend, requirements), look at
+  `journalctl -u 0xdeck-publish`, fix the cause, then `--release-hold` so the next
+  tick can converge the checkout/backend.
+- Backend health is checked **after** the restart, not as part of the frontend
+  verification: a backend outage never reverts a good artifact and never marks
+  the artifact `FAILED`.
 
 Backups are complete-marked (`.partial-*` scratch directories are never selected)
 and the newest `OXDECK_KEEP_BACKUPS` (default 5) are kept; each holds a full build
@@ -162,9 +179,17 @@ started from), never against a state label.
 
 - `backend/requirements.txt` changed → the publish **stops before publishing**
   and sets `HOLD=requirements`. Install it once
-  (`backend/.venv/bin/pip install -r backend/requirements.txt`), move the
-  checkout forward if needed, then `--release-hold` and rerun. The backend is
-  never restarted onto a venv that lacks its dependencies.
+  (`backend/.venv/bin/pip install -r backend/requirements.txt`), then record the
+  install for that commit:
+
+  ```bash
+  sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --requirements-installed --sha <full-sha>
+  ```
+
+  That writes `REQS_ACK` and clears `HOLD`; the next run restarts the backend
+  onto the new commit. The acknowledgement is invalidated only by a *further*
+  change to `backend/requirements.txt`, so later merges do not re-block. The
+  backend is never restarted onto a venv that lacks its dependencies.
 - The checkout is dirty → the publish refuses to touch it. Resolve the checkout,
   never `git reset` it blindly.
 - The collectors, `deck-gate` and `caddy` are not restarted by a deploy.
@@ -182,6 +207,15 @@ systemctl is-active 0xdeck-backend caddy deck-gate pargali-collector \
 curl -s -o /dev/null -w '%{http_code}\n' https://deck.72-61-140-74.sslip.io/   # 303 to /login
 ```
 
+**Known exposure, not changed by this Issue:** caddy listens on `*:46491` and UFW
+allows 46491/tcp, while the chain above describes `127.0.0.1:46491`. An external
+probe from the Mac timed out, so public reachability is unverified, but the
+listener/firewall state does not match the documented design. Binding the port to
+loopback and tightening UFW is an unrelated infrastructure change that needs its
+own authorization. `--sha <full-sha>` and a rollback leave `HEAD` and
+`BACKEND_SHA` at the newer commit, so `git rev-parse HEAD` equals the deployed
+SHA only after a plain forward publish.
+
 The deploy itself verifies the served document **and every `/assets/` URL that
 document references**, plus `/api/health`, and logs the public gate status.
 
@@ -190,6 +224,9 @@ document references**, plus `/api/health`, and logs the public gate status.
 1. **Never build, test or run a browser on the VPS.** No `npm ci`, `npm install`,
    `npm run build`, `npm test`, `npm run test:*`, `npx playwright`, `pytest`, no
    dev server. If a check is needed, it runs on the Mac or in GitHub Actions.
+   A detached test loop left running here is the reason `wt3` had to be removed
+   twice on 2026-12-07; check `ps -eo pid,args | grep -E 'playwright|vite'` before
+   blaming the host for load.
 2. **Never hand-edit `/srv/0xdeck/dist`.** The publish script owns it, so the
    backup, `LATEST` and `ASSETS` records stay truthful.
 3. **Only the user merges.** The publish path never merges, never creates PRs and
@@ -212,9 +249,21 @@ document references**, plus `/api/health`, and logs the public gate status.
 | Worktrees `/srv/0xdeck-wt{1,2,3}` | 3 × ~383 MB | removed (wt3 pushed at `4bca97d`) |
 | Prod `index.html` sha256 | `a84d575d…` | `a84d575d…` (unchanged) |
 
-The first "after" snapshot was taken at 06:14 UTC. `wt3` was **re-created at
-06:29** by a detached Playwright loop launched from the Issue #330 work and
-removed again at 07:00 UTC; that recurrence is recorded on Issue #333 and is a
-coordination issue, not a deploy-configuration one.
+The first "after" snapshot was taken at 06:14 UTC. It did not stay true, and the
+reason is coordination rather than deploy configuration:
+
+- `wt3` was re-created at **06:29** by a detached Playwright loop from the Issue
+  #330 work; that loop was stopped and the worktree removed again at **07:00**
+  (#330 kept two green full runs in the archive).
+- A third occurrence appeared by **07:38**: `wt3` re-added at `4bca97d` and a
+  Playwright loop running from a copied checkout at `/tmp/i330-run` with
+  `/tmp/i330/run3.sh`, load average ~2.0. It was **left in place and escalated**
+  instead of killed a third time: the other work is actively routing around the
+  cleanup, and killing it again would only destroy another task's evidence.
+
+**Consequence:** the "no heavy tooling on the VPS" and "load ~0" acceptance for
+#333 holds for this repository's own work but is not enforceable against another
+task that chooses to run its tests on the host. That needs the user's decision;
+the issue is recorded there.
 
 The full command/evidence/rollback record lives on Issue #333.
