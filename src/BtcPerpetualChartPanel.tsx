@@ -2215,9 +2215,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   )
 
   /**
-   * Threshold / side / label changes are render inputs only: they persist the
-   * record and repaint the primitive. They never touch the event buffer, never
-   * refetch history and never change the viewport.
+   * Side / label changes are render inputs only: they persist the record and
+   * repaint the primitive; they never touch the event buffer, never refetch
+   * history and never change the viewport. A threshold change also re-runs the
+   * history effect — that is how a lower below the fetched coverage re-walks —
+   * but the buffer is never cleared and the walk itself decides whether a page
+   * is read: raising, and lowering inside the fetched band, issue no request.
    */
   const handleLiquidationEventMarksSettingsChange = useCallback(
     (next: LiquidationEventMarksSettings) => {

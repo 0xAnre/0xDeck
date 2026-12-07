@@ -103,7 +103,8 @@ function LiquidationEventMarksSettingsDialogBody({
             <FieldDescription>
               Events below this value are not drawn at all. This value is also the
               anchor of the length/thickness/opacity scale, so changing it rescales
-              every mark. Minimum ${LIQUIDATION_EVENT_MARKS_MIN_THRESHOLD_USD.toLocaleString('en-US')}.
+              every mark. Raising it hides loaded marks and requests nothing; lowering
+              it again brings them back. Minimum ${LIQUIDATION_EVENT_MARKS_MIN_THRESHOLD_USD.toLocaleString('en-US')}.
             </FieldDescription>
           </Field>
 

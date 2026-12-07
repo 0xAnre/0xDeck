@@ -16,6 +16,7 @@ import {
   LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS,
   loadLiquidationEventMarksHistory,
   mergeLiquidationEventMarkEvents,
+  type MergeLiquidationEventMarkEventsOptions,
   oldestCandleTimeMs,
   prepareLiquidationEventMarksHistoryState,
   shouldLoadLiquidationEventMarksHistory,
@@ -87,6 +88,15 @@ const load = (
     minRequestIntervalMs: 0,
     ...params,
   })
+
+/** Buffer events inside the default `[100 000, 250 000)` raised band. */
+function band(
+  events: readonly AggregatedLiquidationEvent[],
+): AggregatedLiquidationEvent[] {
+  return events.filter(
+    (item) => item.notional >= THRESHOLD && item.notional < 250_000,
+  )
+}
 
 describe('liquidation event marks history contract', () => {
   it('documents the progressive page, cache and retention bounds', () => {
@@ -282,18 +292,25 @@ describe('liquidation event marks history contract', () => {
       minNotionalUsd: number | null | undefined
     }> = []
     let calls = 0
+    // The cold walk and the raised page return only events at or above the
+    // raised filter, so the buffer starts with **no** `[100000, 250000)` event:
+    // a band event after the lower can only come from the fresh head read.
     const head = await load({
       cache,
       loadPage: async (params) => {
         calls += 1
         requested.push({ before: params.before, minNotionalUsd: params.minNotionalUsd })
-        return page([event(150_000, T0 + 10, 'head')], {
+        return page([event(300_000, T0 + 10, 'head-above-band')], {
           hasMore: true,
           nextBefore: (T0 - 1_000) * 1000,
-          nextBeforeId: 'head',
+          nextBeforeId: 'head-above-band',
         })
       },
     })
+    assert.equal(head.pagesRead, 1)
+    assert.equal(head.state.coverageMinNotionalUsd, THRESHOLD)
+    assert.deepEqual(band(head.events), [])
+
     const raised = await load({
       cache,
       state: head.state,
@@ -305,10 +322,12 @@ describe('liquidation event marks history contract', () => {
         return page([])
       },
     })
+    // Raising is free: no page, and the covered band stays 100000.
     assert.equal(raised.pagesRead, 0)
     assert.equal(raised.state.coverageMinNotionalUsd, THRESHOLD)
 
-    // Pan while raised: the next older page is fetched at min_notional=250000.
+    // Pan while raised: the next older page is fetched at min_notional=250000,
+    // so the coverage chain now belongs to the raised filter.
     const panned = await load({
       cache,
       state: raised.state,
@@ -318,7 +337,7 @@ describe('liquidation event marks history contract', () => {
       loadPage: async (params) => {
         calls += 1
         requested.push({ before: params.before, minNotionalUsd: params.minNotionalUsd })
-        return page([event(300_000, T0 - 2_000, 'raised-page')], {
+        return page([event(400_000, T0 - 2_000, 'raised-page')], {
           hasMore: false,
           nextBefore: null,
           nextBeforeId: null,
@@ -326,8 +345,12 @@ describe('liquidation event marks history contract', () => {
       },
     })
     assert.equal(panned.pagesRead, 1)
-    assert.equal(requested.at(-1)?.minNotionalUsd, 250_000)
+    assert.deepEqual(requested.at(-1), {
+      before: (T0 - 1_000) * 1000,
+      minNotionalUsd: 250_000,
+    })
     assert.equal(panned.state.coverageMinNotionalUsd, 250_000)
+    assert.deepEqual(band(panned.events), [])
 
     // Lower back to 100000: below the 250000 the coverage now uses, so exactly
     // one fresh head page at the new filter restores the [100000, 250000) band.
@@ -348,12 +371,72 @@ describe('liquidation event marks history contract', () => {
       },
     })
     assert.equal(lowered.pagesRead, 1)
+    // The re-walk is exactly one request, at the head (`before` absent) and at
+    // the lowered filter.
     assert.deepEqual(requested.at(-1), { before: null, minNotionalUsd: THRESHOLD })
     assert.equal(lowered.state.coverageMinNotionalUsd, THRESHOLD)
-    assert.ok(lowered.events.some((item) => item.id === 'band-restored'))
-    // One cold head page, no page for the raise, one raised-filter page and one
-    // fresh head page after the lower.
+    assert.deepEqual(
+      band(lowered.events).map((item) => item.id),
+      ['band-restored'],
+    )
+    // 3 requests in total: cold head (1), no page for the raise (0), one raised
+    // filter page (1) and one fresh head page after the lower (1).
     assert.equal(calls, 3)
+    assert.deepEqual(
+      requested.map((call) => call.minNotionalUsd),
+      [THRESHOLD, 250_000, THRESHOLD],
+    )
+  })
+
+  it('keeps the cursor and costs no request when lowering inside the fetched band', async () => {
+    const { cache } = harnessState()
+    let calls = 0
+    const cold = await load({
+      cache,
+      minNotionalUsd: 50_000,
+      loadPage: async () => {
+        calls += 1
+        return page([event(60_000, T0 + 10, 'cold')], {
+          hasMore: true,
+          nextBefore: (T0 - 1_000) * 1000,
+          nextBeforeId: 'cold',
+        })
+      },
+    })
+    assert.equal(cold.pagesRead, 1)
+    assert.equal(cold.state.coverageMinNotionalUsd, 50_000)
+
+    const raised = await load({
+      cache,
+      state: cold.state,
+      events: cold.events,
+      minNotionalUsd: THRESHOLD,
+      loadPage: async () => {
+        calls += 1
+        return page([])
+      },
+    })
+    assert.equal(raised.pagesRead, 0)
+    assert.equal(raised.state.coverageMinNotionalUsd, 50_000)
+
+    // 60000 is below the threshold just drawn with (100000) but at or above the
+    // filter the covered page was fetched with (50000): the band is already in
+    // that page, so the walk keeps its cursor for free.
+    const lowered = await load({
+      cache,
+      state: raised.state,
+      events: raised.events,
+      minNotionalUsd: 60_000,
+      loadPage: async () => {
+        calls += 1
+        return page([])
+      },
+    })
+    assert.equal(lowered.pagesRead, 0)
+    assert.equal(calls, 1)
+    assert.equal(lowered.state.coverageMinNotionalUsd, 50_000)
+    assert.equal(lowered.state.cursor?.before, (T0 - 1_000) * 1000)
+    assert.deepEqual(lowered.events.map((item) => item.id), ['cold'])
   })
 
   it('keeps a live event inside a raised band across raise and lower', async () => {
@@ -942,6 +1025,53 @@ describe('liquidation event marks merge and retention', () => {
       merged.map((item) => item.id),
       ['e7', 'e8', 'e9'],
     )
+  })
+
+  it('ignores a notional filter passed to the merge options (the buffer is a superset)', () => {
+    // The old live merge took `minNotionalUsd` and dropped sub-threshold events,
+    // so `merge([], [150000], { minNotionalUsd: 250000 })` returned `[]`. The
+    // option no longer exists; the cast keeps this case compiling whether or not
+    // someone reintroduces it, and fails here if the merge starts filtering —
+    // paint (`liquidationEventMarks.ts`) is the only place the threshold narrows
+    // what is drawn.
+    const raisedFilter = 250_000
+    const raisedOptions = {
+      candleTimes: [T0, T0 + MINUTE],
+      interval: '1m' as const,
+      minNotionalUsd: raisedFilter,
+    } as MergeLiquidationEventMarkEventsOptions
+    const kept = mergeLiquidationEventMarkEvents(
+      [event(500_000, T0 + 10, 'kept-above')],
+      [event(150_000, T0 + 20, 'kept-in-band')],
+      raisedOptions,
+    )
+    assert.deepEqual(
+      kept.map((item) => item.id),
+      ['kept-above', 'kept-in-band'],
+    )
+
+    // A raise → lower cycle cannot lose it: the threshold-only prepare step keeps
+    // the covered band, and the merge is still unfiltered at the lower value.
+    const raised = prepareLiquidationEventMarksHistoryState(
+      createLiquidationEventMarksHistoryState(THRESHOLD),
+      raisedFilter,
+    )
+    assert.equal(raised.coverageMinNotionalUsd, THRESHOLD)
+    assert.ok(kept.some((item) => item.id === 'kept-in-band'))
+    const lowerOptions = {
+      ...raisedOptions,
+      minNotionalUsd: THRESHOLD,
+    } as MergeLiquidationEventMarkEventsOptions
+    const afterLower = mergeLiquidationEventMarkEvents(
+      kept,
+      [event(120_000, T0 + 30, 'late-in-band')],
+      lowerOptions,
+    )
+    assert.deepEqual(
+      afterLower.map((item) => item.id),
+      ['kept-above', 'kept-in-band', 'late-in-band'],
+    )
+    assert.deepEqual(band(afterLower).map((item) => item.id), ['kept-in-band', 'late-in-band'])
   })
 
   it('never mutates the input buffers', () => {

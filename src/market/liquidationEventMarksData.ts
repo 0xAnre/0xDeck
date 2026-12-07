@@ -566,6 +566,15 @@ export type LoadLiquidationEventMarksHistoryParams = {
   requestedOldestTimeMs: number
   limit?: number
   maxEvents?: number
+  /**
+   * Cooperative cancellation for **this** caller's walk loop: it is checked
+   * before each page and around the caller's own await, so a panel whose candle
+   * window or settings generation is gone stops issuing pages and drops the
+   * result. It deliberately never cancels the shared page request —
+   * `fetchLiquidationEventMarksHistoryPage` runs that with `signal: undefined`,
+   * because another panel may be awaiting the same page. Page-level
+   * cancellation is therefore not promised by this type.
+   */
   signal?: AbortSignal
   cache?: LiquidationEventMarksPageCache
   loadPage?: FetchLiquidationEventMarksHistoryPageParams['loadPage']
