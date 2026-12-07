@@ -15,6 +15,7 @@ import {
   formatAnchoredVwapInstanceLabel,
   type AnchoredVwapInstance,
 } from './anchoredVwapInstances.ts'
+import { PRICE_LABEL_INTEGER_FORMAT } from './priceLabelFormat.ts'
 import type { MarketCandle } from './types.ts'
 
 export type AnchoredVwapDrawingChartInstanceMap = Map<string, AnchoredVwapDrawingChartSeriesBundle>
@@ -40,7 +41,12 @@ export function reconcileAnchoredVwapDrawingChartBundles(
     const title = formatAnchoredVwapInstanceLabel(instance)
     let bundle = map.get(instance.id)
     if (!bundle) {
-      bundle = createAnchoredVwapDrawingChartSeriesBundle(chart, instance.settings, title)
+      bundle = createAnchoredVwapDrawingChartSeriesBundle(
+        chart,
+        instance.settings,
+        title,
+        PRICE_LABEL_INTEGER_FORMAT,
+      )
       map.set(instance.id, bundle)
     } else {
       applyAnchoredVwapDrawingChartPresentation(bundle, instance, title)

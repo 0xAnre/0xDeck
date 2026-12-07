@@ -341,6 +341,9 @@ describe('createRsiChartPane', () => {
 
     assert.equal(harness.createdSeriesOptions().color, DEFAULT_IN_BAND_COLOR)
     assert.equal(harness.createdSeriesOptions().color, 'rgba(212, 212, 212, 0.6)')
+    // The integer BTC-perp price format is per series on the candle scale; the
+    // RSI value scale keeps its own default formatting.
+    assert.equal('priceFormat' in harness.createdSeriesOptions(), false)
     assert.equal(bundle.lineColor, MARKET_STYLE_DEFAULTS.primaryLine.color)
     assert.equal(bundle.lineOpacityPercent, MARKET_STYLE_DEFAULTS.primaryLine.opacityPercent)
     assert.equal(RSI_NEUTRAL_BAND_LINE_OPACITY_PERCENT, 60)
