@@ -2,6 +2,8 @@ import {
   LineSeries,
   type IChartApi,
   type ISeriesApi,
+  type DeepPartial,
+  type PriceFormat,
   type UTCTimestamp,
 } from 'lightweight-charts'
 import {
@@ -121,6 +123,8 @@ export function createAnchoredVwapDrawingChartSeriesBundle(
   chart: IChartApi,
   settings: AnchoredVwapDrawingSettings,
   title: string,
+  /** Price label format for the centre's last-value plate (BTC-perp passes integers). */
+  priceFormat?: DeepPartial<PriceFormat>,
 ): AnchoredVwapDrawingChartSeriesBundle {
   // Overlays belong to the candle pane, which is not pane 0 when the
   // aggregated-liquidations pane sits above the candles.
@@ -135,6 +139,7 @@ export function createAnchoredVwapDrawingChartSeriesBundle(
     pointMarkersVisible: false,
     title,
     visible: false,
+    ...(priceFormat ? { priceFormat } : {}),
   }, paneIndex)
 
   const bands = {} as Record<AnchoredVwapDrawingBandSeriesKey, ISeriesApi<'Line'>>

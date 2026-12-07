@@ -10,6 +10,7 @@ import {
 } from './rollingVwapChartInstances.ts'
 import { createRollingVwapInstance } from './rollingVwapInstances.ts'
 import { createDefaultRollingVwapSettings } from './rollingVwapSettings.ts'
+import { PRICE_LABEL_INTEGER_FORMAT } from './priceLabelFormat.ts'
 import type { MarketCandle } from './types.ts'
 
 function candle(overrides: Partial<MarketCandle> = {}): MarketCandle {
@@ -125,6 +126,9 @@ describe('applyRollingVwapInstanceSettingsToChart', () => {
     assert.equal(counters.add, addsBefore)
     const center = chartBundle.center as unknown as FakeSeries
     assert.equal(center.options.lineWidth, 2)
+    // The BTC-perp reconciler creates the centre with integer price labels, so
+    // its last-value plate matches the integer candle axis.
+    assert.equal(center.options.priceFormat, PRICE_LABEL_INTEGER_FORMAT)
     assert.equal(chartBundle.bands.getStyle().outlines.upper1.widthPx, 2)
     assert.equal(chartBundle.bands.getStyle().outlines.lower2.widthPx, 3)
     assert.equal(chartBundle.bands.getStyle().outlines.upper3.widthPx, 4)

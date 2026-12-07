@@ -139,6 +139,7 @@ function createHarness({
     autoScale?: boolean
   }> = []
   const addSeriesPaneIndexes: number[] = []
+  const seriesOptions: Record<string, unknown>[] = []
   // Price-scale state the overlay reads: `null` models a scale that never
   // received a visible-bar window (no range at all).
   const scaleState: {
@@ -226,9 +227,10 @@ function createHarness({
   }
 
   const chart = {
-    addSeries: (_type: unknown, _options: unknown, paneIndex: number) => {
+    addSeries: (_type: unknown, options: Record<string, unknown> | undefined, paneIndex: number) => {
       addSeriesCount += 1
       addSeriesPaneIndexes.push(paneIndex)
+      seriesOptions.push(options ?? {})
       if (addSeriesJoinsCandlePane) {
         seriesPane = candlePane
         return series
@@ -276,6 +278,7 @@ function createHarness({
     otherPane,
     paneEvents,
     addSeriesPaneIndexes,
+    seriesOptions,
     scaleState,
     template,
     priceToCoordinate,
@@ -457,6 +460,19 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
       resolveChartPaneRolePane(harness.chart as never, 'aggregated-liquidations'),
       null,
     )
+  })
+
+  it('keeps its volume price format on its own pane scale', () => {
+    const harness = createHarness()
+    const overlay = createAggregatedLiquidationsChartOverlay(
+      harness.chart as never,
+      'bottom',
+      paneLabel,
+    )
+    // The candle pane's integer price labels are per series; this pane keeps
+    // the library volume/abbreviated formatting.
+    assert.deepEqual(harness.seriesOptions.at(-1)?.priceFormat, { type: 'volume' })
+    overlay.dispose()
   })
 
   it('re-attaches the data once when the pane price scale has no range', () => {

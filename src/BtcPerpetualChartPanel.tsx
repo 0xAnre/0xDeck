@@ -28,6 +28,7 @@ import {
 } from '@/market/candleColors'
 import { useCandleColors } from '@/market/useCandleColors'
 import { btcPerpetualCurrentPriceLineOptions } from '@/market/btcPerpetualCurrentPriceLineOptions'
+import { PRICE_LABEL_INTEGER_FORMAT } from '@/market/priceLabelFormat'
 import {
   countPrependedCandles,
   fetchBtcPerpKlinesForContextLevel,
@@ -1323,7 +1324,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     const candleSeries = seriesRef.current?.candle
     const container = containerRef.current
     if (!candleSeries || !container) return
-    candleSeries.applyOptions(candleCandlestickSeriesOptions(candleColors))
+    candleSeries.applyOptions({
+      ...candleCandlestickSeriesOptions(candleColors),
+      priceFormat: PRICE_LABEL_INTEGER_FORMAT,
+    })
     publishCandleSeriesColorOptions(container, candleSeries)
   }, [candleColors, chartReady])
 
@@ -4459,6 +4463,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       const candleSeries = chart.addSeries(CandlestickSeries, {
         ...candleCandlestickSeriesOptions(candleColorsRef.current),
         ...btcPerpetualCurrentPriceLineOptions(colors.text),
+        priceFormat: PRICE_LABEL_INTEGER_FORMAT,
       })
       publishCandleSeriesColorOptions(container, candleSeries)
       registerCandleChartSeries(chart, candleSeries)

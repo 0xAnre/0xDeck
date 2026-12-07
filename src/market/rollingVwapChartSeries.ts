@@ -1,4 +1,11 @@
-import { LineSeries, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts'
+import {
+  LineSeries,
+  type IChartApi,
+  type ISeriesApi,
+  type DeepPartial,
+  type PriceFormat,
+  type UTCTimestamp,
+} from 'lightweight-charts'
 import {
   rollingVwapSettingsTimeframeCompatibility,
   rollingVwapTimeframeCompatibilityReason,
@@ -190,6 +197,8 @@ export function createRollingVwapChartSeriesBundle(
     lineColor?: string
     lineOpacity?: number
     lineStyle?: RollingVwapLineStyle
+    /** Price label format for the centre's last-value plate (BTC-perp passes integers). */
+    priceFormat?: DeepPartial<PriceFormat>
   },
 ): RollingVwapChartSeriesBundle {
   const lineWidth = options?.lineWidth ?? DEFAULT_ROLLING_VWAP_LINE_WIDTH
@@ -207,6 +216,7 @@ export function createRollingVwapChartSeriesBundle(
       }),
       title: options?.title ?? '',
       visible: false,
+      ...(options?.priceFormat ? { priceFormat: options.priceFormat } : {}),
     },
     paneIndex,
   )

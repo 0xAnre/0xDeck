@@ -17,6 +17,7 @@ import {
   rollingVwapInstancePeriodLabel,
   type RollingVwapInstance,
 } from './rollingVwapInstances.ts'
+import { PRICE_LABEL_INTEGER_FORMAT } from './priceLabelFormat.ts'
 import type { CandleInterval, MarketCandle } from './types.ts'
 
 export type RollingVwapChartInstanceMap = Map<string, RollingVwapChartSeriesBundle>
@@ -55,6 +56,7 @@ export function reconcileRollingVwapChartBundles(
         lineColor: instance.settings.lineColor,
         lineOpacity: instance.settings.lineOpacity,
         lineStyle: instance.settings.lineStyle,
+        priceFormat: PRICE_LABEL_INTEGER_FORMAT,
       })
       map.set(instance.id, bundle)
     } else {
