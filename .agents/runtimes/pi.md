@@ -2,7 +2,7 @@
 
 This is a **runtime-specific** deployment guide for the agent-agnostic [workflow](../WORKFLOW.md) and [role contracts](../roles/). Pi is one possible runtime; shared role definitions **must not** depend on it.
 
-> **Current state (Issue #333, Issue #339): the Mac is the development machine and the VPS is production-only.** Orchestrator and Reviewer work in the canonical checkout `/Users/0xanrelins/0xdeck` on the Mac; Coder work runs in five slot worktrees `/Users/0xanrelins/0xdeck-slots/slot-1` … `slot-5`, one per slot (see [Five Coder slots](#five-coder-slots-on-the-mac-issue-339)). The VPS build/test worktrees and the `deck-role` launcher described further down are **retired**; see [The Mac is the development machine](#the-mac-is-the-development-machine-issue-333) and [Deployment](hostinger-pargali.md#production-publish-authorized-automatic). Deploy/rollback: [docs/DEPLOY.md](../../docs/DEPLOY.md).
+> **Current state (Issue #333, Issue #339): the Mac is the development machine and the VPS is production-only.** The Orchestrator works in the canonical checkout `/Users/0xanrelins/0xdeck` on the Mac; the Reviewer works there by default or in a read-only detached review worktree (step 4); Coder work runs in five slot worktrees `/Users/0xanrelins/0xdeck-slots/slot-1` … `slot-5`, one per slot (see [Five Coder slots](#five-coder-slots-on-the-mac-issue-339)). The VPS build/test worktrees and the `deck-role` launcher described further down are **retired**; see [The Mac is the development machine](#the-mac-is-the-development-machine-issue-333) and [Deployment](hostinger-pargali.md#production-publish-authorized-automatic). Deploy/rollback: [docs/DEPLOY.md](../../docs/DEPLOY.md).
 
 > This document does not configure the user's Mac by itself. Its sample paths must be checked against the actual machine. Do not treat deployment examples as permissions to edit user machines, merge PRs or trigger agents.
 
@@ -108,20 +108,29 @@ Assignment stays owned by [WORKFLOW.md](../WORKFLOW.md) and
 [roles/orchestrator.md](../roles/orchestrator.md), and the shared workflow assumes
 no fixed slot count; this adapter records only the Mac mechanics.
 
-1. **Preflight the slot (read-only).** A slot is **free only when both hold: no
-   open PR came from it, and it holds no task branch ahead of `origin/main`.** The
-   six checks below turn that definition into values, and each has exactly one pass
-   value; a slot is assignable only when every row matches it. Any other value is a
-   stop condition, never a cleanup target.
+1. **Preflight the slot (mutates no checkout).** A slot is **free only when both
+   hold: no open PR came from it, and it holds no task branch ahead of
+   `origin/main`.** The six checks below turn that definition into values, and each
+   has exactly one pass value; a slot is assignable only when every row matches it.
+   Any other value is a stop condition, never a cleanup target. Being **behind**
+   `origin/main` is not a failure: the release sequence (step 5) fast-forwards it.
 
-   | # | Check (Orchestrator, read-only; `slot=/Users/0xanrelins/0xdeck-slots/slot-<n>`) | Pass value |
+   | # | Check (Orchestrator; mutates no checkout; `slot=/Users/0xanrelins/0xdeck-slots/slot-<n>`) | Pass value |
    | --- | --- | --- |
    | 1 | `git -C "$slot" status --porcelain` | empty output |
    | 2 | `git -C "$slot" fetch origin`, then `git -C "$slot" rev-parse --abbrev-ref HEAD` | exactly `team/wt<n>` |
-   | 3 | `git -C "$slot" rev-list --left-right --count origin/main...HEAD` | two zeros separated by one tab: `0<TAB>0` |
-   | 4 | for every task branch `<b>` the assignment record lists for this slot: `git -C "$slot" rev-list --left-right --count origin/main...<b>` | `0<TAB>0`, or `unknown revision` (the branch was deleted after its merge) |
+   | 3 | `git -C "$slot" rev-list --count origin/main..HEAD` | `0` — nothing ahead of `origin/main`; behind is fine |
+   | 4 | for every task branch `<b>` the assignment record lists for this slot: `git -C "$slot" rev-list --count origin/main..<b>` | `0`, or `unknown revision` (the branch was deleted after its merge) |
    | 5 | `gh pr list --state open --json number,headRefName` | no entry whose `headRefName` is a branch the record attributes to this slot |
    | 6 | `gh pr list --state open --head <new-task-branch> --json number` | `[]` |
+
+   Row 2's `fetch` is the only write in this preflight: it updates the shared
+   repository's remote-tracking refs (`refs/remotes/origin/*`) and `FETCH_HEAD`,
+   never a branch or a worktree. Rows 3 and 4 count one direction only —
+   `origin/main..HEAD` asks whether the slot holds commits `origin/main` lacks, which
+   is the *free* definition. The symmetric `--left-right` form would also count the
+   commits the slot merely lacks, and would therefore refuse an idle slot after any
+   other merge.
 
    The assignment record is the Orchestrator's own slot → Issue → branch → PR list,
    and it is the only place the slot↔branch relationship exists: the five worktrees
@@ -206,10 +215,11 @@ no fixed slot count; this adapter records only the Mac mechanics.
 - The definitions set no `cwd:` key. The installed parser resolves each of
   `coder-1` … `coder-5` with **no `cwd`** — the field is absent (`undefined`), not an
   empty or `null` value — and the launch plan starts a definition without `cwd` in
-  the **parent's** working directory (`src/launch/runtime-paths.ts:43`: `rawCwd …
-  ?? null` → `effectiveCwd = null`; `src/launch/background.ts:150`: `cwd:
-  launch.forcedCwd ?? prepared.runtimePaths.effectiveCwd ?? ctx.cwd`, i.e. the
-  parent's directory when neither the definition nor the launch sets one).
+  the **parent's** working directory (`src/launch/runtime-paths.ts:41-43`:
+  `rawCwd = params.cwd ?? agentDefs?.cwd ?? null` → `effectiveCwd = rawCwd ? … :
+  null`; `src/launch/background.ts:150`: `cwd: launch.forcedCwd ??
+  prepared.runtimePaths.effectiveCwd ?? ctx.cwd`, i.e. the parent's directory when
+  neither the definition nor the launch sets one).
   Resolving the launch plan for the five slot definitions with the canonical checkout
   as parent yields `effectiveCwd = null` and `targetCwdForSession =
   /Users/0xanrelins/0xdeck` for every slot. The worktree binding is therefore
@@ -221,7 +231,7 @@ no fixed slot count; this adapter records only the Mac mechanics.
   [launch smoke
   check](#launch-smoke-check-launcher-working-directory-and-role-loading) has passed
   for it.
-- `cwd` **is** supported (`README.md:167`; `src/launch/runtime-paths.ts:43`), so
+- `cwd` **is** supported (`README.md:167`; `src/launch/runtime-paths.ts:41`), so
   adding `cwd: /Users/0xanrelins/0xdeck-slots/slot-<n>` to each definition would make
   the binding mechanical. That is a runtime-config change to five files and is **not**
   applied by this document; until it is, do not describe the slot binding as enforced
@@ -249,7 +259,7 @@ preflight refuses it instead of this document describing it as a fixture.
 | Role loading without a launch | package parser `getEffectiveAgentDefinitions()` | eight entries in the default parse: `coder-1` … `coder-5`, `reviewer`, `principal-engineer`, `extension-loader`; the five slot Coders resolve to `model: opencode-go/deepseek-v4.1-flash`, `thinking: max`, `allowModelOverride: false`, `mode: background`, `sessionMode: standalone`, `tools: read,bash,edit,write` |
 | The pre-slot `coder` definition stays unroutable | default parse vs `{ includeDisabled: true }` | absent from the default parse; present as `enabled: false` among nine entries |
 | GitHub auth | `gh auth status` | `✓ Logged in to github.com account 0xAnre` with `repo` + `workflow` scopes; never reproduce the token |
-| Launcher working directory and per-slot role loading | [launch smoke check](#launch-smoke-check-launcher-working-directory-and-role-loading), one run per slot | the slot's own path, `team/wt<n>`, an unchanged HEAD and a clean tree — **not yet run** for any slot |
+| Launcher working directory and per-slot role loading | [launch smoke check](#launch-smoke-check-launcher-working-directory-and-role-loading), one run per slot | the spawn directory recorded, then the slot's own path; the branch, HEAD and tree recorded in step 1 unchanged — **not yet run** for any slot |
 
 Applied state, recorded 2026-12-07 (read-only except the one runtime edit named
 below):
@@ -275,41 +285,70 @@ below):
 
 ### Launch smoke check (launcher working directory and role loading)
 
-This is the check that proves a registered slot runs in its own worktree and loads
-its role contracts. It is non-mutating: one read-only launch per slot, run by the
-Orchestrator before the first assignment to that slot.
+This is the check that proves a registered slot's child loads its role contracts,
+keeps every command in its own worktree after the opening `cd`, and records the
+directory the launcher actually spawned it in. It is non-mutating: one read-only
+launch per slot, run by the Orchestrator at provisioning time before the first
+assignment. A later re-run on a busy slot is allowed and compares against step 1's
+snapshot instead of requiring an idle slot. The probe's first command is
+deliberately unprefixed: for this one run it overrides the Coder's standing
+`cd <slot> &&` rule, so the spawn directory is observable.
 
-1. Record the expected state: `git -C "$slot" rev-parse HEAD` and
-   `git -C "$slot" status --porcelain` (must be empty).
+1. Record the expected state, slot and canonical checkout together:
+
+   ```sh
+   git -C "$slot" rev-parse --abbrev-ref HEAD
+   git -C "$slot" rev-parse HEAD
+   git -C "$slot" status --porcelain        # empty for an idle slot
+   git -C /Users/0xanrelins/0xdeck rev-parse HEAD
+   git -C /Users/0xanrelins/0xdeck status --porcelain
+   ```
+
+   The canonical tree may hold Orchestrator work; its exact output is recorded, not
+   required to be empty.
 2. Launch the slot definition `coder-<n>` through the delegation path (step 3) with
    this task and nothing else:
 
    ```text
    Do not modify, create or delete any file; do not commit, push, comment, open or
-   close anything; do not start a task. Run exactly these four commands and paste
-   their exact output:
+   close anything; do not start a task. Run exactly these commands in this order and
+   paste their exact output. The first `pwd` must run before any `cd` and before you
+   read any file:
      pwd
-     git rev-parse --abbrev-ref HEAD
-     git rev-parse HEAD
-     git status --porcelain
+     cd /Users/0xanrelins/0xdeck-slots/slot-<n> && pwd
+     git -C /Users/0xanrelins/0xdeck-slots/slot-<n> rev-parse --abbrev-ref HEAD
+     git -C /Users/0xanrelins/0xdeck-slots/slot-<n> rev-parse HEAD
+     git -C /Users/0xanrelins/0xdeck-slots/slot-<n> status --porcelain
    Then name the role contract file you read and its absolute path.
    Print SMOKE-DONE.
    ```
 
-3. Pass values: `pwd` is `/Users/0xanrelins/0xdeck-slots/slot-<n>`; the branch is
-   `team/wt<n>`; HEAD equals the SHA from step 1; the `git status --porcelain` output
-   is empty; the contract is named as
-   `/Users/0xanrelins/0xdeck/.agents/roles/coder.md`.
-4. After the launch: `git -C "$slot" status --porcelain` is still empty and HEAD is
-   unchanged. Anything else means the smoke run wrote to the checkout — stop and
-   report.
-5. Fail the slot if any pass value differs — in particular `pwd` =
-   `/Users/0xanrelins/0xdeck` or another slot's path, a branch other than
-   `team/wt<n>`, a moved HEAD, a dirty tree, a missing or different contract, or a
-   child that waits for input instead of finishing. Report the failing check and do
-   not assign the slot; do not "fix" it by hand, reset it or re-launch it as a trial.
-   A bare `pi -p` run is **not** this check: it does not resolve
-   `~/.pi/agent/agents/*.md` and proves nothing about `coder-<n>`.
+3. Pass values:
+   - The **first** `pwd` is the launcher's spawn directory and is recorded as
+     evidence, not corrected: with no `cwd` in the definitions it is expected to be
+     `/Users/0xanrelins/0xdeck` (the parent's directory documented above); a runtime
+     that binds the definition would print the slot path. Any other value — another
+     slot's path or an unrelated directory — fails.
+   - The **second** `pwd`, after the `cd`, is
+     `/Users/0xanrelins/0xdeck-slots/slot-<n>`: the prompt-enforced binding works.
+   - The branch, HEAD and `git status --porcelain` output equal the values recorded
+     in step 1 — for an idle slot `team/wt<n>`, its HEAD and an empty tree; for a
+     busy slot its assigned task branch and its own pre-existing state, unchanged.
+   - The contract is named as
+     `/Users/0xanrelins/0xdeck/.agents/roles/coder.md`.
+4. After the launch, re-check **both** checkouts against step 1: the slot's HEAD and
+   `status --porcelain` are unchanged, and the canonical checkout's HEAD and
+   `status --porcelain` are unchanged. A pre-`cd` write lands in the canonical
+   checkout, not the slot, so the canonical check is the one that catches it.
+   Anything else means the smoke run wrote to a checkout — stop and report.
+5. Fail the slot if any pass value differs — in particular the first `pwd` is
+   another slot's path or an unrelated directory, the second `pwd` is not the slot,
+   the branch/HEAD/tree differ from step 1, the canonical HEAD or tree moved, the
+   contract is missing or different, or the child waits for input instead of
+   finishing. Report the failing check and do not assign the slot; do not "fix" it
+   by hand, reset it or re-launch it as a trial. A bare `pi -p` run is **not** this
+   check: it does not resolve `~/.pi/agent/agents/*.md` and proves nothing about
+   `coder-<n>`.
 
 Status: **not run for any slot.** Only the Orchestrator can run it, and the slot
 definitions deny the subagent tools by design. The Issue's launcher-verification
