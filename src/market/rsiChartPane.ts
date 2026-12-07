@@ -132,6 +132,11 @@ export type RsiChartPaneBundle = {
   renderContext?: RsiNeutralBandRenderContext
 }
 
+function rsiLevelColor(): string {
+  const level = MARKET_STYLE_DEFAULTS.secondaryLine
+  return marketStyleColorWithOpacity(level.color, level.opacityPercent)
+}
+
 /** Semantic threshold color folded with the fixed fill opacity. */
 function rsiThresholdFillColor(
   color: string,
@@ -208,19 +213,13 @@ function createLevelPriceLines(
   series: ISeriesApi<'Line'>,
   settings: RsiSettings,
 ): RsiLevelPriceLines {
-  // Each level line takes the same fixed semantic colour as its wash and its
-  // out-of-band line points: green overbought, red oversold.
+  // Level lines are neutral palette-secondary chrome: one shared gray for both
+  // sides. Only the washes and the out-of-band line points carry the semantic
+  // threshold pair (green overbought, red oversold).
+  const color = rsiLevelColor()
   return {
-    overbought: createLevelPriceLine(
-      series,
-      settings.overbought,
-      RSI_OVERBOUGHT_LINE_COLOR,
-    ),
-    oversold: createLevelPriceLine(
-      series,
-      settings.oversold,
-      RSI_OVERSOLD_LINE_COLOR,
-    ),
+    overbought: createLevelPriceLine(series, settings.overbought, color),
+    oversold: createLevelPriceLine(series, settings.oversold, color),
   }
 }
 
