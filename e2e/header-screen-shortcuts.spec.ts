@@ -50,6 +50,16 @@ async function expectTooltip(page: Page, expected: string): Promise<void> {
   await expect(page.getByRole('tooltip', { name: expected, exact: true })).toBeVisible()
 }
 
+/**
+ * Radix keeps a dismissed tooltip's content mounted through its exit animation,
+ * and a reopen inside that window is closed again by the exiting content's own
+ * `tooltip.open` listener. The hover probe therefore starts from the settled
+ * "no tooltip" state the app renders once the dismissal has finished.
+ */
+async function expectTooltipDismissed(page: Page): Promise<void> {
+  await expect(page.getByRole('tooltip')).toHaveCount(0)
+}
+
 test('compact header controls expose names, tooltips, active state, and retained triggers', async ({
   page,
 }) => {
@@ -65,6 +75,7 @@ test('compact header controls expose names, tooltips, active state, and retained
     await button.focus()
     await expectTooltip(page, `Go to Screen ${screenNumber}`)
     await button.evaluate((element) => element.blur())
+    await expectTooltipDismissed(page)
     await page.mouse.move(0, 0)
     await button.hover()
     await expectTooltip(page, `Go to Screen ${screenNumber}`)
@@ -94,6 +105,7 @@ test('compact header controls expose names, tooltips, active state, and retained
     await button.focus()
     await expectTooltip(page, tooltip)
     await button.evaluate((element) => element.blur())
+    await expectTooltipDismissed(page)
     await page.mouse.move(0, 0)
     await button.hover()
     await expectTooltip(page, tooltip)

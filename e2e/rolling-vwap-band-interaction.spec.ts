@@ -9,6 +9,8 @@ import { expect, test, type Page } from '@playwright/test'
  * rows and settings persistence across reload — all through the normal app
  * shell. The Rolling instance is seeded with distinctive band colors so the
  * pixel scan cannot confuse a band with candles, markers or another series.
+ * The click target is also chosen clear of the native centre line, because the
+ * shared hit test probes that line before the band primitive.
  */
 
 const WORKSPACE_STORAGE_KEY = '0xdeck-workspace'
@@ -18,6 +20,17 @@ const PANEL_ID = 'btc-perpetual-chart-e2e'
 const BAND_RED = '#FF0000'
 const BAND_GREEN = '#00FF00'
 const BAND_BLUE = '#0000FF'
+/** Seeded native centre-line colour, used to keep a band click out of its hit radius. */
+const CENTER_LINE = '#111111'
+/** The shared overlay hit radius (`DEFAULT_HIT_RADIUS_PX` in `chartObjectSeriesLineHit`). */
+const OVERLAY_HIT_RADIUS_PX = 6
+/**
+ * `chartObjectSettingsHitTest` resolves the native centre line first and the
+ * band primitive second, so a click within the shared hit radius of the centre
+ * line selects the centre, never the band. A band pixel is only a valid click
+ * target when this much room separates it from the centre line.
+ */
+const CENTER_LINE_CLEARANCE_PX = OVERLAY_HIT_RADIUS_PX + 4
 
 type StoredInstance = {
   id: string
@@ -48,7 +61,7 @@ function instance(
       fillColor: '#A3A3A3',
       fillOpacity: 0,
       lineWidth: 1,
-      lineColor: '#111111',
+      lineColor: CENTER_LINE,
       lineOpacity: 100,
       lineStyle: 'solid',
     },
@@ -95,46 +108,74 @@ function settingsDialog(page: Page) {
 
 type BandPixel = { cssX: number; cssY: number; bitmapX: number; bitmapY: number }
 
-/** Finds the top-most core pixel of a band line by its exact RGB color. */
-async function findBandPixel(page: Page, hex: string): Promise<BandPixel> {
+/**
+ * Finds the top-most core pixel of a band line by its exact RGB color.
+ *
+ * With `clearOfCenterLine`, a pixel that has centre-line ink within
+ * `CENTER_LINE_CLEARANCE_PX` in its own column is skipped: a click there would
+ * resolve the native centre line, which the shared hit test probes first.
+ */
+async function findBandPixel(
+  page: Page,
+  hex: string,
+  clearOfCenterLine = false,
+): Promise<BandPixel> {
   const rgb = [
     Number.parseInt(hex.slice(1, 3), 16),
     Number.parseInt(hex.slice(3, 5), 16),
     Number.parseInt(hex.slice(5, 7), 16),
   ]
-  return page.evaluate((target) => {
-    const container = document.querySelector('[data-testid="btc-perp-chart"]')
-    if (!(container instanceof HTMLElement)) throw new Error('chart container missing')
-    const composed = document.createElement('canvas')
-    composed.width = container.clientWidth
-    composed.height = container.clientHeight
-    const context = composed.getContext('2d')
-    if (!context) throw new Error('2d context missing')
-    context.fillStyle = '#FDF6E3'
-    context.fillRect(0, 0, composed.width, composed.height)
-    const containerRect = container.getBoundingClientRect()
-    for (const canvas of container.querySelectorAll('canvas')) {
-      const rect = canvas.getBoundingClientRect()
-      context.drawImage(
-        canvas,
-        Math.round(rect.left - containerRect.left),
-        Math.round(rect.top - containerRect.top),
-        Math.round(rect.width),
-        Math.round(rect.height),
-      )
-    }
-    const data = context.getImageData(0, 0, composed.width, composed.height).data
-    // Scan downwards from the top: the first hit is the upper band line, which
-    // is farthest from the native centre line and cannot be confused with a
-    // centre-line selection (the centre hit deliberately wins when it is near).
-    for (let y = 0; y < Math.floor(composed.height * 0.85); y += 1) {
-      for (let x = Math.floor(composed.width * 0.1); x < Math.floor(composed.width * 0.75); x += 1) {
+  const centerRgb = [
+    Number.parseInt(CENTER_LINE.slice(1, 3), 16),
+    Number.parseInt(CENTER_LINE.slice(3, 5), 16),
+    Number.parseInt(CENTER_LINE.slice(5, 7), 16),
+  ]
+  return page.evaluate(
+    ({ target, center, clearance }) => {
+      const container = document.querySelector('[data-testid="btc-perp-chart"]')
+      if (!(container instanceof HTMLElement)) throw new Error('chart container missing')
+      const composed = document.createElement('canvas')
+      composed.width = container.clientWidth
+      composed.height = container.clientHeight
+      const context = composed.getContext('2d')
+      if (!context) throw new Error('2d context missing')
+      context.fillStyle = '#FDF6E3'
+      context.fillRect(0, 0, composed.width, composed.height)
+      const containerRect = container.getBoundingClientRect()
+      for (const canvas of container.querySelectorAll('canvas')) {
+        const rect = canvas.getBoundingClientRect()
+        context.drawImage(
+          canvas,
+          Math.round(rect.left - containerRect.left),
+          Math.round(rect.top - containerRect.top),
+          Math.round(rect.width),
+          Math.round(rect.height),
+        )
+      }
+      const data = context.getImageData(0, 0, composed.width, composed.height).data
+      const matches = (x: number, y: number, color: readonly number[]) => {
         const index = (y * composed.width + x) * 4
-        if (
-          Math.abs(data[index] - target[0]) <= 2 &&
-          Math.abs(data[index + 1] - target[1]) <= 2 &&
-          Math.abs(data[index + 2] - target[2]) <= 2
-        ) {
+        return (
+          Math.abs(data[index] - color[0]) <= 2 &&
+          Math.abs(data[index + 1] - color[1]) <= 2 &&
+          Math.abs(data[index + 2] - color[2]) <= 2
+        )
+      }
+      const hasCenterInkNear = (x: number, y: number) => {
+        for (let offset = -clearance; offset <= clearance; offset += 1) {
+          const row = y + offset
+          if (row < 0 || row >= composed.height) continue
+          if (matches(x, row, center)) return true
+        }
+        return false
+      }
+      // Scan downwards from the top. Without the clearance requirement the first
+      // hit is the upper band line; with it, the scan keeps looking for a band
+      // pixel the centre line cannot own.
+      for (let y = 0; y < Math.floor(composed.height * 0.85); y += 1) {
+        for (let x = Math.floor(composed.width * 0.1); x < Math.floor(composed.width * 0.75); x += 1) {
+          if (!matches(x, y, target)) continue
+          if (clearance > 0 && hasCenterInkNear(x, y)) continue
           const rect = container.getBoundingClientRect()
           return {
             cssX: rect.left + x,
@@ -144,17 +185,26 @@ async function findBandPixel(page: Page, hex: string): Promise<BandPixel> {
           }
         }
       }
-    }
-    throw new Error(`band color ${target.join(',')} not found`)
-  }, rgb)
+      throw new Error(
+        clearance > 0
+          ? `band color ${target.join(',')} has no pixel clear of the centre line`
+          : `band color ${target.join(',')} not found`,
+      )
+    },
+    { target: rgb, center: centerRgb, clearance: clearOfCenterLine ? CENTER_LINE_CLEARANCE_PX : 0 },
+  )
 }
 
-async function waitForBandPixel(page: Page, hex: string, timeout = 45_000): Promise<BandPixel> {
+async function waitForBandPixel(
+  page: Page,
+  hex: string,
+  { clearOfCenterLine = false, timeout = 45_000 }: { clearOfCenterLine?: boolean; timeout?: number } = {},
+): Promise<BandPixel> {
   await expect
     .poll(
       async () => {
         try {
-          return (await findBandPixel(page, hex)).bitmapX
+          return (await findBandPixel(page, hex, clearOfCenterLine)).bitmapX
         } catch {
           return null
         }
@@ -162,7 +212,7 @@ async function waitForBandPixel(page: Page, hex: string, timeout = 45_000): Prom
       { timeout },
     )
     .not.toBeNull()
-  return findBandPixel(page, hex)
+  return findBandPixel(page, hex, clearOfCenterLine)
 }
 
 /**
@@ -260,6 +310,69 @@ async function pixelCount(page: Page, hex: string): Promise<number> {
   }, rgb)
 }
 
+type PanePoint = { cssX: number; cssY: number }
+
+/**
+ * A press point inside the candle pane that no chart object can resolve: a
+ * plain background pixel with nothing painted within the shared overlay hit
+ * radius around it. The "press elsewhere" dismissal probes must not re-select
+ * the object they are dismissing.
+ */
+async function findEmptyPanePoint(page: Page): Promise<PanePoint> {
+  return page.evaluate(() => {
+    const container = document.querySelector('[data-testid="btc-perp-chart"]')
+    if (!(container instanceof HTMLElement)) throw new Error('chart container missing')
+    const composed = document.createElement('canvas')
+    composed.width = container.clientWidth
+    composed.height = container.clientHeight
+    const context = composed.getContext('2d')
+    if (!context) throw new Error('2d context missing')
+    context.fillStyle = '#FDF6E3'
+    context.fillRect(0, 0, composed.width, composed.height)
+    const containerRect = container.getBoundingClientRect()
+    const layers = Array.from(container.querySelectorAll('canvas')).map((canvas) => {
+      const rect = canvas.getBoundingClientRect()
+      return {
+        canvas,
+        left: Math.round(rect.left - containerRect.left),
+        top: Math.round(rect.top - containerRect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      }
+    })
+    for (const layer of layers) {
+      context.drawImage(layer.canvas, layer.left, layer.top, layer.width, layer.height)
+    }
+    // The candle pane is the widest layer and the tallest one (the time scale is short).
+    const paneBox = layers
+      .filter((layer) => layer.width >= composed.width * 0.5)
+      .sort((first, second) => second.height - first.height)[0]
+    if (paneBox === undefined) throw new Error('candle pane missing')
+    const data = context.getImageData(0, 0, composed.width, composed.height).data
+    const isBackground = (x: number, y: number) => {
+      const index = (y * composed.width + x) * 4
+      return data[index] === 253 && data[index + 1] === 246 && data[index + 2] === 227
+    }
+    // Twice the shared hit radius, so no object can own a click here.
+    const clearance = 12
+    for (let y = paneBox.top + clearance; y < paneBox.top + paneBox.height - clearance; y += 2) {
+      for (let x = paneBox.left + clearance; x < paneBox.left + paneBox.width * 0.4; x += 2) {
+        let clear = true
+        for (let offset = -clearance; offset <= clearance; offset += 1) {
+          if (!isBackground(x, y + offset)) {
+            clear = false
+            break
+          }
+        }
+        if (clear) {
+          return { cssX: containerRect.left + x, cssY: containerRect.top + y }
+        }
+      }
+    }
+    throw new Error('no empty pane point')
+  })
+}
+
 async function openIndicators(page: Page): Promise<void> {
   await indicatorsTrigger(page).click()
   await expect(page.getByRole('button', { name: 'Add Rolling VWAP' })).toBeVisible()
@@ -284,11 +397,17 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     page,
   }) => {
     test.setTimeout(120_000)
-    await seedWorkspace(page, [instance('rv-1', { band1: BAND_RED, band2: BAND_GREEN, band3: BAND_BLUE })])
+    // 2σ keeps the red pair off the native centre line on the live price scale:
+    // the centre line is hit-tested first, so a band click must land outside its
+    // hit radius (see CENTER_LINE_CLEARANCE_PX).
+    await seedWorkspace(
+      page,
+      [instance('rv-1', { band1: BAND_RED, band2: BAND_GREEN, band3: BAND_BLUE }, [2, 0, 0])],
+    )
     await page.goto('/')
     await expect(indicatorsTrigger(page)).toBeVisible()
 
-    const redPixel = await waitForBandPixel(page, BAND_RED)
+    const redPixel = await waitForBandPixel(page, BAND_RED, { clearOfCenterLine: true })
     expect(await pixelCount(page, BAND_RED)).toBeGreaterThan(0)
     const bareInk = await bandColumnInk(page, redPixel, BAND_RED)
 
@@ -308,9 +427,8 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     await page.mouse.click(redPixel.cssX, redPixel.cssY)
     await page.waitForTimeout(250)
     expect(await bandColumnInk(page, redPixel, BAND_RED)).toBeGreaterThan(bareInk + 2)
-    const chartBox = await page.locator('[data-testid="btc-perp-chart"]').boundingBox()
-    if (!chartBox) throw new Error('chart box missing')
-    await page.mouse.click(chartBox.x + 12, chartBox.y + 20)
+    const outsidePress = await findEmptyPanePoint(page)
+    await page.mouse.click(outsidePress.cssX, outsidePress.cssY)
     await page.waitForTimeout(250)
     expect(await bandColumnInk(page, redPixel, BAND_RED)).toBeLessThanOrEqual(bareInk + 1)
     await expect(settingsDialog(page)).toHaveCount(0)
@@ -324,9 +442,8 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     // Closing the dialog is not a deselect: the object stays selected until a
     // press elsewhere on the pane.
     expect(await bandColumnInk(page, redPixel, BAND_RED)).toBeGreaterThan(bareInk + 2)
-    const emptyBox = await page.locator('[data-testid="btc-perp-chart"]').boundingBox()
-    if (!emptyBox) throw new Error('chart box missing')
-    await page.mouse.click(emptyBox.x + 12, emptyBox.y + 20)
+    const emptyPoint = await findEmptyPanePoint(page)
+    await page.mouse.click(emptyPoint.cssX, emptyPoint.cssY)
     await expect
       .poll(() => bandColumnInk(page, redPixel, BAND_RED))
       .toBeLessThanOrEqual(bareInk + 1)
