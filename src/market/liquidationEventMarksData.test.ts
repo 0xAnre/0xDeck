@@ -349,7 +349,9 @@ describe('progressive liquidation event marks paging', () => {
     }
     const first = await fetchLiquidationEventMarksHistoryPage(params)
     const second = await fetchLiquidationEventMarksHistoryPage(params)
-    assert.equal(first, second)
+    assert.equal(first.page, second.page)
+    assert.equal(first.requested, true)
+    assert.equal(second.requested, false)
     assert.equal(calls, 1)
     assert.equal(
       liquidationEventMarksPageCacheKey({
@@ -360,6 +362,37 @@ describe('progressive liquidation event marks paging', () => {
       }),
       `${T0 + 500}|cursor|100|${THRESHOLD}`,
     )
+  })
+
+  it('shares an in-flight head page but never reuses a settled one', async () => {
+    const cache = createLiquidationEventMarksPageCache()
+    let calls = 0
+    let release: (() => void) | null = null
+    const loadPage = async () => {
+      calls += 1
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+      }
+      return page([event(150_000, T0, 'head')])
+    }
+
+    const first = fetchLiquidationEventMarksHistoryPage({ cache, loadPage })
+    const second = fetchLiquidationEventMarksHistoryPage({ cache, loadPage })
+    // Two callers on the same cold head share one in-flight request.
+    assert.equal(calls, 1)
+    assert.ok(release)
+    ;(release as () => void)()
+    const [a, b] = await Promise.all([first, second])
+    assert.equal(a.page, b.page)
+    assert.equal(a.requested, true)
+    assert.equal(b.requested, false)
+
+    // The head is the live edge, so a settled head page keeps no cache entry: the
+    // next read is fresh, and it is the only request that read costs.
+    await fetchLiquidationEventMarksHistoryPage({ cache, loadPage })
+    assert.equal(calls, 2)
   })
 
   it('expires cached pages after the TTL and keeps the cache bounded', async () => {
@@ -427,9 +460,86 @@ describe('progressive liquidation event marks paging', () => {
       page([event(150_000, T0, 'stale')]),
     )
     const result = await promise
-    assert.equal(result.requests, 0)
+    // The request happened, so it is counted; the page is not applied.
+    assert.equal(result.requests, 1)
     assert.deepEqual(result.events, [])
     assert.equal(result.failed, null)
+  })
+
+  it('does not let one caller abort a page another caller awaits', async () => {
+    const { cache } = harnessState()
+    const controller = new AbortController()
+    let attempts = 0
+    const loadPage = async () => {
+      attempts += 1
+      if (attempts === 1) {
+        // The initiating caller's signal fires while the shared page is in
+        // flight. The shared run (retry included) must stay signal-free, so the
+        // second caller still receives a page instead of a failure.
+        controller.abort()
+        throw new Error('transient')
+      }
+      return page([event(150_000, T0 + 10, 'shared-ok')], {
+        hasMore: false,
+        nextBefore: null,
+      })
+    }
+
+    const aborted = load({ cache, signal: controller.signal, loadPage })
+    const waiting = load({ cache, loadPage })
+    const [abortedResult, waitingResult] = await Promise.all([aborted, waiting])
+
+    assert.equal(attempts, 2)
+    assert.equal(waitingResult.failed, null)
+    assert.equal(waitingResult.state.failed, false)
+    assert.deepEqual(
+      waitingResult.events.map((item) => item.id),
+      ['shared-ok'],
+    )
+    // The caller that aborted reports neither a page nor a failure.
+    assert.equal(abortedResult.failed, null)
+    assert.deepEqual(abortedResult.events, [])
+  })
+
+  it('does not count a cached cursor page as a request', async () => {
+    const { cache } = harnessState()
+    const calls: Array<number | null> = []
+    const loadPage = async (params: { before?: number | null }) => {
+      calls.push(params.before ?? null)
+      if (params.before === undefined || params.before === null) {
+        return page([event(150_000, T0 + 60, 'head')], {
+          hasMore: true,
+          nextBefore: (T0 - 60) * 1000,
+          nextBeforeId: 'head',
+        })
+      }
+      return page([event(150_000, T0 - 120, 'older')], {
+        hasMore: false,
+        nextBefore: null,
+      })
+    }
+
+    const first = await load({
+      cache,
+      requestedOldestTimeMs: (T0 - 600) * 1000,
+      loadPage,
+    })
+    assert.equal(first.requests, 2)
+    assert.equal(calls.length, 2)
+
+    // A second walk on the same cache: the head is read fresh (it is the live
+    // edge), the cursor page is a cache hit and must not be counted.
+    const second = await load({
+      cache,
+      requestedOldestTimeMs: (T0 - 600) * 1000,
+      loadPage,
+    })
+    assert.equal(second.requests, 1)
+    assert.equal(calls.length, 3)
+    assert.deepEqual(
+      second.events.map((item) => item.id).sort(),
+      ['head', 'older'],
+    )
   })
 
   it('stops after the store reports exhaustion', async () => {
@@ -507,6 +617,60 @@ describe('progressive liquidation event marks paging', () => {
       result.events.map((item) => item.id),
       ['recovered'],
     )
+  })
+
+  it('stops at the retention bound, reports it and never walks again', async () => {
+    const { cache } = harnessState()
+    let calls = 0
+    const events = Array.from({ length: 5 }, (_, index) =>
+      event(150_000, T0 + 10 + index, `e${index}`),
+    )
+    const loadPage = async () => {
+      calls += 1
+      return page(events, {
+        hasMore: true,
+        nextBefore: (T0 + 10) * 1000,
+        nextBeforeId: 'e0',
+      })
+    }
+
+    const result = await load({
+      cache,
+      maxEvents: 4,
+      requestedOldestTimeMs: (T0 - 100_000) * 1000,
+      loadPage,
+    })
+    assert.equal(result.events.length, 4)
+    assert.equal(result.state.truncated, true)
+    assert.equal(result.state.exhausted, true)
+    assert.equal(result.retentionMaxEvents, 4)
+
+    const oldestRetained = result.events[0].tradeTime / 1000
+    const notice = (requestedOldestSeconds: number) =>
+      describeLiquidationEventMarksCoverage({
+        events: result.events,
+        truncated: true,
+        retentionMaxEvents: result.retentionMaxEvents,
+        requestedOldestTimeMs: requestedOldestSeconds * 1000,
+      })
+    assert.match(String(notice(T0 - 100_000)), /4-event retention limit/)
+    // A later, shorter window that the retained events cover reports no gap.
+    assert.equal(notice(oldestRetained), null)
+    assert.equal(notice(oldestRetained + 1), null)
+
+    // Truncation is terminal: a longer window issues no request until the
+    // threshold is lowered (which starts a fresh walk).
+    const again = await load({
+      cache,
+      state: result.state,
+      events: result.events,
+      maxEvents: 4,
+      requestedOldestTimeMs: (T0 - 200_000) * 1000,
+      loadPage,
+    })
+    assert.equal(again.requests, 0)
+    assert.equal(calls, 1)
+    assert.equal(again.truncated, true)
   })
 
   it('dedupes the same event across pages and against live', async () => {
@@ -622,32 +786,74 @@ describe('liquidation event marks merge and retention', () => {
 
 describe('liquidation event marks coverage notice', () => {
   it('says nothing when the walk covered the whole window', () => {
-    assert.equal(describeLiquidationEventMarksCoverage([event(100_000, T0)], false), null)
+    assert.equal(
+      describeLiquidationEventMarksCoverage({
+        events: [event(100_000, T0)],
+        truncated: false,
+      }),
+      null,
+    )
   })
 
   it('names the retention bound and the real covered range when truncated', () => {
-    const notice = describeLiquidationEventMarksCoverage(
-      [event(100_000, T0), event(100_000, T0 + 120)],
-      true,
-    )
+    const notice = describeLiquidationEventMarksCoverage({
+      events: [event(100_000, T0), event(100_000, T0 + 120)],
+      truncated: true,
+      requestedOldestTimeMs: (T0 - 60) * 1000,
+    })
     assert.ok(notice)
     assert.match(notice, /40,000-event retention limit/)
     assert.match(notice, /2023-11-14 22:13 UTC to 2023-11-14 22:15 UTC/)
     assert.match(notice, /older candles in the loaded range show no marks/)
   })
 
-  it('keeps the existing gap-fill wording for the 12-page cap', () => {
-    const notice = describeLiquidationEventMarksCoverage(
-      [event(100_000, T0)],
-      true,
-      'gap-page-limit',
+  it('reports no gap for a window the retained events already cover', () => {
+    const truncated = {
+      events: [event(100_000, T0), event(100_000, T0 + 120)],
+      truncated: true,
+    }
+    // The oldest retained event is T0, so a window that starts at or after T0 is
+    // fully covered even though the walk state stays truncated.
+    assert.equal(
+      describeLiquidationEventMarksCoverage({
+        ...truncated,
+        requestedOldestTimeMs: (T0 + 60) * 1000,
+      }),
+      null,
     )
+    assert.equal(
+      describeLiquidationEventMarksCoverage({
+        ...truncated,
+        requestedOldestTimeMs: T0 * 1000,
+      }),
+      null,
+    )
+    assert.ok(
+      describeLiquidationEventMarksCoverage({
+        ...truncated,
+        requestedOldestTimeMs: (T0 - 1) * 1000,
+      }),
+    )
+  })
+
+  it('names the retention bound the walk actually used', () => {
+    const notice = describeLiquidationEventMarksCoverage({
+      events: [event(100_000, T0)],
+      truncated: true,
+      retentionMaxEvents: 3,
+      requestedOldestTimeMs: (T0 - 60) * 1000,
+    })
     assert.ok(notice)
-    assert.match(notice, /12-page history limit \(up to 12,000 events\)/)
+    assert.match(notice, /3-event retention limit/)
+    assert.doesNotMatch(notice, /40,000/)
   })
 
   it('distinguishes an empty truncated window from a complete empty one', () => {
-    const notice = describeLiquidationEventMarksCoverage([], true)
+    const notice = describeLiquidationEventMarksCoverage({
+      events: [],
+      truncated: true,
+      requestedOldestTimeMs: (T0 - 60) * 1000,
+    })
     assert.ok(notice)
     assert.match(notice, /no events were loaded for this window/)
   })

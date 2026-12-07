@@ -3737,11 +3737,15 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         if (result.failed !== null) {
           message = LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE
         } else if (result.truncated) {
-          message = describeLiquidationEventMarksCoverage(
-            result.events,
-            true,
-            'retention',
-          )
+          // Re-derived from the *current* window: a retention truncation is
+          // terminal for the walk, but a window the retained events already cover
+          // has no gap to report, whatever the sticky flag says.
+          message = describeLiquidationEventMarksCoverage({
+            events: result.events,
+            truncated: true,
+            retentionMaxEvents: result.retentionMaxEvents,
+            requestedOldestTimeMs,
+          })
         }
         setLiquidationEventMarksNotice(
           message === null ? null : { interval, message },

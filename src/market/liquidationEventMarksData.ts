@@ -15,18 +15,22 @@
  *   the walk and re-reads the range below the previous threshold.
  * - Pages are cached by `(before, before_id, limit, min_notional)` for a bounded
  *   time and count, so panning inside loaded data (and returning to a page)
- *   issues no request.
+ *   issues no request. The head key is the exception: it has no keyset below it,
+ *   so only its in-flight request is shared and a settled head page is never
+ *   reused.
  * - The merged buffer has its own 40 000-event bound and evicts events
- *   farthest from the loaded candle window first, not simply the oldest.
+ *   farthest from the loaded candle window first, not simply the oldest. A
+ *   truncation is terminal for the walk until the threshold is lowered.
  * - One in-flight request per panel; a page that fails is retried once and then
- *   reported without clearing the marks already drawn.
+ *   reported without clearing the marks already drawn. The shared page run is
+ *   signal-free, so one panel's window change never rejects a page another
+ *   panel awaits.
  *
  * Live events still append into the same id-deduplicated buffer; a pending
  * older page never touches them.
  */
 import {
   AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
-  AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES,
   fetchAggregatedLiquidationsHistoryPage,
   liquidationHistoryCursorAdvances,
   type AggregatedLiquidationsHistoryPage,
@@ -42,11 +46,12 @@ export const LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT =
   AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT
 
 /**
- * How long a completed page stays reusable. Rows below a keyset cursor are
- * immutable (the collector only appends newer events), so a re-import or an
- * interval change cannot make a cached page wrong. Ten minutes is long enough
- * that panning back and forth never re-reads a page, and short enough that a
- * future re-import heals without a reload.
+ * How long a completed **cursor** page stays reusable. Rows below a keyset
+ * cursor are immutable (the collector only appends newer events), so a re-import
+ * or an interval change cannot make a cached page wrong. Ten minutes is long
+ * enough that panning back and forth never re-reads a page, and short enough that
+ * a future re-import heals without a reload. The head page (no cursor) keeps no
+ * settled entry at all: only its in-flight request is shared.
  */
 export const LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_CACHE_TTL_MS = 600_000
 
@@ -66,9 +71,11 @@ export const LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS = 40_000
 export const LIQUIDATION_EVENT_MARKS_HISTORY_RETRY_COUNT = 1
 
 /**
- * Minimum spacing between page requests of one panel. A candle-window change
- * is the only trigger; this throttle only stops a burst of window changes from
- * starting pages back-to-back. It is not a polling timer.
+ * Minimum spacing between the page requests of **one walk** on one panel. A
+ * candle-window change is the only trigger; this spacing only stops a burst of
+ * window changes from starting pages back-to-back. It is not a polling timer and
+ * not a global request rate: two panels, or two walks of the same panel, are
+ * not spaced against each other.
  */
 export const LIQUIDATION_EVENT_MARKS_HISTORY_MIN_REQUEST_INTERVAL_MS = 250
 
@@ -177,6 +184,11 @@ export function prepareLiquidationEventMarksHistoryState(
  * a page covers everything down to `next_before` even when its oldest event is
  * newer. `<=` keeps a tie group at the boundary in the next page, matching the
  * endpoint's `(before, before_id)` keyset.
+ *
+ * `truncated` is **terminal**: once the retention bound stopped a walk, another
+ * page would only evict the events it fetched. Only lowering the minimum
+ * notional (which starts a fresh walk) resumes history loading, so the panel
+ * never claims to be backfilling a range it has given up on.
  */
 export function shouldLoadLiquidationEventMarksHistory(
   state: LiquidationEventMarksHistoryState,
@@ -331,8 +343,16 @@ export function mergeLiquidationEventMarkEvents(
 /* ------------------------------------------------------------------ pages */
 
 export type LiquidationEventMarksPageCache = {
-  /** Share a page by its exact `(before, before_id, limit, min_notional)` key. */
-  share(key: string, run: () => Promise<AggregatedLiquidationsHistoryPage>): Promise<AggregatedLiquidationsHistoryPage>
+  /**
+   * Share a page by its exact `(before, before_id, limit, min_notional)` key.
+   * `ttlMs` overrides the cache TTL for this key; `0` shares only the in-flight
+   * request, so a settled page is never reused.
+   */
+  share(
+    key: string,
+    run: () => Promise<AggregatedLiquidationsHistoryPage>,
+    ttlMs?: number,
+  ): Promise<AggregatedLiquidationsHistoryPage>
   size(): number
   clear(): void
 }
@@ -340,6 +360,8 @@ export type LiquidationEventMarksPageCache = {
 type PageCacheEntry = {
   promise: Promise<AggregatedLiquidationsHistoryPage>
   settledAt: number | null
+  /** Effective TTL of this key; `0` keeps no settled entry. */
+  ttlMs: number
 }
 
 export type LiquidationEventMarksPageCacheOptions = {
@@ -367,7 +389,7 @@ export function createLiquidationEventMarksPageCache(
   const entries = new Map<string, PageCacheEntry>()
 
   const isFresh = (entry: PageCacheEntry, at: number): boolean =>
-    entry.settledAt === null || (ttlMs > 0 && at - entry.settledAt < ttlMs)
+    entry.settledAt === null || (entry.ttlMs > 0 && at - entry.settledAt < entry.ttlMs)
 
   const prune = (protectedKey: string, at: number): void => {
     for (const [key, entry] of entries) {
@@ -387,7 +409,7 @@ export function createLiquidationEventMarksPageCache(
   }
 
   return {
-    share(key, run) {
+    share(key, run, ttlOverride) {
       const at = now()
       const existing = entries.get(key)
       if (existing && isFresh(existing, at)) return existing.promise
@@ -398,6 +420,7 @@ export function createLiquidationEventMarksPageCache(
       const entry: PageCacheEntry = {
         promise: Promise.resolve() as unknown as Promise<AggregatedLiquidationsHistoryPage>,
         settledAt: null,
+        ttlMs: Math.max(0, ttlOverride ?? ttlMs),
       }
       const promise = run()
       entry.promise = promise
@@ -450,9 +473,18 @@ export type FetchLiquidationEventMarksHistoryPageParams = {
   retryCount?: number
 }
 
+export type FetchLiquidationEventMarksHistoryPageResult = {
+  page: AggregatedLiquidationsHistoryPage
+  /**
+   * `true` when **this** call issued the page request; `false` when it joined a
+   * cache hit or a page another caller already had in flight.
+   */
+  requested: boolean
+}
+
 export async function fetchLiquidationEventMarksHistoryPage(
   params: FetchLiquidationEventMarksHistoryPageParams,
-): Promise<AggregatedLiquidationsHistoryPage> {
+): Promise<FetchLiquidationEventMarksHistoryPageResult> {
   const limit = Math.max(
     1,
     Math.min(
@@ -471,40 +503,43 @@ export async function fetchLiquidationEventMarksHistoryPage(
     0,
     Math.trunc(params.retryCount ?? LIQUIDATION_EVENT_MARKS_HISTORY_RETRY_COUNT),
   )
+  // The head page is the live edge: it is the only key whose rows can still
+  // change, so it keeps no settled cache entry. Its in-flight request is still
+  // shared, so two panels cold-loading together issue one request.
+  const isHead = params.before === undefined || params.before === null
+  let requested = false
 
-  return cache.share(key, async () => {
-    let lastError: unknown = null
-    for (let attempt = 0; attempt <= retryCount; attempt += 1) {
-      if (params.signal?.aborted) throw abortError()
-      try {
-        if (params.loadPage) return await params.loadPage({ ...params, limit })
-        return await fetchAggregatedLiquidationsHistoryPage({
-          before: params.before,
-          beforeId: params.beforeId,
-          limit,
-          minNotionalUsd: params.minNotionalUsd,
-          // Signal-free on purpose: the page is shared by every panel on this
-          // cursor, so one panel's window change must not reject a page another
-          // panel is waiting for. The caller checks its own signal before
-          // applying the result.
-          signal: undefined,
-          // The marks own the 600 s cache above; the history module's 30 s
-          // cache would otherwise make the two reuse policies collide.
-          cache: false,
-        })
-      } catch (error) {
-        lastError = error
-        if (params.signal?.aborted) throw error
+  const page = await cache.share(
+    key,
+    async () => {
+      requested = true
+      let lastError: unknown = null
+      for (let attempt = 0; attempt <= retryCount; attempt += 1) {
+        try {
+          if (params.loadPage) return await params.loadPage({ ...params, limit })
+          return await fetchAggregatedLiquidationsHistoryPage({
+            before: params.before,
+            beforeId: params.beforeId,
+            limit,
+            minNotionalUsd: params.minNotionalUsd,
+            // Signal-free on purpose, retry included: the page is shared by
+            // every panel on this cursor, so one panel's window change must not
+            // reject a page another panel is waiting for. Each caller checks its
+            // own signal before applying the page instead.
+            signal: undefined,
+            // The marks own the cache above; the history module's 30 s cache
+            // would otherwise make the two reuse policies collide.
+            cache: false,
+          })
+        } catch (error) {
+          lastError = error
+        }
       }
-    }
-    throw lastError
-  })
-}
-
-function abortError(): Error {
-  const error = new Error('Aborted')
-  error.name = 'AbortError'
-  return error
+      throw lastError
+    },
+    isHead ? 0 : undefined,
+  )
+  return { page, requested }
 }
 
 export type LoadLiquidationEventMarksHistoryParams = {
@@ -530,12 +565,22 @@ export type LoadLiquidationEventMarksHistoryParams = {
 export type LoadLiquidationEventMarksHistoryResult = {
   events: AggregatedLiquidationEvent[]
   state: LiquidationEventMarksHistoryState
-  /** Pages requested by this call (cache hits excluded). */
+  /**
+   * Pages **this** call read from the page source. A cache hit, a page already
+   * in flight for another caller, and a page whose only attempt(s) failed (that
+   * one is reported through `failed`) are not counted.
+   */
   requests: number
   /** The second failure of a page, or `null`. Marks are never cleared. */
   failed: unknown | null
   /** `state.truncated`, copied for convenience. */
   truncated: boolean
+  /**
+   * The retention bound this walk used (`params.maxEvents`). A truncation notice
+   * names this value, never the module default, so an injected bound reports
+   * itself.
+   */
+  retentionMaxEvents: number
 }
 
 const waitMs = (ms: number): Promise<void> =>
@@ -548,9 +593,13 @@ const waitMs = (ms: number): Promise<void> =>
  * store is exhausted, or the retention bound stops the walk.
  *
  * One page is in flight at a time. A page failure is retried once *inside* the
- * cached read; after the second failure the state is marked `failed` and the
+ * shared read; after the second failure the state is marked `failed` and the
  * caller reports it, leaving every already-loaded mark on screen. The next
  * window/settings trigger retries from the same cursor.
+ *
+ * The caller's `signal` is checked here, around its own await — never inside the
+ * shared page run — so aborting this call cannot reject a page another panel is
+ * waiting for.
  */
 export async function loadLiquidationEventMarksHistory(
   params: LoadLiquidationEventMarksHistoryParams,
@@ -581,7 +630,7 @@ export async function loadLiquidationEventMarksHistory(
     const requestedCursor = state.cursor
     let page: AggregatedLiquidationsHistoryPage
     try {
-      page = await fetchLiquidationEventMarksHistoryPage({
+      const fetched = await fetchLiquidationEventMarksHistoryPage({
         before: requestedCursor?.before ?? null,
         beforeId: requestedCursor?.beforeId ?? null,
         limit: params.limit,
@@ -591,6 +640,10 @@ export async function loadLiquidationEventMarksHistory(
         loadPage: params.loadPage,
         retryCount: params.retryCount,
       })
+      page = fetched.page
+      // Count the request, not the application: this call did read a page even
+      // when it is about to discard it because its own signal fired.
+      if (fetched.requested) requests += 1
     } catch (error) {
       if (params.signal?.aborted) {
         return {
@@ -599,6 +652,7 @@ export async function loadLiquidationEventMarksHistory(
           requests,
           failed: null,
           truncated: state.truncated,
+          retentionMaxEvents: maxEvents,
         }
       }
       state = { ...state, failed: true }
@@ -608,11 +662,11 @@ export async function loadLiquidationEventMarksHistory(
         requests,
         failed: error,
         truncated: state.truncated,
+        retentionMaxEvents: maxEvents,
       }
     }
 
     if (params.signal?.aborted) break
-    requests += 1
     state = advanceLiquidationEventMarksHistoryState(state, page, requestedCursor)
 
     const fresh = page.events.filter((event) => event.notional >= threshold)
@@ -641,32 +695,47 @@ export async function loadLiquidationEventMarksHistory(
     requests,
     failed: null,
     truncated: state.truncated,
+    retentionMaxEvents: maxEvents,
   }
 }
 
 /* --------------------------------------------------------------- notices */
 
-export type LiquidationEventMarksTruncationReason =
-  | 'retention'
-  | 'gap-page-limit'
+export type LiquidationEventMarksCoverageNoticeParams = {
+  events: readonly AggregatedLiquidationEvent[]
+  /** `state.truncated` of the walk that produced `events`. */
+  truncated: boolean
+  /** The retention bound the walk used (`result.retentionMaxEvents`). */
+  retentionMaxEvents?: number
+  /**
+   * Oldest candle time of the loaded window, epoch milliseconds. The notice is
+   * shown only while the loaded window still reaches **older** than the oldest
+   * retained event; a window the retained events already cover gets no notice
+   * even though the walk state stays truncated.
+   */
+  requestedOldestTimeMs?: number
+}
 
 /**
- * Honest coverage notice: `null` means full coverage and the panel shows
- * nothing. The wording always names the real covered range, because a range
- * with no marks above the bound must not look like a range with no
- * liquidations.
+ * Honest coverage notice: `null` means the loaded window is covered and the
+ * panel shows nothing. The wording always names the real covered range and the
+ * retention bound that actually stopped the walk, because a range with no marks
+ * above the bound must not look like a range with no liquidations.
+ *
+ * Truncation is terminal for the walk (`shouldLoadLiquidationEventMarksHistory`),
+ * so this notice describes the range that will stay uncovered until the minimum
+ * notional is lowered.
  */
 export function describeLiquidationEventMarksCoverage(
-  events: readonly AggregatedLiquidationEvent[],
-  truncated: boolean,
-  reason: LiquidationEventMarksTruncationReason = 'retention',
+  params: LiquidationEventMarksCoverageNoticeParams,
 ): string | null {
+  const { events, truncated } = params
   if (!truncated) return null
-  const budget =
-    reason === 'gap-page-limit'
-      ? `${AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES}-page history limit` +
-        ` (up to ${(AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES * LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT).toLocaleString('en-US')} events)`
-      : `${LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS.toLocaleString('en-US')}-event retention limit`
+  const maxEvents = Math.max(
+    1,
+    Math.trunc(params.retentionMaxEvents ?? LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS),
+  )
+  const budget = `${maxEvents.toLocaleString('en-US')}-event retention limit`
   if (events.length === 0) {
     return `Liquidation marks are truncated by the ${budget}; no events were loaded for this window.`
   }
@@ -675,6 +744,12 @@ export function describeLiquidationEventMarksCoverage(
   for (const event of events) {
     if (event.tradeTime < oldest) oldest = event.tradeTime
     if (event.tradeTime > newest) newest = event.tradeTime
+  }
+  const requestedOldestTimeMs = params.requestedOldestTimeMs
+  if (requestedOldestTimeMs !== undefined && oldest <= requestedOldestTimeMs) {
+    // The retained events reach the oldest candle in the loaded window: there is
+    // no gap left to report, whatever the terminal truncation flag says.
+    return null
   }
   return (
     `Liquidation marks cover ${formatAggregatedLiquidationsCoverageTime(oldest)}` +
@@ -694,7 +769,7 @@ export const LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE =
  */
 export const LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY =
   `History loads newest-first as the chart's loaded range grows: pages of ` +
-  `${LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT} events, cached for ` +
+  `${LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_LIMIT} events, cursor pages cached for ` +
   `${Math.round(LIQUIDATION_EVENT_MARKS_HISTORY_PAGE_CACHE_TTL_MS / 60_000)} minutes, ` +
   `up to ${LIQUIDATION_EVENT_MARKS_RETENTION_MAX_EVENTS.toLocaleString('en-US')} retained events. ` +
   `The history request uses the minimum notional as a backend filter, so lowering it re-reads ` +
