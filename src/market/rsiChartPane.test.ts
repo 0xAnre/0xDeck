@@ -375,7 +375,7 @@ describe('createRsiChartPane', () => {
     assert.equal(cream.seriesBundle.setDataCalls.length, setDataBefore)
   })
 
-  it('paints the overbought side green and the oversold side red across wash, level line and points', () => {
+  it('paints the overbought side green and the oversold side red across wash and points', () => {
     const harness = makeChart()
     const bundle = createRsiChartPane(harness.chart, DEFAULTS)
     const created = harness.createdSeries()
@@ -386,9 +386,13 @@ describe('createRsiChartPane', () => {
     assert.equal(RSI_OVERBOUGHT_LINE_COLOR, '#22C55E')
     assert.equal(RSI_OVERSOLD_LINE_COLOR, '#EF4444')
 
-    // Level lines follow the same side colour as their wash.
-    assert.equal(overboughtLine.options.color, RSI_OVERBOUGHT_LINE_COLOR)
-    assert.equal(oversoldLine.options.color, RSI_OVERSOLD_LINE_COLOR)
+    // Both level lines are neutral palette-secondary chrome, not side colours.
+    const levelColor = marketStyleColorWithOpacity(
+      MARKET_STYLE_DEFAULTS.secondaryLine.color,
+      MARKET_STYLE_DEFAULTS.secondaryLine.opacityPercent,
+    )
+    assert.equal(overboughtLine.options.color, levelColor)
+    assert.equal(oversoldLine.options.color, levelColor)
 
     // The wash opacity sits on the threshold-adjacent stop.
     assert.equal(
@@ -407,7 +411,7 @@ describe('createRsiChartPane', () => {
     )
 
     // Out-of-band line segments carry the full semantic colour, matching the
-    // wash and level line for the same side.
+    // wash for the same side.
     setRsiPaneHistoryData(bundle, risingCandles(20))
     const overboughtPoints = harness.seriesBundle.setDataCalls.at(-1) ?? []
     assert.ok(overboughtPoints.length > 0)
