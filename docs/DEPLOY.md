@@ -190,11 +190,15 @@ the timer cannot undo the rollback — even if the verification below then fails
 - **Rollback is frontend-only.** The checkout and the backend stay at the newer
   commit — roll the backend back with git + `systemctl restart 0xdeck-backend`
   if the incident needs that too.
-- A publish whose served verification fails is reverted automatically inside the
-  same run: the backup is restored, `LATEST`/`INDEX`/`ASSETS` go back to the
-  restored build, `FAILED` records the artifact and `HOLD` stops the timer from
-  retrying the same failing build. Any failure in the swap→prune→verify window
-  reverts the same way, not only a verification mismatch.
+- A `HOLD` is written **before** the swap (`publishing:<sha>`), so a crash, a
+  kill or a full disk cannot leave a half-published tree with the timer free to
+  retry. A publish whose served verification fails is reverted inside the same
+  run: `FAILED` and `HOLD=verification` are recorded first, then the backup is
+  restored and `LATEST`/`INDEX`/`ASSETS` follow it. If the restore itself fails
+  (disk full, I/O error), the run exits with `HOLD=verification-restore-failed`
+  and the exact `cp` command to repair by hand — it never leaves an unverified
+  build live without a hold. Any failure in the swap→prune→verify window reverts
+  the same way, not only a verification mismatch.
 - **A `HOLD` also pauses the automatic repair path.** After an operator-visible
   failure (failed restart, unhealthy backend, requirements), look at
   `journalctl -u 0xdeck-publish`, fix the cause, then `--release-hold` so the next
@@ -225,8 +229,10 @@ started from), never against a state label.
   sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --requirements-installed --sha <full-sha>
   ```
 
-  That writes `REQS_ACK` and clears `HOLD`; the next run restarts the backend
-  onto the new commit. The acknowledgement is invalidated only by a *further*
+  That writes `REQS_ACK` and clears **only** a `requirements:` hold — a
+  `rollback:` or `verification:` hold stays in place and is reported instead, so
+  an acknowledgement can never release the hold that keeps a rollback alive. The
+  next run restarts the backend onto the new commit. The acknowledgement is invalidated only by a *further*
   change to `backend/requirements.txt`, so later merges do not re-block. The
   backend is never restarted onto a venv that lacks its dependencies.
 - The checkout is dirty → the publish refuses to touch it. Resolve the checkout,

@@ -267,6 +267,7 @@ CANON="http://127.0.0.1:$SERVE_PORT"
 # checkout to that commit, then let automatic publishing resume
 cd "$REPO" && git checkout -q --detach "$SHA_R" && cd - >/dev/null
 run_deploy --requirements-installed --sha "$SHA_R" >/dev/null 2>&1
+run_deploy --release-hold >/dev/null 2>&1
 out="$(run_deploy 2>&1)"; code=$?
 check "same artifact refused" "[ $code -ne 0 ] && printf '%s' \"\$out\" | grep -q 'failed served verification'"
 check "refusal holds the timer" "grep -q failed-artifact '$STAGE/HOLD'"
@@ -518,6 +519,48 @@ check "backups bounded to 5"            "[ \$(ls -1d '$COLD_BACKUP'/*/ | wc -l) 
 check "cold start prunes accumulated assets" "[ \$(ls -1 '$COLD_DIST/assets' | wc -l) -eq 3 ]"
 check "stale partial scratch removed"   "[ ! -d '$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242' ]"
 check "HOLD cleared"                   "[ ! -f '$COLD_STAGE/HOLD' ]"
+start_test "21. a requirements acknowledgement never releases a rollback hold (F1)"
+serve "$DIST"; CANON="http://127.0.0.1:$SERVE_PORT"   # test 20 moved the server to the cold fixture
+run_deploy --rollback >/dev/null 2>&1
+check "rollback hold set"     "grep -q rollback '$STAGE/HOLD'"
+out="$(run_deploy --requirements-installed --sha "$SHA_H" 2>&1)"; code=$?
+check "ack succeeds"          "[ $code -eq 0 ]"
+check "rollback hold kept"    "grep -q rollback '$STAGE/HOLD'"
+check "ack says it kept it"   "printf '%s' \"\$out\" | grep -q 'not a requirements hold'"
+: > "$GH_LOG"
+out="$(run_deploy 2>&1)"; code=$?
+check "timer still inert"     "[ $code -eq 0 ] && ! grep -q PUBLISHED <<< \"\$out\""
+check "no gh call"            "[ ! -s '$GH_LOG' ]"
+run_deploy --release-hold >/dev/null 2>&1
+
+start_test "22. a failed publish whose restore also fails still holds the timer (F2)"
+cd "$REPO" && printf 'v9\n' > src/frontend.txt && git add -A && git commit -qm Q7 \
+  && git push -q origin HEAD:main && cd - >/dev/null
+SHA_Q7="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_Q7" Q7
+out="$(run_deploy 2>&1)"; code=$?
+printf 'Q7 publish output:\n%s\n' "$out" | tail -12
+check "published Q7 first"   "[ $code -eq 0 ] && grep -q Q7-1.js '$DIST/index.html'"
+last_backup="$(ls -1dt "$BACKUP"/*/ | head -1)"; last_backup="${last_backup%/}"
+printf 'backup used: %s\n' "$last_backup"
+rm -rf "$ROOT/wrong2" && mkdir -p "$ROOT/wrong2"
+printf '<html><script src="/assets/Q6-1.js"></script></html>\n' > "$ROOT/wrong2/index.html"
+serve "$ROOT/wrong2"; WRONG2="http://127.0.0.1:$SERVE_PORT"
+cd "$REPO" && printf 'v10\n' > src/frontend.txt && git add -A && git commit -qm Q8 \
+  && git push -q origin HEAD:main && cd - >/dev/null
+SHA_Q8="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_Q8" Q8
+chmod 555 "$DIST"                        # every copy into dist fails: publish AND restore
+out="$(env OXDECK_REPO="$REPO" OXDECK_DIST="$DIST" OXDECK_STAGE_ROOT="$STAGE" \
+  OXDECK_BACKUP_ROOT="$BACKUP" OXDECK_CANONICAL_URL="$WRONG2" \
+  OXDECK_PUBLIC_URL="$WRONG2" OXDECK_API_HEALTH_URL="$CANON/index.html" \
+  OXDECK_LOCK_FILE="$ROOT/publish.lock" bash "$SCRIPT" --sha "$SHA_Q8" --force 2>&1)"; code=$?
+chmod 755 "$DIST"
+printf 'restore-failure output (code %s):\n---\n%s\n---\n' "$code" "$(printf '%s' "$out" | tail -8)"
+check "non-zero exit"          "[ $code -ne 0 ]"
+check "restore failure held"   "grep -q 'verification-restore-failed' '$STAGE/HOLD'"
+check "failure recorded"       "[ \"\$(cat '$STAGE/FAILED')\" = '$SHA_Q8' ]"
+check "operator told how"      "printf '%s' \"\$out\" | grep -q 'Restore it by hand'"
+serve "$DIST"; CANON="http://127.0.0.1:$SERVE_PORT"
+
 printf 'before cold start: %s asset(s) in dist\n' "$before_cold"
 printf '\n--------------------------------------------\n'
 printf 'passed %d, failed %d\n' "$PASS" "$FAIL"

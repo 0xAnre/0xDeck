@@ -658,14 +658,20 @@ do_deploy() {
   stage_artifact "$sha"
   backup_live
 
+  # Hold before the swap: from here until the publish is proven, a crash, a kill or
+  # a disk-full restore must stop the timer rather than let it retry blind.
+  state_set HOLD "publishing:$sha"
+
   # Any failure from the swap to the verification reverts the tree: a publish that
   # cannot be proven must never stay live, and must never be retried blind.
   if ! ( publish_tree "$STAGE_DIR" && prune_assets "$STAGE_DIR/assets" && verify_frontend ); then
     warn "publish of $sha failed — restoring $BACKUP_DIR"
-    publish_tree "$BACKUP_DIR/dist"
-    asset_list "$BACKUP_DIR/dist/assets" > "$STAGE_ROOT/ASSETS"
     state_set FAILED "$sha"
     state_set HOLD "verification:$sha"
+    if ! ( publish_tree "$BACKUP_DIR/dist" && asset_list "$BACKUP_DIR/dist/assets" > "$STAGE_ROOT/ASSETS" ); then
+      state_set HOLD "verification-restore-failed:$sha"
+      die "reverting $sha ALSO failed: the served tree may be the unverified build. Restore it by hand from $BACKUP_DIR (cp -a '$BACKUP_DIR/dist/.' '$DIST/') and keep HOLD set"
+    fi
     die "publish of $sha was reverted; production serves the previous build and automatic publishing is held"
   fi
 
@@ -706,8 +712,17 @@ elif [ "$REQS_INSTALLED" = "1" ]; then
   printf '%s' "$ack" | grep -Eq '^[0-9a-f]{40}$' || die "--requirements-installed needs a commit (or a git checkout to resolve origin/main)"
   if [ "$DRY_RUN" = "1" ]; then log "dry-run: would record requirements installed for $ack"; exit 0; fi
   state_set REQS_ACK "$ack"
-  state_clear HOLD
-  log "recorded: backend requirements installed for $ack — HOLD cleared, automatic publishing may resume"
+  # Only a requirements hold may be released here. Releasing a rollback hold from
+  # an unrelated acknowledgement is how the timer would republish the build an
+  # operator just rolled back from.
+  case "$(state_get HOLD)" in
+    requirements:*|"")
+      state_clear HOLD
+      log "recorded: backend requirements installed for $ack — HOLD cleared, automatic publishing may resume" ;;
+    *)
+      log "recorded: backend requirements installed for $ack"
+      log "HOLD ($(state_get HOLD)) is not a requirements hold — left in place; use --release-hold to resume" ;;
+  esac
 elif [ "$RELEASE_HOLD" = "1" ]; then
   take_lock
   if [ "$DRY_RUN" = "1" ]; then log "dry-run: would clear HOLD ($(state_get HOLD))"; exit 0; fi
