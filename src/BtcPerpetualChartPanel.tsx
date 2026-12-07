@@ -964,7 +964,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   } | null>(null)
   const [liquidationBucketsRevision, setLiquidationBucketsRevision] = useState(0)
   /**
-  /**
    * Wall-clock time of the bucket window the pane is drawing for the current
    * interval/exchange, `null` while none has applied yet. Pure state read — the
    * pane label's timestamp is taken when the label is built, never in render.
@@ -3858,7 +3857,11 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * the age of the last applied bucket read, and a failing read changes no data,
    * so nothing else would repaint the pane: without this tick the age would stop
    * at whatever the last render happened to show and `STALE` would be
-   * unreachable. One label line per paint, no geometry work.
+   * unreachable. The tick is not free: it calls the primitive's `requestRedraw()`,
+   * so each second rebuilds the pane's bar models for the visible window
+   * (`updateAllViews()` is bounded by `getVisibleRange()`, never by a walk over
+   * the whole bucket array) and requests exactly one repaint. No data is
+   * refetched and no viewport is touched.
    */
   useEffect(() => {
     if (!chartReady || !liquidationsEnabled) return
