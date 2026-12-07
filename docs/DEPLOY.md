@@ -118,9 +118,17 @@ Before the first publish on this host there is no `LATEST` state while
 `/srv/0xdeck-prod-backup` still carries the legacy history, and the first publish
 keeps only `OXDECK_KEEP_BACKUPS` (default 5) backups. That is a one-way mass
 deletion on a path that has never executed here, so the script refuses to let a
-2-minute tick do it: an automatic run with no `LATEST` and more than
-`OXDECK_KEEP_BACKUPS` complete backups stops, writes `HOLD=cold-start:<sha>` and
-names the command to run. Publish the first build by hand, with the journal open:
+2-minute tick do it: an automatic run with no known deployed commit and more than
+`OXDECK_KEEP_BACKUPS` backup directories stops, writes `HOLD=cold-start:<sha>` and
+names the command to run.
+
+The count is taken from each directory's **on-disk shape** — a `dist/index.html`,
+or an `index.html` at the directory root — not from the `COMPLETE` marker. The
+pre-#333 history has no marker at all (measured on this host: 24 directories in two
+layouts, 522 MB, zero `COMPLETE`), so a marker-only count reads zero and lets the
+first tick delete them. The same stop applies after a rollback: rolling back to a
+build no commit describes clears `LATEST`, so a rollback cannot be released into an
+unattended mass prune either. Publish the first build by hand, with the journal open:
 
 ```bash
 sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --dry-run   # shows the cold-start count
@@ -128,9 +136,10 @@ sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --sha <full-40-hex> --allow
 ```
 
 `--allow-first-publish` (or `OXDECK_ALLOW_FIRST_PUBLISH=1`) is the deliberate,
-recorded acknowledgement. It is only needed while `LATEST` is empty; afterwards
-the timer publishes normally. The `HOLD` written by the refusal makes the timer
-inert, so the same stop is not repeated every two minutes.
+recorded acknowledgement; `--force` accepts the same deletion and warns about it.
+It is only needed while the deployed commit is unknown; afterwards the timer
+publishes normally. The `HOLD` written by the refusal makes the timer inert, so the
+same stop is not repeated every two minutes.
 
 ## Manual deploy
 
@@ -149,9 +158,9 @@ Other flags: `--no-repo-sync` (frontend only: no fast-forward, no backend
 restart — the "is this commit on `origin/main`?" check still runs when the target
 is a git checkout), `--from-tarball <path> --sha <full-sha>` (recovery from a local
 tarball; the SHA is required so the bookkeeping cannot claim a build it does not
-serve), `--force` (override the check/HOLD/failed-artifact/cold-start gates),
-`--requirements-installed`, `--allow-first-publish`, `--no-verify-served` (test
-use).
+serve), `--force` (override the check/HOLD/failed-artifact/cold-start gates — never
+the requirements restart guard), `--requirements-installed`, `--allow-first-publish`,
+`--no-verify-served` (test use).
 A whole-script `flock` on `/var/lock/0xdeck-publish.lock` serializes the timer and
 manual runs; a second concurrent run exits with "another publish holds …".
 
@@ -171,18 +180,25 @@ sudo /srv/0xdeck/scripts/deploy/fetch-and-publish.sh --rollback
 ```
 
 That republishes the newest **complete, unconsumed** backup, re-verifies the
-served bytes, marks the backup `CONSUMED`, sets `LATEST`/`INDEX`/`ASSETS` to the
-restored build, and writes `HOLD=rollback` **before it touches the served tree** so
-the timer cannot undo the rollback — even if the verification below then fails.
+served bytes, marks the backup `CONSUMED`, sets `INDEX`/`ASSETS` to the restored
+build, and writes `HOLD=rollback` **before it touches the served tree** so the
+timer cannot undo the rollback — even if the verification below then fails.
+`LATEST` follows the restored build only when the backup records the commit it
+held. The first backup after this script lands records `previousSha: unknown` (the
+pre-#333 tree was published by a predecessor), and then `LATEST` is **cleared**
+rather than left naming the commit that was just rolled back from — the state must
+describe what is served, not what was replaced.
 
 - A rollback whose served verification fails keeps the **backup live** (the swap
   happened; the bytes could not be proven), keeps `HOLD`, and exits non-zero. It
   does **not** leave a swapped tree without a hold.
 - A rollback is an operator statement that the build being replaced is bad, so it
   is recorded in `FAILED`. `--release-hold` therefore does **not** republish it
-  when `origin/main` has not moved: the gate stops, sets `HOLD`, and requires a new
-  commit or a deliberate `--force --sha <that commit>`. A new commit publishes
-  normally and clears `FAILED`.
+  when `origin/main` has not moved: the gate stops, sets `HOLD=failed-artifact`,
+  and requires a new commit or a deliberate `--force --sha <that commit>`, which
+  republishes it. The "already deployed" shortcut never answers for a commit in
+  `FAILED`, which is what keeps that gate reachable after a rollback to a build
+  with no known commit. A new commit publishes normally and clears `FAILED`.
 - Repeating `--rollback` walks one step further back (each rollback consumes its
   backup), until no complete backup remains.
 - Go forward to a specific build: `--sha <full-sha>` (or `--force --sha` if it is
@@ -210,18 +226,29 @@ the timer cannot undo the rollback — even if the verification below then fails
 Backups are complete-marked (`.partial-*` scratch directories are never selected,
 and one older than a day is removed before the keep-N cut) and the newest
 `OXDECK_KEEP_BACKUPS` (default 5) are kept; each holds a full build, `meta.json`,
-its own `ASSETS` sidecar and `COMPLETE`. Prune further deliberately with
+its own `ASSETS` sidecar and `COMPLETE`. The pre-#333 backups these replaced have
+neither `COMPLETE` nor `meta.json` and come in two layouts (a `dist/` tree and a
+flat `index.html` + `assets/` root): they are not selectable for `--rollback`, and
+the cold-start guard counts them by shape so no unattended run can delete them.
+Prune further deliberately with
 `ls -1dt /srv/0xdeck-prod-backup/*/ | tail -n +6 | xargs -r rm -rf`.
 
 ## Backend code changes
 
 `/srv/0xdeck` is still a git checkout of `main`. After publishing, the script
 fast-forwards it and restarts `0xdeck-backend` when the diff touches `backend/`.
-The diff is measured against the **checked-out HEAD** (the code the service was
-started from), never against a state label.
+The diff is measured against `BACKEND_SHA`, the commit the service was **last
+started from**, which is written only after a restart succeeds. `HEAD` is not a
+substitute: the checkout can already be at the target while the service still runs
+the old code (a held requirements publish, a failed restart), and measuring from
+`HEAD` would then skip the restart that is owed. On the first run after installing
+this script `BACKEND_SHA` is empty, so the script restarts once and records it.
 
-- `backend/requirements.txt` changed → the publish **stops before publishing**
-  and sets `HOLD=requirements`. Install it once
+- `backend/requirements.txt` changed → an ordinary run **stops before publishing**
+  and sets `HOLD=requirements`. `--force` skips that early stop but **never** the
+  restart guard: the frontend publishes, `HOLD=requirements` is recorded, and the
+  backend keeps running its old commit (`BACKEND_SHA` unchanged) — the backend is
+  never restarted onto a venv that lacks the new dependencies. Install it once
   (`backend/.venv/bin/pip install -r backend/requirements.txt`), then record the
   install for that commit:
 
@@ -286,7 +313,10 @@ commit, so `git rev-parse HEAD` equals the deployed SHA only after a plain forwa
 publish.
 
 The deploy itself verifies the served document **and every `/assets/` URL that
-document references**, plus `/api/health`, and logs the public gate status.
+document references**, and logs the public gate status. `/api/health` is checked
+too, but **advisory only**: it is reported and never reverts an artifact, because a
+backend incident is not a bad frontend build. Backend health *after a restart* is a
+separate, blocking check — see [Backend code changes](#backend-code-changes).
 
 ## Hard rules
 

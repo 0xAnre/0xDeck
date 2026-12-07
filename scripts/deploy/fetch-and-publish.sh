@@ -10,7 +10,8 @@
 # the code it was started from changed.
 #
 # State lives beside the staged artifacts, never in the served tree:
-#   LATEST       last successfully published commit
+#   LATEST       commit this script published that is still live; ABSENT when a
+#                rollback restored a build no commit describes (pre-#333 trees)
 #   INDEX        sha256 of the index.html that was published
 #   ASSETS       asset filenames of the last published build (not the dist listing)
 #   REPO_SHA     commit currently checked out in $REPO
@@ -90,8 +91,11 @@ started from changed.
                                # one supervised first publish on a host with legacy backups
 
 --from-tarball <path> requires --sha (it publishes that exact commit's artifact and
-never claims to be origin/main). --force overrides the check/HOLD/failed-artifact
-and cold-start gates for a deliberate, recorded manual publish. --no-repo-sync
+never claims to be origin/main). --force overrides the pr-checks, HOLD, failed-artifact
+and cold-start gates for a deliberate, recorded manual publish, and thereby accepts
+the first-publish deletion the cold-start gate would otherwise refuse. It never
+overrides the requirements restart guard: the frontend still publishes, HOLD is set
+and the backend is NOT restarted onto a venv that lacks its dependencies. --no-repo-sync
 publishes the frontend only (no git fast-forward, no backend restart); the ancestry
 check still runs when the target is a git checkout. --no-verify-served skips only
 the served byte check (test use).
@@ -149,16 +153,23 @@ state_set()   { printf '%s\n' "$2" > "$STAGE_ROOT/$1"; }
 state_clear() { rm -f "$STAGE_ROOT/$1"; }
 asset_list()  { ( cd "$1" && ls -A ); }
 
-# Backups this script can select for a rollback (complete, not a scratch tree).
-# Used by the cold-start guard, which must know how much legacy history a first
-# publish on this host would prune in one unattended step.
-complete_backups() {
+# Count the backups the prune below would consider, by their real on-disk shape.
+# The cold-start guard must know how much history a first publish would delete in
+# one unattended step, and it must NOT key on the COMPLETE marker: the host's
+# pre-#333 history has no marker at all (25 directories, 522MB, zero COMPLETE), so
+# a marker-only count read zero there and let the first timer tick delete ~20 of
+# them. Both layouts count, because both are what the host actually has: the
+# current one keeps the tree under dist/, the pre-#333 one puts index.html and
+# assets/ at the directory root. `.partial-*` is an in-progress scratch tree and is
+# excluded exactly as the prune excludes it.
+backup_dirs() {
   local d n=0
   for d in "$BACKUP_ROOT"/*/; do
     [ -d "$d" ] || continue
     case "$d" in *"/.partial-"*) continue ;; esac
-    [ -f "$d/COMPLETE" ] || continue
-    n=$((n + 1))
+    if [ -f "$d/COMPLETE" ] || [ -f "$d/dist/index.html" ] || [ -f "$d/index.html" ]; then
+      n=$((n + 1))
+    fi
   done
   printf '%s\n' "$n"
 }
@@ -344,7 +355,11 @@ sync_repo() {
     return 0
   fi
 
-  if requirements_blocked "$sha" && [ "$FORCE" != "1" ]; then
+  # Deliberately NOT bypassable by --force: restarting the service onto a venv that
+  # lacks the new dependencies takes the backend down, and "publish this commit" is
+  # not consent for that. A forced publish still ships the frontend and still records
+  # HOLD=requirements, so the next tick cannot restart it either.
+  if requirements_blocked "$sha"; then
     state_set HOLD "requirements:$sha"
     warn "backend/requirements.txt changed: install it by hand, then run --requirements-installed. Backend NOT restarted; BACKEND_SHA stays ${BACKEND_RUNNING:0:8}."
     return 1
@@ -538,7 +553,14 @@ do_rollback() {
   else
     asset_list "$backup/dist/assets" > "$STAGE_ROOT/ASSETS"
   fi
-  if [ -n "$prev_sha" ]; then state_set LATEST "$prev_sha"; fi
+  # LATEST must describe the tree that is live NOW, never the one we came from. The
+  # first backup after this script lands records `previousSha: unknown` (the pre-#333
+  # build was published by a predecessor), so a rollback to it has no commit to
+  # claim: clearing LATEST is the truthful record. Keeping the rolled-back-from commit
+  # there made the state claim a build that is not served, and — because LATEST and
+  # INDEX then matched that commit — made `--release-hold` and `--force --sha` answer
+  # "already deployed" before the FAILED gate could be reached.
+  if [ -n "$prev_sha" ]; then state_set LATEST "$prev_sha"; else state_clear LATEST; fi
   state_set INDEX "$(index_sha "$DIST")"
   : > "$backup/CONSUMED"
   if [ -n "$prev_latest" ] && [ "$prev_latest" != "${prev_sha:-}" ]; then
@@ -553,6 +575,11 @@ do_rollback() {
   prune_stages ""
   log "ROLLED BACK to $backup"
   log "  automatic publishes are held (HOLD=rollback) so the timer cannot undo this."
+  if [ -n "$prev_sha" ]; then
+    log "  live tree is ${prev_sha:0:8} (the commit the backup recorded)"
+  else
+    log "  live tree is the pre-#333 build; the backup records no commit, so LATEST is cleared instead of naming a build that is not served"
+  fi
   if [ -n "$prev_latest" ]; then
     log "  ${prev_latest:0:8} is marked FAILED: --release-hold will NOT republish it. Use a new commit, or --force --sha ${prev_latest:0:8} deliberately."
   fi
@@ -577,8 +604,8 @@ do_deploy() {
     log "dry-run: would publish ${sha:-origin/main} (back up $DIST, fetch ${FROM_TARBALL:-artifact ${ARTIFACT_PREFIX}${sha}}, verify served); nothing fetched, staged or changed"
     if [ -f "$STAGE_ROOT/HOLD" ]; then log "dry-run: automatic publishing is currently held ($(state_get HOLD))"; fi
     if [ -z "$(state_get LATEST)" ] && [ -d "$BACKUP_ROOT" ]; then
-      legacy_backups="$(complete_backups)"
-      log "dry-run: cold start — $legacy_backups complete backup(s) exist and the first publish keeps $KEEP_BACKUPS; it needs --allow-first-publish by hand"
+      legacy_backups="$(backup_dirs)"
+      log "dry-run: cold start — $legacy_backups backup director(ies) exist and the first publish keeps $KEEP_BACKUPS; it needs --allow-first-publish by hand (--force accepts it too)"
     fi
     return 0
   fi
@@ -599,8 +626,12 @@ do_deploy() {
   fi
 
   # No-op and repair path: costs no network and no disk when nothing is owed.
-  if [ "$(state_get LATEST)" = "$sha" ] && [ -f "$DIST/index.html" ] \
-     && [ "$(index_sha "$DIST")" = "$(state_get INDEX)" ]; then
+  # A commit recorded in FAILED is never a no-op, even when the served index is the
+  # one its backup restored: after a rollback LATEST can still name it (a state left
+  # by an older build of this script), and returning here would skip the FAILED gate
+  # below, so neither --release-hold nor --force --sha could reach the deployment.
+  if [ "$(state_get LATEST)" = "$sha" ] && [ "$(state_get FAILED)" != "$sha" ] \
+     && [ -f "$DIST/index.html" ] && [ "$(index_sha "$DIST")" = "$(state_get INDEX)" ]; then
     log "already deployed: $sha"
     if [ "$SYNC_REPO" = "1" ] && { [ "$(state_get REPO_SHA)" != "$sha" ] || [ "$RESTART_NEEDED" = "1" ]; }; then
       log "repair: checkout at $(state_get REPO_SHA), backend started from ${BACKEND_RUNNING:0:8} — converging to $sha"
@@ -619,18 +650,25 @@ do_deploy() {
     die "artifact $sha already failed served verification once or was deliberately rolled back (FAILED). Fix the cause and publish a new commit, or pass --force deliberately."
   fi
 
-  # Cold start: this script has never published from here, so there is no LATEST and
-  # the backup root still carries the legacy history. The first publish keeps only
-  # OXDECK_KEEP_BACKUPS backups, so the mass deletion needs a human, not a 2-minute
-  # timer tick.
+  # Cold start: no commit describes what is deployed here (a fresh host, or a host
+  # where a rollback restored the pre-#333 build) and the backup root still carries
+  # that legacy history. The first publish keeps only OXDECK_KEEP_BACKUPS backups, so
+  # the mass deletion needs a human, not a 2-minute timer tick.
   if [ "$FIRST_PUBLISH_OK" != "1" ] && [ -z "$prev" ] && [ -d "$BACKUP_ROOT" ]; then
-    legacy_backups="$(complete_backups)"
+    legacy_backups="$(backup_dirs)"
     if [ "$legacy_backups" -gt "$KEEP_BACKUPS" ]; then
-      state_set HOLD "cold-start:$sha"
-      die "cold start: no LATEST yet and $legacy_backups complete backups in $BACKUP_ROOT; the first publish keeps only $KEEP_BACKUPS and deletes the rest. Inspect them, then run once by hand: $0 --sha $sha --allow-first-publish. Nothing was published and the timer is now held."
+      if [ "$FORCE" = "1" ]; then
+        warn "cold start: $legacy_backups backup director(ies) in $BACKUP_ROOT and the first publish keeps $KEEP_BACKUPS — continuing because of --force; the others will be deleted"
+      else
+        state_set HOLD "cold-start:$sha"
+        die "cold start: no known deployed commit and $legacy_backups backup director(ies) in $BACKUP_ROOT (counted by their on-disk shape, not by a COMPLETE marker — the pre-#333 history has none); the first publish keeps only $KEEP_BACKUPS and deletes the rest. Inspect them, then run once by hand: $0 --sha $sha --allow-first-publish. Nothing was published and the timer is now held."
+      fi
     fi
   fi
 
+  # An early stop, so an ordinary run does not back up and publish before refusing.
+  # --force skips THIS stop only: the restart guard in sync_repo() is absolute, so a
+  # forced publish ships the frontend, holds the backend and records HOLD.
   if requirements_blocked "$sha" && [ "$FORCE" != "1" ]; then
     state_set HOLD "requirements:$sha"
     die "backend/requirements.txt changed between the running backend (${BACKEND_RUNNING:0:8}) and $sha. Install it by hand (backend/.venv/bin/pip install -r backend/requirements.txt), then run --requirements-installed and rerun. Nothing was published."

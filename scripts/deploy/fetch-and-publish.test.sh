@@ -18,6 +18,7 @@ CURRENT_TEST=""
 
 cleanup() {
   [ -n "$HTTP_PID" ] && kill "$HTTP_PID" 2>/dev/null
+  chmod -R u+w "$ROOT" 2>/dev/null   # test 22 leaves a read-only tree behind
   rm -rf "$ROOT"
 }
 trap cleanup EXIT
@@ -476,19 +477,27 @@ check "forward publish converges to two builds" "[ \$(ls '$DIST/assets' | wc -l)
 check "forward publish clears HOLD"    "[ ! -f '$STAGE/HOLD' ]"
 check "forward publish clears FAILED"  "[ ! -f '$STAGE/FAILED' ]"
 
-start_test "20. cold start with legacy backups needs an explicit first-publish guard (M4)"
+start_test "20. cold start with legacy backups needs an explicit first-publish guard (M4/B2)"
 COLD_DIST="$ROOT/cold-dist"
 COLD_STAGE="$ROOT/cold-stage"
 COLD_BACKUP="$ROOT/cold-backup"
 cp -a "$DIST" "$COLD_DIST"
 mkdir -p "$COLD_STAGE" "$COLD_BACKUP"
+# The host's real legacy history: NO COMPLETE marker, NO meta.json, and two on-disk
+# layouts (the pre-#333 one puts index.html at the directory root, the earlier one
+# nests it under dist/). A marker-only count reads zero here and would let the first
+# timer tick delete all seven, so the guard must count by shape.
 for n in 1 2 3 4 5 6 7; do
   d="$COLD_BACKUP/2026120${n}T000000Z-abc0000$n"
-  mkdir -p "$d/dist/assets"
-  cp "$COLD_DIST/index.html" "$d/dist/index.html"
-  printf 'legacy-%s\n' "$n" > "$d/dist/assets/legacy-$n.js"
-  printf '{"previousSha":"unknown"}\n' > "$d/meta.json"
-  : > "$d/COMPLETE"
+  if [ $((n % 2)) -eq 0 ]; then
+    mkdir -p "$d/dist/assets"
+    cp "$COLD_DIST/index.html" "$d/dist/index.html"
+    printf 'legacy-%s\n' "$n" > "$d/dist/assets/legacy-$n.js"
+  else
+    mkdir -p "$d/assets"
+    cp "$COLD_DIST/index.html" "$d/index.html"
+    printf 'legacy-%s\n' "$n" > "$d/assets/legacy-$n.js"
+  fi
 done
 # an interrupted run's scratch tree must not evict a usable backup
 mkdir -p "$COLD_BACKUP/.partial-20260101T000000Z-deadbeef.4242/dist"
@@ -505,6 +514,9 @@ cold_run() {
       OXDECK_LOCK_FILE="$ROOT/cold.lock" bash "$SCRIPT" "$@"
 }
 before_cold="$(ls -1 "$COLD_DIST/assets" | wc -l)"
+check "fixture has no COMPLETE markers"  "[ \$(ls "$COLD_BACKUP"/*/COMPLETE 2>/dev/null | wc -l) -eq 0 ]"
+out="$(cold_run --dry-run 2>&1)"; code=$?
+check "dry-run counts marker-less legacy dirs" "[ $code -eq 0 ] && printf '%s' \"\$out\" | grep -q '7 backup director'";
 out="$(cold_run 2>&1)"; code=$?
 check "unattended cold start refuses"   "[ $code -ne 0 ] && printf '%s' \"\$out\" | grep -q 'cold start'"
 check "cold start names the flag"       "printf '%s' \"\$out\" | grep -q 'allow-first-publish'"
@@ -560,6 +572,139 @@ check "restore failure held"   "grep -q 'verification-restore-failed' '$STAGE/HO
 check "failure recorded"       "[ \"\$(cat '$STAGE/FAILED')\" = '$SHA_Q8' ]"
 check "operator told how"      "printf '%s' \"\$out\" | grep -q 'Restore it by hand'"
 serve "$DIST"; CANON="http://127.0.0.1:$SERVE_PORT"
+
+start_test "23. a cold-start rollback records no false LATEST and its recovery redeploys (B1)"
+# The production sequence: a pre-#333 build is live, this script publishes once (so
+# the backup of the legacy tree records `previousSha: unknown`), then an operator
+# rolls back to that legacy build.
+LEG_DIST="$ROOT/leg-dist"; LEG_STAGE="$ROOT/leg-stage"; LEG_BACKUP="$ROOT/leg-backup"
+cp -a "$DIST" "$LEG_DIST"
+printf '<html><script src="/assets/old-1.js"></script></html>\n' > "$LEG_DIST/index.html"
+printf 'old\n' > "$LEG_DIST/assets/old-1.js"
+mkdir -p "$LEG_STAGE" "$LEG_BACKUP"
+serve "$LEG_DIST"
+LEG_CANON="http://127.0.0.1:$SERVE_PORT"
+leg_run() {
+  env OXDECK_REPO="$REPO" OXDECK_DIST="$LEG_DIST" OXDECK_STAGE_ROOT="$LEG_STAGE" \
+      OXDECK_BACKUP_ROOT="$LEG_BACKUP" OXDECK_CANONICAL_URL="$LEG_CANON" \
+      OXDECK_PUBLIC_URL="$LEG_CANON" OXDECK_API_HEALTH_URL="$LEG_CANON/index.html" \
+      OXDECK_LOCK_FILE="$ROOT/leg.lock" bash "$SCRIPT" "$@"
+}
+out="$(leg_run --sha "$SHA_Q8" 2>&1)"; code=$?
+check "first publish on the legacy tree" "[ $code -eq 0 ] && grep -q Q8-1.js '$LEG_DIST/index.html'"
+check "LATEST = Q8"                      "[ \"\$(cat '$LEG_STAGE/LATEST')\" = '$SHA_Q8' ]"
+legacy_backup="$(ls -1dt "$LEG_BACKUP"/*/ | head -1)"; legacy_backup="${legacy_backup%/}"
+check "its backup records no commit"     "grep -q 'unknown' '$legacy_backup/meta.json'"
+out="$(leg_run --rollback 2>&1)"; code=$?
+check "rollback to the legacy build"     "[ $code -eq 0 ] && grep -q old-1.js '$LEG_DIST/index.html'"
+check "LATEST is NOT the rolled-back-from commit" "[ \"\$(cat '$LEG_STAGE/LATEST' 2>/dev/null)\" != '$SHA_Q8' ]"
+check "LATEST cleared (no commit describes the live tree)" "[ ! -f '$LEG_STAGE/LATEST' ]"
+check "rolled-back-from is in FAILED"    "[ \"\$(cat '$LEG_STAGE/FAILED')\" = '$SHA_Q8' ]"
+check "rollback says why LATEST is empty" "printf '%s' \"\$out\" | grep -q 'records no commit'"
+check "rollback hold set"                "grep -q rollback '$LEG_STAGE/HOLD'"
+# The documented resume must now reach the deployment (the FAILED gate), not answer
+# "already deployed" for a build that is not served.
+leg_run --release-hold >/dev/null 2>&1
+out="$(leg_run 2>&1)"; code=$?
+check "resume reaches the FAILED gate"   "[ $code -ne 0 ] && printf '%s' \"\$out\" | grep -q 'deliberately rolled back'"
+check "it is not a no-op"                "! printf '%s' \"\$out\" | grep -q 'already deployed'"
+check "gate holds the timer"             "grep -q failed-artifact '$LEG_STAGE/HOLD'"
+check "legacy build still served"        "grep -q old-1.js '$LEG_DIST/index.html'"
+# And the documented deliberate override must actually redeploy it.
+out="$(leg_run --force --sha "$SHA_Q8" 2>&1)"; code=$?
+check "--force --sha redeploys"          "[ $code -eq 0 ] && printf '%s' \"\$out\" | grep -q 'PUBLISHED'"
+check "Q8 served again"                  "grep -q Q8-1.js '$LEG_DIST/index.html'"
+check "LATEST = Q8 again"                "[ \"\$(cat '$LEG_STAGE/LATEST')\" = '$SHA_Q8' ]"
+check "FAILED cleared by the publish"    "[ ! -f '$LEG_STAGE/FAILED' ]"
+check "HOLD cleared by the publish"      "[ ! -f '$LEG_STAGE/HOLD' ]"
+
+start_test "24. --force never restarts the backend onto a missing requirements install (M1)"
+REQ_DIST="$ROOT/req-dist"; REQ_STAGE="$ROOT/req-stage"; REQ_BACKUP="$ROOT/req-backup"
+cp -a "$DIST" "$REQ_DIST"
+mkdir -p "$REQ_STAGE" "$REQ_BACKUP"
+serve "$REQ_DIST"
+REQ_CANON="http://127.0.0.1:$SERVE_PORT"
+req_run() {
+  env OXDECK_REPO="$REPO" OXDECK_DIST="$REQ_DIST" OXDECK_STAGE_ROOT="$REQ_STAGE" \
+      OXDECK_BACKUP_ROOT="$REQ_BACKUP" OXDECK_CANONICAL_URL="$REQ_CANON" \
+      OXDECK_PUBLIC_URL="$REQ_CANON" OXDECK_API_HEALTH_URL="$REQ_CANON/index.html" \
+      OXDECK_LOCK_FILE="$ROOT/req.lock" bash "$SCRIPT" "$@"
+}
+out="$(req_run --sha "$SHA_Q8" 2>&1)"; code=$?
+check "baseline publish"                 "[ $code -eq 0 ] && grep -q Q8-1.js '$REQ_DIST/index.html'"
+check "BACKEND_SHA = Q8"                 "[ \"\$(cat '$REQ_STAGE/BACKEND_SHA')\" = '$SHA_Q8' ]"
+cd "$REPO" && printf 'v11\n' > backend/app.txt && printf 'newdep\n' >> backend/requirements.txt \
+  && git add -A && git commit -qm Y && git push -q origin HEAD:main && cd - >/dev/null
+SHA_Y="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_Y" Y
+: > "$SYSTEMCTL_LOG"
+out="$(req_run --sha "$SHA_Y" --force 2>&1)"; code=$?
+check "forced publish exits non-zero"    "[ $code -ne 0 ]"
+check "frontend still published"         "grep -q Y-1.js '$REQ_DIST/index.html'"
+check "no backend restart"               "! grep -q 'restart 0xdeck-backend' '$SYSTEMCTL_LOG'"
+check "BACKEND_SHA not advanced"         "[ \"\$(cat '$REQ_STAGE/BACKEND_SHA')\" = '$SHA_Q8' ]"
+check "HOLD = requirements"              "grep -q requirements '$REQ_STAGE/HOLD'"
+check "says the backend is held"         "printf '%s' \"\$out\" | grep -q 'backend held'"
+check "LATEST advanced to the frontend"  "[ \"\$(cat '$REQ_STAGE/LATEST')\" = '$SHA_Y' ]"
+out="$(req_run --requirements-installed --sha "$SHA_Y" 2>&1)"; code=$?
+check "ack clears the requirements hold" "[ $code -eq 0 ] && [ ! -f '$REQ_STAGE/HOLD' ]"
+: > "$SYSTEMCTL_LOG"
+out="$(req_run 2>&1)"; code=$?
+check "repair run succeeds"              "[ $code -eq 0 ]"
+check "repair restarts the backend"      "grep -q 'restart 0xdeck-backend' '$SYSTEMCTL_LOG'"
+check "BACKEND_SHA = Y"                  "[ \"\$(cat '$REQ_STAGE/BACKEND_SHA')\" = '$SHA_Y' ]"
+check "no HOLD after the install"        "[ ! -f '$REQ_STAGE/HOLD' ]"
+
+start_test "25. index.html is renamed last, and a wrong asset fails the publish (m1)"
+# test 24 moved the shared HTTP server to the requirements fixture
+serve "$LEG_DIST"; LEG_CANON="http://127.0.0.1:$SERVE_PORT"
+# ...and its requirements commit is an ancestor of every later commit, so record the
+# install for this fixture the way an operator would after reading the hold above.
+leg_run --requirements-installed --sha "$SHA_Y" >/dev/null 2>&1
+cd "$REPO" && printf 't1\n' > src/frontend.txt && git add -A && git commit -qm T1 \
+  && git push -q origin HEAD:main && cd - >/dev/null
+SHA_T1="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_T1" T1
+REAL_CP="$(command -v cp)"; REAL_MV="$(command -v mv)"
+cat > "$BIN/cp" <<CP
+#!/usr/bin/env bash
+[ -n "\${COPY_LOG:-}" ] && printf 'cp %s\\n' "\$*" >> "\$COPY_LOG"
+exec "$REAL_CP" "\$@"
+CP
+cat > "$BIN/mv" <<MV
+#!/usr/bin/env bash
+[ -n "\${COPY_LOG:-}" ] && printf 'mv %s\\n' "\$*" >> "\$COPY_LOG"
+exec "$REAL_MV" "\$@"
+MV
+chmod +x "$BIN/cp" "$BIN/mv"
+: > "$ROOT/copy.log"
+out="$(COPY_LOG="$ROOT/copy.log" leg_run 2>&1)"; code=$?
+printf 'T1 publish output (code %s):\n%s\n' "$code" "$(printf '%s' "$out" | tail -20)"
+rm -f "$BIN/cp" "$BIN/mv"
+check "publish with the copy shim"        "[ $code -eq 0 ] && grep -q T1-1.js '$LEG_DIST/index.html'"
+check "T1 is the live commit"            "[ \"\$(cat '$LEG_STAGE/LATEST')\" = '$SHA_T1' ]"
+first_asset="$(grep -n 'assets' "$ROOT/copy.log" | head -1 | cut -d: -f1)"
+last_index="$(grep -n 'index\.html' "$ROOT/copy.log" | tail -1 | cut -d: -f1)"
+check "assets copied before index.html"   "[ -n '$first_asset' ] && [ -n '$last_index' ] && [ '$first_asset' -lt '$last_index' ]"
+check "index.html written by a rename"    "sed -n '${last_index}p' '$ROOT/copy.log' | grep -q '^mv .*index\.html'"
+check "shims removed"                    "[ ! -e '$BIN/cp' ] && [ ! -e '$BIN/mv' ]"
+# Correct index, but the canonical site is missing an asset that index references:
+# the served-byte check must catch that, not just the document hash.
+cd "$REPO" && printf 't2\n' > src/frontend.txt && git add -A && git commit -qm T2 \
+  && git push -q origin HEAD:main && cd - >/dev/null
+SHA_T2="$(git -C "$REPO" rev-parse HEAD)"; make_artifact "$SHA_T2" T2
+rm -rf "$ROOT/assetmiss" && cp -a "$ROOT/tree-T2" "$ROOT/assetmiss"
+rm -f "$ROOT/assetmiss/assets/T2-1.js"
+serve "$ROOT/assetmiss"; MISSING="http://127.0.0.1:$SERVE_PORT"
+before_asset="$(cat "$LEG_DIST/index.html")"
+out="$(env OXDECK_REPO="$REPO" OXDECK_DIST="$LEG_DIST" OXDECK_STAGE_ROOT="$LEG_STAGE" \
+  OXDECK_BACKUP_ROOT="$LEG_BACKUP" OXDECK_CANONICAL_URL="$MISSING" \
+  OXDECK_PUBLIC_URL="$MISSING" OXDECK_API_HEALTH_URL="$CANON/index.html" \
+  OXDECK_LOCK_FILE="$ROOT/leg.lock" bash "$SCRIPT" --sha "$SHA_T2" 2>&1)"; code=$?
+check "a missing referenced asset fails it" "[ $code -ne 0 ] && printf '%s' \"\$out\" | grep -q 'did not serve'"
+printf 'T2 publish output (code %s):\n%s\n' "$code" "$(printf '%s' "$out" | tail -12)"
+check "index reverted to T1"              "[ \"\$(cat '$LEG_DIST/index.html')\" = \"\$before_asset\" ]"
+check "T2 recorded as failed"             "[ \"\$(cat '$LEG_STAGE/FAILED')\" = '$SHA_T2' ]"
+check "asset verification holds the timer" "grep -q verification '$LEG_STAGE/HOLD'"
+serve "$LEG_DIST"
 
 printf 'before cold start: %s asset(s) in dist\n' "$before_cold"
 printf '\n--------------------------------------------\n'

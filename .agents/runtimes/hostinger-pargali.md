@@ -76,8 +76,9 @@ per-deploy request. The publish path is a **fetch**, never a build:
    consumes it, writes `HOLD=rollback` **before** the swap and records the
    replaced commit in `FAILED`, so neither the timer nor `--release-hold` can
    republish the build that was rolled back. Rollback is frontend-only.
-4. The **first** publish on a host with no `LATEST` and more than
-   `OXDECK_KEEP_BACKUPS` legacy backups refuses to run unattended
+4. The **first** publish on a host whose deployed commit is unknown, with more
+   than `OXDECK_KEEP_BACKUPS` backup directories (counted by their on-disk shape,
+   because the pre-#333 ones carry no `COMPLETE` marker), refuses to run unattended
    (`HOLD=cold-start`): it is done once by hand with `--allow-first-publish`.
 
 State files under `/srv/0xdeck-prod-stage/`: `LATEST`, `INDEX`, `ASSETS`,
