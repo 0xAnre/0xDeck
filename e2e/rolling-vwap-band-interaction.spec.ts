@@ -89,9 +89,24 @@ const CENTER_LINE_MIN_DRAWN_RATIO = 0.5
  * them depending on sub-pixel coverage. A live tick re-renders the same drawn
  * band with more coverage (measured in one test-3 run: the same deselected band
  * read 4 rows and then 6), so the "halo is gone" comparisons allow this much
- * drift. The halo itself adds ≥ 9 (measured 6 → 15), so the gap stays wide.
+ * drift.
  */
 const BAND_INK_DRIFT_PX = 3
+/**
+ * Ink the selection halo must add on its own, and the floor that keeps the two
+ * verdicts apart. The halo is painted 5 px outside the 2 px stroke on either
+ * side, which measured **+8 to +17** rows of `bandColumnInk` (6 → 14 / 6 → 15 in
+ * the review and here; 7 → 17, 5 → 15 and 9 → 26 on the other fixtures).
+ *
+ * The floor is deliberately above `BAND_INK_DRIFT_PX`, not the bare +2 it
+ * replaced: with "present" at `> bare + 2` and "gone" at `<= bare + 3` a delta
+ * of exactly +3 — which live-tick drift can produce on its own — satisfied both,
+ * so the pair could no longer tell a small halo from a re-render. Requiring
+ * `> bare + BAND_INK_DRIFT_PX + 4` (>= +8) versus `<= bare + BAND_INK_DRIFT_PX`
+ * (<= +3) leaves 4 rows between the two verdicts, so no measured delta can
+ * satisfy both.
+ */
+const BAND_HALO_MIN_DELTA_PX = BAND_INK_DRIFT_PX + 4
 
 type StoredInstance = {
   id: string
@@ -862,7 +877,7 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     expect(
       selectedInk,
       `band 1 halo ${redScan.targetOffset}px inside a ${redScan.targetStroke}px stroke (${bareInk} -> ${selectedInk})`,
-    ).toBeGreaterThan(bareInk + 2)
+    ).toBeGreaterThan(bareInk + BAND_HALO_MIN_DELTA_PX)
 
     // Esc clears the transient selection without opening any dialog.
     await page.keyboard.press('Escape')
@@ -874,7 +889,9 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     // Single click again, then a press elsewhere on the pane releases it.
     await page.mouse.click(redPixel.cssX, redPixel.cssY)
     await page.waitForTimeout(250)
-    expect(await bandColumnInk(page, redPixel, BAND_RED)).toBeGreaterThan(bareInk + 2)
+    expect(await bandColumnInk(page, redPixel, BAND_RED)).toBeGreaterThan(
+      bareInk + BAND_HALO_MIN_DELTA_PX,
+    )
     const outsidePress = await findEmptyPanePoint(page)
     await page.mouse.click(outsidePress.cssX, outsidePress.cssY)
     await page.waitForTimeout(250)
@@ -891,7 +908,9 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     await expect(settingsDialog(page)).toHaveCount(0)
     // Closing the dialog is not a deselect: the object stays selected until a
     // press elsewhere on the pane.
-    expect(await bandColumnInk(page, redPixel, BAND_RED)).toBeGreaterThan(bareInk + 2)
+    expect(await bandColumnInk(page, redPixel, BAND_RED)).toBeGreaterThan(
+      bareInk + BAND_HALO_MIN_DELTA_PX,
+    )
     const emptyPoint = await findEmptyPanePoint(page)
     await page.mouse.click(emptyPoint.cssX, emptyPoint.cssY)
     await expect
@@ -984,14 +1003,18 @@ test.describe('Rolling VWAP band primitive interaction', () => {
 
     await page.mouse.click(red.cssX, red.cssY)
     await page.waitForTimeout(250)
-    expect(await bandColumnInk(page, red, BAND_RED)).toBeGreaterThan(redBare + 2)
+    expect(await bandColumnInk(page, red, BAND_RED)).toBeGreaterThan(
+      redBare + BAND_HALO_MIN_DELTA_PX,
+    )
     expect(await bandColumnInk(page, green, BAND_GREEN)).toBeLessThanOrEqual(
       greenBare + BAND_INK_DRIFT_PX,
     )
 
     await page.mouse.click(green.cssX, green.cssY)
     await page.waitForTimeout(250)
-    expect(await bandColumnInk(page, green, BAND_GREEN)).toBeGreaterThan(greenBare + 2)
+    expect(await bandColumnInk(page, green, BAND_GREEN)).toBeGreaterThan(
+      greenBare + BAND_HALO_MIN_DELTA_PX,
+    )
     expect(await bandColumnInk(page, red, BAND_RED)).toBeLessThanOrEqual(
       redBare + BAND_INK_DRIFT_PX,
     )
@@ -1008,7 +1031,17 @@ test.describe('Rolling VWAP band primitive interaction', () => {
     page,
   }) => {
     test.setTimeout(120_000)
-    await seedWorkspace(page, [instance('rv-1', { band1: BAND_RED, band2: BAND_GREEN, band3: BAND_BLUE })])
+    // 4σ, not the default 1σ: this test is about hide/show/delete and settings
+    // persistence, not band geometry, but its press target must still clear the
+    // native centre line by `CENTER_LINE_CLEARANCE_PX` (10 px). On the 1σ seed
+    // the chosen target measured 10.5–11 px from the centre line, i.e. 0.5–1 px
+    // of margin, so a live price range compressing the separation below 10 px in
+    // every column would leave no target at all and fail the 45 s poll. On this
+    // 4σ seed it measures 21.5 px, and the multiplier this test saves (3) is
+    // still found after the reload.
+    await seedWorkspace(page, [
+      instance('rv-1', { band1: BAND_RED, band2: BAND_GREEN, band3: BAND_BLUE }, [4, 0, 0]),
+    ])
     await page.goto('/')
     await expect(indicatorsTrigger(page)).toBeVisible()
 
