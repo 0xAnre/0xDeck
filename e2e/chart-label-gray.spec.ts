@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { mockApi } from '../perf/workload.mjs'
 import { mockHistoryMarket, seedHistoryWorkspace } from '../perf/history-workload.mjs'
+import { LABEL_INK_SAMPLING, type LabelInkSampling } from './platformTolerances.ts'
 
 /**
  * Issue #317: BTC Perpetual scale label text is the theme's muted gray at 50 % alpha.
@@ -180,9 +181,10 @@ async function readAxisSample(
   page: Page,
   paneIndex: number | 'time',
   background: Rgba,
+  labelInkSampling: LabelInkSampling = LABEL_INK_SAMPLING,
 ): Promise<AxisSample | null> {
   return page.evaluate(
-    ({ paneIndex: target, bg }) => {
+    ({ paneIndex: target, bg, inkSampling }) => {
       type Layer = { data: Uint8ClampedArray; width: number; height: number }
       const root = document.querySelector('[data-testid="btc-perp-chart"]')
       const table = root?.querySelector('table')
@@ -316,11 +318,37 @@ async function readAxisSample(
       }
       let labelKey: string | null = null
       let labelPixels = 0
-      for (const [key, count] of labelHistogram) {
-        if (count > labelPixels) {
-          labelKey = key
-          labelPixels = count
+      if (inkSampling === 'modal-exact-rgba') {
+        // Linux baseline (#335): the modal exact RGBA is the text core.
+        for (const [key, count] of labelHistogram) {
+          if (count > labelPixels) {
+            labelKey = key
+            labelPixels = count
+          }
         }
+      } else {
+        // macOS (#335): antialias edge pixels are more frequent than the core.
+        // Coverage is alpha on the transparent dark canvas, and distance from
+        // the opaque cream background, so pick the core, not an edge shade.
+        let bestAlpha = -1
+        let bestAlphaPixels = -1
+        let darkestKey: string | null = null
+        let darkestLuminance = Infinity
+        for (const [key, count] of labelHistogram) {
+          const [r, g, b, a] = key.split(',').map(Number)
+          if (a > bestAlpha || (a === bestAlpha && count > bestAlphaPixels)) {
+            bestAlpha = a
+            bestAlphaPixels = count
+            labelKey = key
+          }
+          const luminance = 0.299 * r + 0.587 * g + 0.114 * b
+          if (luminance < darkestLuminance) {
+            darkestLuminance = luminance
+            darkestKey = key
+          }
+        }
+        if (bg.a > 0 && darkestKey !== null) labelKey = darkestKey
+        labelPixels = labelKey === null ? 0 : labelHistogram.get(labelKey) ?? 0
       }
 
       // Auto-contrast glyph inside the plate box: the library only draws black or white.
@@ -374,7 +402,7 @@ async function readAxisSample(
         canvasCount: canvases.length,
       }
     },
-    { paneIndex, bg: background },
+    { paneIndex, bg: background, inkSampling: labelInkSampling },
   )
 }
 
@@ -503,6 +531,8 @@ async function expectHalfStrengthLabelChrome(
   const timeAxis = await readAxisSample(page, 'time', background)
   console.log('time-axis', JSON.stringify(timeAxis))
   expect(timeAxis).not.toBeNull()
+  // The expected token/alpha are unchanged on both platforms: only the
+  // platform's label-ink sampling rule differs (see platformTolerances.ts).
   expectNear(timeAxis!.labelInk, expected.canvasInk)
   expectFar(timeAxis!.labelInk, fullText)
   expect(Math.abs((timeAxis!.labelAlpha ?? 0) - expected.canvasAlpha)).toBeLessThanOrEqual(4)
@@ -512,6 +542,8 @@ async function expectHalfStrengthLabelChrome(
     const sample = await readAxisSample(page, paneIndex, background)
     console.log(`price-axis pane ${paneIndex}`, JSON.stringify(sample))
     expect(sample).not.toBeNull()
+    // Same assertion and same token/alpha on Linux and macOS; macOS samples
+    // the core instead of the modal antialias pixel (measured in #335).
     expectNear(sample!.labelInk, expected.canvasInk)
     expectFar(sample!.labelInk, fullText)
     expect(Math.abs((sample!.labelAlpha ?? 0) - expected.canvasAlpha)).toBeLessThanOrEqual(4)

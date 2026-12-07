@@ -559,8 +559,11 @@ test.describe('Rolling VWAP percentage bands (#282)', () => {
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
 
-    await expect.poll(async () => (await probeBands(page, { green: BAND_GREEN })).bands.green.count)
-      .toBeGreaterThan(0)
+    // p3 = 0 must remove band 3. Poll for that post-save paint instead of a
+    // state that was already true before Save (green was visible in stdev
+    // mode), which could read the previous frame's blue band.
+    await expect.poll(async () => (await probeBands(page, { blue: BAND_BLUE })).bands.blue.count)
+      .toBe(0)
     const percentageProbe = await probeBands(page, {
       red: BAND_RED,
       green: BAND_GREEN,

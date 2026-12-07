@@ -339,6 +339,23 @@ async function probeBandFills(page: Page, panelId = PANEL_A): Promise<BandProbe>
   )
 }
 
+/**
+ * Save applies the series presentation in place and the library schedules the
+ * repaint. Read pixels only after that frame: on macOS the immediate probe
+ * could still see the pre-save frame (measured: band 2's mid2 equalled band 1's
+ * saved mid2, 2 of 5 repeated runs). The assertions themselves are unchanged.
+ */
+async function settleRepaint(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => window.setTimeout(resolve, 100)),
+        )
+      }),
+  )
+}
+
 async function waitForFills(page: Page, panelId = PANEL_A): Promise<BandProbe> {
   await expect
     .poll(
@@ -445,6 +462,7 @@ test.describe('Rolling VWAP per-band Background (#282 extension)', () => {
     }
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
+    await settleRepaint(page)
 
     const afterNoop = await probeBandFills(page)
     expect(afterNoop.colors).toEqual(before.colors)
@@ -497,6 +515,7 @@ test.describe('Rolling VWAP per-band Background (#282 extension)', () => {
     await setBandFillOpacity(page, 1, 40)
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
+    await settleRepaint(page)
     const band1Saved = await probeBandFills(page)
     expect(band1Saved.colors.inner1).not.toEqual(baseline.colors.inner1)
     expect(band1Saved.colors.outer3).toEqual(baseline.colors.outer3)
@@ -515,6 +534,7 @@ test.describe('Rolling VWAP per-band Background (#282 extension)', () => {
     await setBandFillOpacity(page, 2, 20)
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
+    await settleRepaint(page)
     const band2Saved = await probeBandFills(page)
     expect(band2Saved.colors.outer3).toEqual(baseline.colors.outer3)
     expect(band2Saved.colors.mid2).not.toEqual(band1Saved.colors.mid2)
@@ -532,6 +552,7 @@ test.describe('Rolling VWAP per-band Background (#282 extension)', () => {
     await setBandFillOpacity(page, 3, 0)
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
+    await settleRepaint(page)
     const band3Zero = await probeBandFills(page)
     expect(band3Zero.colors.outer3).toEqual([253, 246, 227])
     expect(band3Zero.rows.blue).not.toBeNull()
@@ -546,6 +567,7 @@ test.describe('Rolling VWAP per-band Background (#282 extension)', () => {
     await setBandFillOpacity(page, 3, 25)
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
+    await settleRepaint(page)
     const band3On = await probeBandFills(page)
     expect(band3On.colors.outer3).not.toEqual([253, 246, 227])
     expect(new Set([rgb(band3On.colors.outer3), rgb(band3On.colors.mid2)]).size).toBe(2)
@@ -559,6 +581,7 @@ test.describe('Rolling VWAP per-band Background (#282 extension)', () => {
     await settingsDialog(page).locator('#rolling-vwap-band3-percentage').fill('3')
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
+    await settleRepaint(page)
     const percentageMode = await waitForFills(page)
     expect(percentageMode.colors).toEqual(band3On.colors)
     stored = (await storedInstances(page))[PANEL_A][0]
@@ -599,6 +622,7 @@ test.describe('Rolling VWAP per-band Background (#282 extension)', () => {
     await setBandFillOpacity(page, 1, 40)
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
+    await settleRepaint(page)
 
     const panelAAfter = await probeBandFills(page, PANEL_A)
     const panelBAfter = await probeBandFills(page, PANEL_B)
@@ -621,6 +645,7 @@ test.describe('Rolling VWAP per-band Background (#282 extension)', () => {
     await settingsDialog(page).locator('#rolling-vwap-band3-multiplier').fill('0')
     await settingsDialog(page).getByRole('button', { name: 'Save' }).click()
     await expect(settingsDialog(page)).toHaveCount(0)
+    await settleRepaint(page)
     await expect
       .poll(async () => (await probeBandFills(page, PANEL_A)).rows.blue)
       .toBeNull()
