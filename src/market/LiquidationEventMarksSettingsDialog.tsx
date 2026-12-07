@@ -15,7 +15,13 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY } from '@/market/liquidationEventMarksData'
+import {
+  LIQUIDATION_EVENT_MARKS_PAGE_BUDGET_SUMMARY,
+} from '@/market/liquidationEventMarksData'
+import {
+  LIQUIDATION_EVENT_MARKS_SOURCE_LABEL,
+  LIQUIDATION_EVENT_MARKS_SOURCE_NOTE,
+} from '@/market/liquidationEventMarksLabel'
 import {
   liquidationEventMarksSettingsDraftFrom,
   liquidationEventMarksSettingsDraftPatch,
@@ -54,12 +60,16 @@ function notionalInputValue(value: number): string {
  * Draft-based settings for the Liquidation Event Marks overlay.
  *
  * The dialog exposes exactly the three settings the object owns — minimum
- * notional, the two side toggles and the label threshold. It deliberately has
- * **no colour, opacity or width control**: the side pair is fixed semantic data
- * (long red, short green) and length/thickness/opacity encode the event's
- * notional. That omission is documented in
- * `docs/CHART-OBJECT-STANDARD.md#liquidation-event-marks-292-must` and stated in
- * the dialog body so it never reads as a missing control.
+ * notional, the two side toggles and the label threshold — and states the data
+ * source (Issue #301): the marks are Binance USD-M executions on either candle
+ * exchange, labelled `Binance liquidations` in the body and drawn at their raw
+ * Binance prices. It deliberately has **no colour, opacity or width control**:
+ * the side pair is fixed semantic data (long red, short green) and
+ * length/thickness/opacity encode the event's notional. That omission is
+ * documented in `docs/CHART-OBJECT-STANDARD.md#liquidation-event-marks-292-must`
+ * and stated in the dialog body so it never reads as a missing control. No
+ * setting is exchange-specific: the same persisted record applies on both
+ * candle exchanges.
  */
 function LiquidationEventMarksSettingsDialogBody({
   settings,
@@ -79,6 +89,16 @@ function LiquidationEventMarksSettingsDialogBody({
     <>
       <div className={CHART_SETTINGS_DIALOG_BODY_CLASS}>
         <FieldGroup>
+          <Field>
+            <FieldLabel>Source</FieldLabel>
+            <FieldDescription>
+              <span data-testid="liquidation-event-marks-source">
+                {LIQUIDATION_EVENT_MARKS_SOURCE_LABEL}
+              </span>
+            </FieldDescription>
+            <FieldDescription>{LIQUIDATION_EVENT_MARKS_SOURCE_NOTE}</FieldDescription>
+          </Field>
+
           <Field>
             <FieldLabel htmlFor="liquidation-event-marks-min-notional">
               Minimum notional (USD)
@@ -240,7 +260,8 @@ export function LiquidationEventMarksSettingsDialog({
           <DialogTitle>Liquidation Event Marks settings</DialogTitle>
           <DialogDescription>
             Real Binance USD-M BTCUSDT liquidation executions: one horizontal mark
-            per event, at its execution price inside its own candle.
+            per event, at its raw execution price inside the candle that contains
+            it. The events are Binance data on either candle exchange.
           </DialogDescription>
         </DialogHeader>
         {open ? (

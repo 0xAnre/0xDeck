@@ -229,6 +229,7 @@ const SOURCE_LABELLED_INDICATORS = [
   'liquidation-levels',
   'stop-loss-levels',
   'take-profit-levels',
+  'liquidation-event-marks',
 ] as const satisfies readonly MarketIndicatorId[]
 
 const AVAILABLE_ON_BOTH_CHARTS: readonly MarketIndicatorId[] = [
@@ -241,9 +242,9 @@ describe('indicator availability (Issue #306)', () => {
     for (const exchange of MARKET_EXCHANGES) {
       for (const interval of CANDLE_INTERVALS) {
         // This is the exact builder `useMarketWidgetSettings` registers as the
-        // header menu's `marketIndicatorOptions`. The four source-labelled
-        // indicators are enabled on both candle exchanges at every interval;
-        // the chart exchange only adds the menu source suffix where an
+        // header menu's `marketIndicatorOptions`. Every source-labelled indicator
+        // (and Rolling VWAP Distance) is enabled on both candle exchanges at every
+        // interval; the chart exchange only adds the menu source suffix where an
         // indicator reads another venue's feed.
         const options = buildMarketIndicatorOptions(interval, exchange)
         for (const indicatorId of AVAILABLE_ON_BOTH_CHARTS) {
@@ -266,6 +267,7 @@ describe('indicator availability (Issue #306)', () => {
       ['liquidation-levels', 'Liquidation Levels · Hyperliquid data'],
       ['stop-loss-levels', 'Stop Loss Levels · Hyperliquid data'],
       ['take-profit-levels', 'Take Profit Levels · Hyperliquid data'],
+      ['liquidation-event-marks', 'Liquidation Event Marks · Binance data'],
       ['rolling-vwap-distance', 'Rolling VWAP Distance'],
     ]
     for (const exchange of MARKET_EXCHANGES) {
@@ -295,7 +297,21 @@ describe('indicator availability (Issue #306)', () => {
       'stop-loss-levels': 'hyperliquid',
       'take-profit-levels': 'hyperliquid',
       'aggregated-liquidations': 'binance',
+      'liquidation-event-marks': 'binance',
     })
+  })
+
+  it('gates no indicator by the chart exchange after Issue #301', () => {
+    // The last exchange-scoped row was Liquidation Event Marks; it is now
+    // source-labelled and offered on both charts, so the table is empty and no
+    // row can carry an `· X only` suffix again without a table entry.
+    for (const indicatorId of MARKET_INDICATOR_IDS) {
+      assert.equal(indicatorExchangeRequirement(indicatorId), null, indicatorId)
+      assert.equal(indicatorExchangeRequirementLabel(indicatorId), null, indicatorId)
+      for (const exchange of MARKET_EXCHANGES) {
+        assert.equal(isIndicatorSupportedOnExchange(indicatorId, exchange), true)
+      }
+    }
   })
 })
 
@@ -311,37 +327,41 @@ describe('liquidation-event-marks registry', () => {
         isIndicatorSupportedOnInterval('liquidation-event-marks', interval),
         true,
       )
-      const option = buildMarketIndicatorOptions(interval, 'binance').find(
-        (item) => item.value === 'liquidation-event-marks',
-      )
-      assert.equal(option?.label, 'Liquidation Event Marks')
-      assert.equal(option?.disabled, false)
+      for (const exchange of MARKET_EXCHANGES) {
+        const option = buildMarketIndicatorOptions(interval, exchange).find(
+          (item) => item.value === 'liquidation-event-marks',
+        )
+        // The row states the feed on both charts; it never names the chart's own
+        // exchange, so a Hyperliquid chart cannot read as Hyperliquid data.
+        assert.equal(option?.label, 'Liquidation Event Marks · Binance data')
+        assert.equal(option?.disabled, false)
+      }
     }
   })
 
-  it('is Binance USD-M only, so the menu names Binance on Hyperliquid', () => {
-    assert.equal(
-      indicatorExchangeRequirement('liquidation-event-marks'),
-      'binance',
-    )
-    assert.equal(
-      indicatorExchangeRequirementLabel('liquidation-event-marks'),
-      'Binance only',
-    )
-    assert.equal(
-      isIndicatorSupportedOnExchange('liquidation-event-marks', 'binance'),
-      true,
-    )
-    assert.equal(
-      isIndicatorSupportedOnExchange('liquidation-event-marks', 'hyperliquid'),
-      false,
-    )
-    const hyperliquidOption = buildMarketIndicatorOptions(
-      '1m',
-      'hyperliquid',
-    ).find((item) => item.value === 'liquidation-event-marks')
-    assert.equal(hyperliquidOption?.label, 'Liquidation Event Marks · Binance only')
-    assert.equal(hyperliquidOption?.disabled, true)
+  it('is offered on both chart exchanges and says its data is Binance (Issue #301)', () => {
+    assert.equal(indicatorExchangeRequirement('liquidation-event-marks'), null)
+    assert.equal(indicatorExchangeRequirementLabel('liquidation-event-marks'), null)
+    for (const exchange of MARKET_EXCHANGES) {
+      assert.equal(isIndicatorSupportedOnExchange('liquidation-event-marks', exchange), true)
+    }
+    // One venue table feeds the menu suffix, the dialog/hover wording (through
+    // `liquidationEventMarksLabel`) and the on-chart pane token.
+    assert.equal(indicatorDataSource('liquidation-event-marks'), 'binance')
+    assert.equal(indicatorDataSourceLabel('liquidation-event-marks'), 'Binance data')
+    assert.deepEqual(indicatorDataSourceToken('liquidation-event-marks'), {
+      label: 'BINANCE',
+      compactLabel: 'BIN',
+    })
+    for (const exchange of MARKET_EXCHANGES) {
+      for (const interval of CANDLE_INTERVALS) {
+        const option = buildMarketIndicatorOptions(interval, exchange).find(
+          (item) => item.value === 'liquidation-event-marks',
+        )
+        assert.equal(option?.label, marketIndicatorListLabel('liquidation-event-marks'))
+        assert.equal(option?.disabled, false)
+      }
+    }
   })
 
   it('does not widen the required VWAP context', () => {

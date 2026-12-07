@@ -138,8 +138,9 @@ export function useMarketWidgetSettings(args: UseMarketWidgetSettingsArgs) {
       marketIndicators: headerSettings.indicators ? marketIndicators : undefined,
       // Source-labelled indicators are offered on both candle exchanges and only
       // state their feed (`· Binance data` / `· Hyperliquid data`, Issue #306).
-      // Liquidation Event Marks stay a Binance USD-M overlay (Issue #292), so
-      // that one row is explicitly unavailable on the other venue.
+      // Liquidation Event Marks joined that set in Issue #301: the row is enabled
+      // on either chart and reads `Liquidation Event Marks · Binance data`, so no
+      // row is exchange-gated any more.
       marketIndicatorOptions: headerSettings.indicators
         ? buildMarketIndicatorOptions(marketInterval, marketExchange).filter(
             (option) => option.value !== 'rolling-vwap',

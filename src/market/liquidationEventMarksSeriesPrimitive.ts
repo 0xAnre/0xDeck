@@ -44,9 +44,14 @@ import {
 } from './liquidationEventMarks.ts'
 import type { LiquidationEventMarksSettings } from './liquidationEventMarksSettings.ts'
 import {
+  LIQUIDATION_EVENT_MARKS_LABEL_ROW,
+  liquidationEventMarksPaneLabel,
+} from './liquidationEventMarksLabel.ts'
+import {
   MARKET_STYLE_PALETTE,
   marketStyleColorWithOpacity,
 } from './marketStylePalette.ts'
+import { paintPaneStatusLabel, type PaneStatusLabel } from './paneStatusLabel.ts'
 
 export type LiquidationEventMarksPrimitiveContext = {
   /**
@@ -60,6 +65,13 @@ export type LiquidationEventMarksPrimitiveContext = {
   /** Loaded candles, ascending by open time. */
   candles: readonly LiquidationEventMarkCandle[]
   intervalDurationSeconds: number
+  /**
+   * Pane label stating the overlay's data source (Issue #301), composed on every
+   * paint like the price-level profiles' labels. Defaults to
+   * `liquidationEventMarksPaneLabel()`, so the production path can never paint a
+   * label naming a different venue.
+   */
+  label?: () => PaneStatusLabel
 }
 
 export type LiquidationEventMarksPrimitiveStats = {
@@ -316,15 +328,39 @@ export function resolveLiquidationEventMarksGeometry(params: {
 class LiquidationEventMarksRenderer implements IPrimitivePaneRenderer {
   private readonly _marks: readonly LiquidationEventMark[]
   private readonly _labelColor: string
+  private readonly _paneLabel: PaneStatusLabel | null
 
-  constructor(marks: readonly LiquidationEventMark[], labelColor: string) {
+  constructor(
+    marks: readonly LiquidationEventMark[],
+    labelColor: string,
+    paneLabel: PaneStatusLabel | null,
+  ) {
     this._marks = marks
     this._labelColor = labelColor
+    this._paneLabel = paneLabel
   }
 
   draw(target: CanvasRenderingTarget2D): void {
-    if (this._marks.length === 0) return
+    if (this._marks.length > 0) this._drawMarks(target)
+    const paneLabel = this._paneLabel
+    if (paneLabel === null) return
+    // The source label is painted even when the visible window holds no event:
+    // an empty window must still read as the Binance-sourced overlay it is (Issue
+    // #301), and it goes through the shared pane-label painter so it states its
+    // feed with the same font, insets and source-token degradation as every pane.
+    target.useBitmapCoordinateSpace((scope) => {
+      paintPaneStatusLabel({
+        context: scope.context,
+        horizontalPixelRatio: scope.horizontalPixelRatio,
+        verticalPixelRatio: scope.verticalPixelRatio,
+        bitmapWidth: scope.bitmapSize.width,
+        label: paneLabel,
+        row: LIQUIDATION_EVENT_MARKS_LABEL_ROW,
+      })
+    })
+  }
 
+  private _drawMarks(target: CanvasRenderingTarget2D): void {
     // Marks are crisp geometry: bitmap space, integer pixels, ×DPR widths.
     target.useBitmapCoordinateSpace((scope) => {
       const { context, horizontalPixelRatio, verticalPixelRatio, bitmapSize } = scope
@@ -385,6 +421,7 @@ class LiquidationEventMarksPaneView implements IPrimitivePaneView {
   private readonly _onStats: (stats: LiquidationEventMarksPrimitiveStats) => void
   private _marks: readonly LiquidationEventMark[] = []
   private _labelColor: string = FALLBACK_LABEL_TEXT_COLOR
+  private _paneLabel: PaneStatusLabel | null = null
 
   constructor(
     getChart: () => IChartApi | null,
@@ -407,28 +444,35 @@ class LiquidationEventMarksPaneView implements IPrimitivePaneView {
     const series = this._getSeries()
     if (!chart || !series) {
       this._marks = []
+      this._paneLabel = null
       this._onStats(EMPTY_STATS)
       return
     }
-    const geometry = resolveLiquidationEventMarksGeometry({
-      chart,
-      series,
-      context: this._getContext(),
-    })
+    const context = this._getContext()
+    const geometry = resolveLiquidationEventMarksGeometry({ chart, series, context })
     if (geometry === null) {
       this._marks = []
+      this._paneLabel = null
       this._onStats(EMPTY_STATS)
       return
     }
     this._marks = geometry.marks
+    // Composed on every paint, from the current chart state, exactly like the
+    // price-level profiles: nothing about the source is cached across frames.
+    this._paneLabel = context.enabled
+      ? (context.label ?? liquidationEventMarksPaneLabel)()
+      : null
     this._labelColor = resolveLabelTextColor(chart)
     this._onStats(geometry.stats)
   }
 
   renderer(): IPrimitivePaneRenderer | null {
-    return this._marks.length === 0
-      ? null
-      : new LiquidationEventMarksRenderer(this._marks, this._labelColor)
+    if (this._marks.length === 0 && this._paneLabel === null) return null
+    return new LiquidationEventMarksRenderer(
+      this._marks,
+      this._labelColor,
+      this._paneLabel,
+    )
   }
 }
 

@@ -453,6 +453,10 @@ import {
   type LiquidationEventMark,
 } from '@/market/liquidationEventMarks'
 import {
+  liquidationEventMarksHoverSourceLine,
+  liquidationEventMarksPaneLabel,
+} from '@/market/liquidationEventMarksLabel'
+import {
   LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE,
   createLiquidationEventMarksHistoryState,
   describeLiquidationEventMarksCoverage,
@@ -1036,9 +1040,13 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const liquidationsEnabled = activeIndicators.includes('aggregated-liquidations')
 
   /**
-   * The liquidation event marks are Binance USD-M execution data, so the
-   * indicator is unavailable on another candle exchange (the menu says
-   * "Binance only") and its buffer/relay/walk are never started there.
+   * The liquidation event marks are Binance USD-M execution data drawn on either
+   * candle exchange (Issue #301): the menu row always says `· Binance data`, the
+   * settings dialog and the hover readout say `Binance liquidations`, and the
+   * candle pane carries the same source in its pane label. Availability is
+   * therefore interval-only — nothing about the buffer, relay or walk depends on
+   * the chart's exchange, and no Hyperliquid kline or liquidation request is made
+   * for it.
    */
   const liquidationEventMarksEnabled = activeIndicators.includes(
     'liquidation-event-marks',
@@ -3966,8 +3974,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * Liquidation event marks (#292): one series primitive on the candle series.
    * It paints above the candles and below the crosshair, keeps no selection and
    * owns no hit-testable geometry — marks are a data overlay, not chart objects.
-   * The context reports `enabled: false` while the indicator is off or the
-   * exchange/interval is unsupported, and the view then keeps no model at all.
+   * It also paints the overlay's own pane label, so the chart body states that
+   * the marks are Binance data on either candle exchange (Issue #301).
+   * The context reports `enabled: false` while the indicator is off or its
+   * interval is unsupported, and the view then keeps no model and paints nothing.
    */
   useEffect(() => {
     const chart = chartRef.current
@@ -3984,6 +3994,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         intervalDurationSeconds: candleIntervalDurationSeconds(
           activeIntervalRef.current,
         ),
+        // The pane label states the feed (Issue #301): the marks are Binance data
+        // on either candle exchange, so the chart body never reads as Hyperliquid
+        // liquidations while the Indicators menu is closed.
+        label: liquidationEventMarksPaneLabel,
       }),
     )
     liquidationEventMarksAttachmentRef.current = attachment
@@ -5220,14 +5234,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     liquidationEventMarksNotice.interval === interval
       ? liquidationEventMarksNotice.message
       : null
-  // Exchange scope is provenance, not an empty result: an indicator left active
-  // on the other venue says why it draws nothing instead of looking like a
-  // window with no liquidations.
-  const liquidationEventMarksExchangeNotice =
-    liquidationEventMarksEnabled &&
-    !isIndicatorSupportedOnExchange('liquidation-event-marks', exchange)
-      ? 'Liquidation Event Marks are Binance USD-M only; this chart uses Hyperliquid.'
-      : null
   const liquidationLevelsNotice = describeLiquidationLevelsStatus({
     enabled: priceLevelEnabled.liquidation,
     status: liquidationLevelsFeedState,
@@ -5259,9 +5265,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     ...(activeLiquidationEventMarksNotice === null
       ? []
       : [activeLiquidationEventMarksNotice]),
-    ...(liquidationEventMarksExchangeNotice === null
-      ? []
-      : [liquidationEventMarksExchangeNotice]),
   ]
 
   // Both VWAP dialogs are per-instance, so their descriptions name the instance
@@ -5510,16 +5513,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
                 ? 'label hidden at this zoom'
                 : 'labelled'}
           </span>
-          {hoveredLiquidationEventMark.executionPrice !==
-            hoveredLiquidationEventMark.price && (
-            <span className="text-muted-foreground">
-              drawn at the candle edge (
-              {hoveredLiquidationEventMark.price.toLocaleString(undefined, {
-                maximumFractionDigits: 2,
-              })}
-              )
-            </span>
-          )}
+          <span
+            className="text-muted-foreground"
+            data-liquidation-event-mark-source="binance"
+          >
+            {liquidationEventMarksHoverSourceLine()}
+          </span>
         </div>
       )}
 

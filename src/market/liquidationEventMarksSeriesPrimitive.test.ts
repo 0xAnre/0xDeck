@@ -16,6 +16,7 @@ import {
   sliceLiquidationEventMarkEvents,
   type LiquidationEventMarksPrimitiveContext,
 } from './liquidationEventMarksSeriesPrimitive.ts'
+import { liquidationEventMarksPaneLabel } from './liquidationEventMarksLabel.ts'
 import { marketStyleColorWithOpacity } from './marketStylePalette.ts'
 
 const T0 = 1_700_000_000
@@ -39,6 +40,18 @@ type Text = {
   y: number
   align: string
   style: string
+}
+
+/**
+ * Pane-label text the primitive paints on top of the marks' value labels, so a
+ * test can read the mark labels alone.
+ */
+const PANE_LABEL_TEXT = liquidationEventMarksPaneLabel().text
+
+function markTexts(canvas: { texts: Text[] }): string[] {
+  return canvas.texts
+    .filter((text) => text.text !== PANE_LABEL_TEXT)
+    .map((text) => text.text)
 }
 
 function fakeCanvas(width: number, height: number, dpr = 1) {
@@ -65,6 +78,10 @@ function fakeCanvas(width: number, height: number, dpr = 1) {
         align: String(this.textAlign),
         style: String(this.fillStyle),
       })
+    },
+    // The shared pane-label painter measures its text against the pane width.
+    measureText(text: string) {
+      return { width: text.length * 6 }
     },
   }
   const target = {
@@ -250,7 +267,7 @@ describe('liquidation event marks primitive redraw lifecycle', () => {
     assert.equal(h.counts.requests, 2)
   })
 
-  it('settles to zero requests after the initial paint in every inactive state', () => {
+  it('settles to zero requests after the initial paint, and paints only the source label without marks', () => {
     const disabled = setup({ events: defaultEvents(), enabled: false })
     const empty = setup({ events: [] })
     const noCandles = setup({ events: defaultEvents(), candles: [] })
@@ -259,7 +276,18 @@ describe('liquidation event marks primitive redraw lifecycle', () => {
       const before = h.counts.requests
       for (let index = 0; index < 3; index += 1) h.updateViews()
       assert.equal(h.counts.requests, before)
-      assert.equal(h.primitive.paneViews()[0].renderer(), null)
+    }
+
+    // Disabled means zero work: no marks and no pane label.
+    assert.equal(disabled.primitive.paneViews()[0].renderer(), null)
+    // Enabled with nothing to draw still states the feed: one label, no marks.
+    for (const h of [empty, noCandles]) {
+      const canvas = h.draw()
+      assert.equal(canvas.fills.length, 0)
+      assert.deepEqual(
+        canvas.texts.map((text) => text.text),
+        ['LIQ EVT · BINANCE'],
+      )
     }
   })
 
@@ -350,11 +378,33 @@ describe('liquidation event marks primitive painting', () => {
     assert.equal(canvas.fills[2].style, 'rgba(239, 68, 68, 0.77)')
     assert.equal(canvas.fills[3].style, 'rgba(239, 68, 68, 0.94)')
 
-    assert.equal(canvas.texts.length, 1)
+    assert.equal(canvas.texts.length, 2)
     assert.equal(canvas.texts[0].text, '$6M')
     assert.equal(canvas.texts[0].align, 'left')
     // Labels use the chart's theme text color, not a fixed light gray.
     assert.equal(canvas.texts[0].style, 'rgba(171, 205, 239, 0.9)')
+    // The last text is the source label: the chart body states that the marks
+    // are Binance data (Issue #301), painted through the shared pane-label painter.
+    assert.equal(canvas.texts[1].text, 'LIQ EVT · BINANCE')
+    assert.equal(canvas.texts[1].align, 'right')
+  })
+
+  it('paints the Binance source label on the candle pane line after the price levels', () => {
+    const h = setup({ events: defaultEvents() })
+    h.updateViews()
+    h.draw()
+    const label = h.primitive.paneViews()[0].renderer()
+    assert.ok(label)
+    // The renderer is created even when nothing else paints, so the source is
+    // readable without hovering and with the Indicators menu closed.
+    const empty = setup({ events: [] })
+    empty.updateViews()
+    assert.ok(empty.primitive.paneViews()[0].renderer())
+    const texts = empty.draw().texts
+    assert.equal(texts.length, 1)
+    assert.equal(texts[0].text, 'LIQ EVT · BINANCE')
+    // The three price-level profiles own lines 0–2; the marks take line 3.
+    assert.equal(texts[0].y, 40)
   })
 
   it('keeps its own 90 % label alpha when the chart text token already carries an alpha', () => {
@@ -368,7 +418,8 @@ describe('liquidation event marks primitive painting', () => {
     })
     h.updateViews()
     const canvas = h.draw()
-    assert.equal(canvas.texts.length, 1)
+    assert.equal(markTexts(canvas).length, 1)
+    assert.equal(markTexts(canvas)[0], '$6M')
     assert.equal(canvas.texts[0].style, 'rgba(161, 161, 161, 0.9)')
   })
 
@@ -428,27 +479,36 @@ describe('liquidation event marks primitive painting', () => {
     )
   })
 
-  it('keeps every painted mark inside its candle low...high band and bar width', () => {
+  it('draws every mark at its raw execution price, inside its own candle column (Issue #301)', () => {
     const h = setup({ events: defaultEvents() })
     h.updateViews()
     const canvas = h.draw()
-    const bands = [
-      { yHigh: h.priceToY(200), yLow: h.priceToY(100), centerX: 20 },
-      { yHigh: h.priceToY(200), yLow: h.priceToY(100), centerX: 20 },
-      { yHigh: h.priceToY(190), yLow: h.priceToY(140), centerX: 40 },
-      { yHigh: h.priceToY(210), yLow: h.priceToY(150), centerX: 60 },
+    // Trade-time order: 250 (above candle 0's high), 50 (below its low), 160 c1, 180 c2.
+    const expected = [
+      { price: 250, centerX: h.timeToX(T0) },
+      { price: 50, centerX: h.timeToX(T0) },
+      { price: 160, centerX: h.timeToX(T0 + MINUTE) },
+      { price: 180, centerX: h.timeToX(T0 + 2 * MINUTE) },
     ]
-    for (let index = 0; index < canvas.fills.length; index += 1) {
+    assert.equal(canvas.fills.length, expected.length)
+    for (let index = 0; index < expected.length; index += 1) {
       const fill = canvas.fills[index]
-      const band = bands[index]
+      const item = expected[index]
       const centerY = fill.y + fill.height / 2
-      assert.ok(centerY >= band.yHigh - 1, `mark ${index} stays below the high`)
-      assert.ok(centerY <= band.yLow + 1, `mark ${index} stays above the low`)
-      assert.ok(fill.x >= band.centerX - BAR_SPACING * 0.75)
-      assert.ok(fill.x + fill.width <= band.centerX + BAR_SPACING * 0.75)
+      // The price channel is the event's own Binance price, never clamped into
+      // the candle's `low…high` band.
+      assert.ok(
+        Math.abs(centerY - h.priceToY(item.price)) <= 1,
+        `mark ${index} must draw its raw execution price`,
+      )
+      assert.ok(fill.x >= item.centerX - BAR_SPACING * 0.75)
+      assert.ok(fill.x + fill.width <= item.centerX + BAR_SPACING * 0.75)
       assert.ok(fill.height >= 2)
       assert.ok(fill.width >= 1)
     }
+    // Both off-band events really are outside their candle band.
+    assert.ok(h.priceToY(250) < h.priceToY(200))
+    assert.ok(h.priceToY(50) > h.priceToY(100))
   })
 
   it('scales bitmap geometry by DPR without moving the CSS centre', () => {
@@ -546,7 +606,9 @@ describe('liquidation event marks primitive filtering and live append', () => {
     h.primitive.invalidate()
     h.updateViews()
     assert.equal(h.primitive.stats().marks, 0)
-    assert.equal(h.primitive.paneViews()[0].renderer(), null)
+    // Nothing is marked, but the pane still states the overlay's source.
+    assert.equal(h.draw().fills.length, 0)
+    assert.deepEqual(markTexts(h.draw()), [])
   })
 
   it('honours the label threshold on repaint, keeping every mark hoverable', () => {
@@ -554,7 +616,7 @@ describe('liquidation event marks primitive filtering and live append', () => {
     h.updateViews()
     assert.equal(h.primitive.stats().marks, 4)
     assert.equal(h.primitive.stats().labels, 2)
-    const texts = h.draw().texts.map((text) => text.text)
+    const texts = markTexts(h.draw())
     assert.deepEqual(texts, ['$1M', '$6M'])
 
     h.context.settings = { ...h.context.settings, labelThresholdUsd: 10_000_000 }
@@ -656,11 +718,11 @@ describe('liquidation event marks visible-window bound', () => {
     )
   })
 
-  it('does not paint a label when the bar spacing is too narrow to read it', () => {
+  it('does not paint a value label when the bar spacing is too narrow to read it', () => {
     const h = setup({ events: defaultEvents(), barSpacing: 4 })
     h.updateViews()
     assert.ok(h.primitive.stats().marks > 0)
     assert.equal(h.primitive.stats().labels, 0)
-    assert.equal(h.draw().texts.length, 0)
+    assert.deepEqual(markTexts(h.draw()), [])
   })
 })

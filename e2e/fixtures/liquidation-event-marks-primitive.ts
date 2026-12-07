@@ -15,6 +15,7 @@ import {
   LiquidationEventMarksSeriesPrimitive,
   type LiquidationEventMarksPrimitiveContext,
 } from '../../src/market/liquidationEventMarksSeriesPrimitive.ts'
+import { liquidationEventMarksPaneLabel } from '../../src/market/liquidationEventMarksLabel.ts'
 
 /**
  * Real installed-lightweight-charts (5.2.x) harness for the liquidation event
@@ -24,6 +25,11 @@ import {
  * counts `requestUpdate()` callbacks, library `updateAllViews()` passes and real
  * canvas fills/texts per animation frame. The spec asserts counters and pixel
  * geometry; the harness itself asserts nothing and never measures time.
+ *
+ * Every mark is painted at its **raw** Binance execution price (Issue #301), so
+ * the harness exposes `priceToY`/`candleCenterX` and the spec maps each seeded
+ * event to the exact pixel it must occupy, including the two seeded prices that
+ * fall outside their candle's `low…high` band.
  */
 
 type MarkFill = {
@@ -53,6 +59,7 @@ type Harness = {
   }
   lastFrameMarkFills: () => MarkFill[]
   lastFrameTexts: () => Array<{ text: string; x: number; y: number }>
+  lastFramePaneLabels: () => Array<{ text: string; x: number; y: number }>
   setSettings: (patch: Partial<LiquidationEventMarksSettings>) => void
   setEnabled: (enabled: boolean) => void
   setEvents: (events: AggregatedLiquidationEvent[]) => void
@@ -62,6 +69,10 @@ type Harness = {
     lowY: number
     highY: number
   }>
+  /** CSS-pixel y of a raw price on the chart's own price scale. */
+  priceToY: (price: number) => number | null
+  /** CSS-pixel x of a candle's centre. */
+  candleCenterX: (index: number) => number | null
   barSpacing: () => number
   panLogical: (from: number, to: number) => void
   dispose: () => void
@@ -86,6 +97,7 @@ let requestUpdates = 0
 let viewUpdates = 0
 let fills: MarkFill[] = []
 let texts: Array<{ text: string; x: number; y: number; frame: number }> = []
+let paneLabels: Array<{ text: string; x: number; y: number; frame: number }> = []
 
 const originalRequestAnimationFrame = window.requestAnimationFrame.bind(window)
 window.requestAnimationFrame = (callback: FrameRequestCallback) => {
@@ -132,6 +144,7 @@ CanvasRenderingContext2D.prototype.fillRect = function (
 }
 
 const originalFillText = CanvasRenderingContext2D.prototype.fillText
+const PANE_LABEL_TEXT = liquidationEventMarksPaneLabel().text
 CanvasRenderingContext2D.prototype.fillText = function (
   this: CanvasRenderingContext2D,
   text: string,
@@ -140,8 +153,11 @@ CanvasRenderingContext2D.prototype.fillText = function (
   maxWidth?: number,
 ) {
   // Only the primitive's persistent value labels start with `$`; the chart's
-  // own axis/crosshair text is irrelevant to this harness.
+  // own axis/crosshair text is irrelevant to this harness. The overlay's own
+  // source label is recorded separately, so the value-label assertions stay
+  // value-label assertions.
   if (text.startsWith('$')) texts.push({ text, x, y, frame: frames })
+  if (text === PANE_LABEL_TEXT) paneLabels.push({ text, x, y, frame: frames })
   return originalFillText.call(this, text, x, y, maxWidth)
 }
 
@@ -156,7 +172,8 @@ type CandleRow = {
 const CANDLES: CandleRow[] = Array.from({ length: BAR_COUNT }, (_, index) => {
   const open = 110 + (index % 7) * 5
   const close = open + ((index % 3) - 1) * 8
-  // A strictly varying, open/close-enclosing band makes a clamping error visible.
+  // A strictly varying, open/close-enclosing band makes a raw-price placement
+  // error visible: a clamped mark would land on the band edge instead.
   return {
     time: (START + index * BAR_SECONDS) as UTCTimestamp,
     open,
@@ -197,7 +214,8 @@ function seedEvents(): AggregatedLiquidationEvent[] {
     tradeTime: tradeTimeSeconds * 1000,
   })
   return [
-    // Above the candle high and below the low: both must clamp inside the band.
+    // Above the candle high and below the low: both keep their raw price, which
+    // is what a Hyperliquid chart's basis can do to a Binance event (Issue #301).
     make('above-band', 'long', 100_000, START + 2 * BAR_SECONDS + 10, 500),
     make('below-band', 'short', 300_000, START + 5 * BAR_SECONDS + 10, 1),
     // Inside its own candle band; above the default label threshold.
@@ -278,6 +296,7 @@ const harness: Harness = {
   resetCounters() {
     fills = []
     texts = []
+    paneLabels = []
     requestUpdates = 0
     viewUpdates = 0
   },
@@ -308,6 +327,12 @@ const harness: Harness = {
     let last = -1
     for (const text of texts) if (text.frame > last) last = text.frame
     return texts.filter((text) => text.frame === last)
+  },
+
+  lastFramePaneLabels() {
+    let last = -1
+    for (const label of paneLabels) if (label.frame > last) last = label.frame
+    return paneLabels.filter((label) => label.frame === last)
   },
 
   setSettings(patch) {
@@ -346,6 +371,17 @@ const harness: Harness = {
 
   barSpacing() {
     return chart?.timeScale().options().barSpacing ?? 0
+  },
+
+  priceToY(price) {
+    if (!series) return null
+    return series.priceToCoordinate(price)
+  },
+
+  candleCenterX(index) {
+    const candle = candleData()[index]
+    if (!chart || !candle) return null
+    return chart.timeScale().timeToCoordinate(candle.time as UTCTimestamp)
   },
 
   panLogical(from, to) {

@@ -137,9 +137,11 @@ export const MARKET_INDICATOR_DEFINITIONS: Record<MarketIndicatorId, MarketIndic
     contextLevel: null,
   },
   'liquidation-event-marks': {
-    // Executed Binance USD-M liquidation events drawn inside their own candle
-    // (Issue #292). Event history is paged per loaded window and the live relay
-    // appends new events, so the object is available on every candle interval.
+    // Executed Binance USD-M liquidation events drawn at their raw execution
+    // price inside their own candle (Issues #292 and #301). The data is the
+    // Binance execution store plus the live relay, so the object draws on either
+    // candle exchange and is labelled `· Binance data`; event history is paged
+    // per loaded window, so it is available on every candle interval.
     label: 'Liquidation Event Marks',
     supportedIntervals: ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'],
     contextLevel: null,
@@ -170,19 +172,19 @@ export function isIndicatorSupportedOnInterval(
  * candles (Issue #306).
  *
  * The source never gates availability: every one of these indicators is offered
- * and works on either candle exchange. The record only supplies the explicit
- * `· Binance data` / `· Hyperliquid data` label suffix, so the user always knows
- * which feed the numbers belong to instead of the chart silently pretending the
- * values came from its own exchange.
+ * and works on either candle exchange, and the record only supplies the explicit
+ * `· Binance data` / `· Hyperliquid data` label suffix. That way the user always
+ * knows which feed the numbers belong to instead of the chart silently
+ * pretending the values came from its own exchange.
  *
  *  - `aggregated-liquidations` reads the Binance USD-M bucket store.
+ *  - `liquidation-event-marks` reads the Binance USD-M execution store and its
+ *    live relay (Issue #301 widened it from a Binance-only overlay to a
+ *    source-labelled overlay that also draws on a Hyperliquid chart).
  *  - the three live price-level profiles read the MarketLens Hyperliquid L4 feed.
  *
  * Rolling VWAP Distance is intentionally absent: it computes its own centre from
  * the chart's candles, so it carries no source suffix on either exchange.
- * Liquidation Event Marks are also absent: they are a Binance-only overlay
- * (Issue #292), so `MARKET_INDICATOR_EXCHANGE_ONLY` keeps that row unavailable
- * on a Hyperliquid chart instead of labelling a feed that never runs there.
  */
 export const MARKET_INDICATOR_DATA_SOURCE: Partial<
   Record<MarketIndicatorId, MarketExchange>
@@ -191,22 +193,22 @@ export const MARKET_INDICATOR_DATA_SOURCE: Partial<
   'stop-loss-levels': 'hyperliquid',
   'take-profit-levels': 'hyperliquid',
   'aggregated-liquidations': 'binance',
+  'liquidation-event-marks': 'binance',
 }
 
 /**
- * Indicators whose data is bound to one exchange (Issue #292).
+ * Indicators whose data is bound to one exchange.
  *
- * The liquidation event marks are real Binance USD-M `forceOrder` executions, so
- * they never render on a Hyperliquid chart: the menu shows an explicit
- * unavailable state there and the panel never starts their buffer, relay or walk.
- * Issue #306 removed the exchange gate for the source-labelled indicators above
- * (their labels state the feed on both charts); this map is event-marks only.
+ * Empty since Issue #301: the last entry here was `liquidation-event-marks`,
+ * which used to be a Binance-only overlay (Issue #292) and is now a
+ * source-labelled overlay available on both charts (see
+ * `MARKET_INDICATOR_DATA_SOURCE`). The table and the helpers below stay as the
+ * single place an exchange-scoped row would be declared, so such a row can never
+ * be added by a bespoke condition inside the menu builder.
  */
 export const MARKET_INDICATOR_EXCHANGE_ONLY: Partial<
   Record<MarketIndicatorId, MarketExchange>
-> = {
-  'liquidation-event-marks': 'binance',
-}
+> = {}
 
 export function indicatorExchangeRequirement(
   indicatorId: MarketIndicatorId,
@@ -284,17 +286,17 @@ export function marketIndicatorListLabel(indicatorId: MarketIndicatorId): string
 /**
  * Header menu options for one candle interval and chart exchange.
  *
- * Issue #306 removed the chart-exchange gate for the source-labelled indicators:
- * Aggregated Liquidations and the three price-level profiles are offered on both
- * candle exchanges and their label states the feed instead. The one remaining
- * exchange-scoped row is the Binance USD-M Liquidation Event Marks overlay
- * (Issue #292), which is disabled and suffixed `· Binance only` on a Hyperliquid
- * chart. `indicators.test.ts` pins the row set, the exact labels and both rules
- * for every interval; `useMarketWidgetSettings` registers this builder's array
- * unchanged as `marketIndicatorOptions`. The consumer path is covered by the
- * browser specs: `e2e/price-levels-app.spec.ts` (three profiles on a Binance
- * chart) and `e2e/chart-network-hygiene.spec.ts` (Aggregated Liquidations on a
- * Hyperliquid chart, row enabled and source-labelled).
+ * Neither source-labelled indicator set is gated by the chart exchange any more:
+ * Issue #306 opened Aggregated Liquidations and the three price-level profiles on
+ * both charts, and Issue #301 opened Liquidation Event Marks (Binance USD-M
+ * events on either chart, labelled `· Binance data`). Only the interval can
+ * disable a row today, and `MARKET_INDICATOR_EXCHANGE_ONLY` is empty;
+ * `indicators.test.ts` pins the row set, the exact labels and both rules for
+ * every interval and both exchanges. `useMarketWidgetSettings` registers this
+ * builder's array unchanged as `marketIndicatorOptions`. The consumer path is
+ * covered by the browser specs: `e2e/price-levels-app.spec.ts` (three profiles on
+ * a Binance chart) and `e2e/chart-network-hygiene.spec.ts` (Aggregated
+ * Liquidations on a Hyperliquid chart, row enabled and source-labelled).
  */
 export function buildMarketIndicatorOptions(
   interval: CandleInterval,
