@@ -37,6 +37,16 @@ export interface LiquidationLevelsSettings {
   shortOpacityPercent: number
   /** Bar extent, in percent of the candle pane's plot width (5–100). */
   maxWidthPercent: number
+  /**
+   * Cumulative liquidation-notional line (liquidation kind only; the trigger-
+   * order profiles ignore the field). Defaults on.
+   */
+  showCumulativeLine: boolean
+  /**
+   * Symmetric percentage read-out and its paired-level marker (liquidation
+   * kind only). Defaults on.
+   */
+  showSymmetricReadout: boolean
 }
 
 export const DEFAULT_LIQUIDATION_LEVELS_SETTINGS: LiquidationLevelsSettings = {
@@ -45,6 +55,8 @@ export const DEFAULT_LIQUIDATION_LEVELS_SETTINGS: LiquidationLevelsSettings = {
   shortColor: MARKET_SEMANTIC_NEGATIVE_COLOR,
   shortOpacityPercent: LIQUIDATION_LEVELS_DEFAULT_OPACITY_PERCENT,
   maxWidthPercent: LIQUIDATION_LEVELS_DEFAULT_MAX_WIDTH_PERCENT,
+  showCumulativeLine: true,
+  showSymmetricReadout: true,
 }
 
 export function sanitizeLiquidationLevelsMaxWidthPercent(value: unknown): number {
@@ -85,7 +97,29 @@ export function sanitizeLiquidationLevelsSettings(
     shortColor,
     shortOpacityPercent: shortOpacity,
     maxWidthPercent: sanitizeLiquidationLevelsMaxWidthPercent(record.maxWidthPercent),
+    showCumulativeLine:
+      typeof record.showCumulativeLine === 'boolean'
+        ? record.showCumulativeLine
+        : DEFAULT_LIQUIDATION_LEVELS_SETTINGS.showCumulativeLine,
+    showSymmetricReadout:
+      typeof record.showSymmetricReadout === 'boolean'
+        ? record.showSymmetricReadout
+        : DEFAULT_LIQUIDATION_LEVELS_SETTINGS.showSymmetricReadout,
   }
+}
+
+/**
+ * Whether a hovered liquidation row can change any chart output.
+ *
+ * The paired-level marker is the only hover-dependent paint, and it needs both
+ * the cumulative line (its draw pass) and the symmetric read-out (which
+ * resolves the pair). With either toggle off a hover changes nothing on the
+ * chart, so the panel must not request a primitive repaint for it.
+ */
+export function liquidationLevelsPaintsPairedMarker(
+  settings: LiquidationLevelsSettings,
+): boolean {
+  return settings.showCumulativeLine && settings.showSymmetricReadout
 }
 
 export function liquidationLevelsSettingsEqual(
@@ -97,6 +131,8 @@ export function liquidationLevelsSettingsEqual(
     a.longOpacityPercent === b.longOpacityPercent &&
     a.shortColor === b.shortColor &&
     a.shortOpacityPercent === b.shortOpacityPercent &&
-    a.maxWidthPercent === b.maxWidthPercent
+    a.maxWidthPercent === b.maxWidthPercent &&
+    a.showCumulativeLine === b.showCumulativeLine &&
+    a.showSymmetricReadout === b.showSymmetricReadout
   )
 }

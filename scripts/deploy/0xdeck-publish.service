@@ -1,0 +1,21 @@
+[Unit]
+# 0xDeck production publish (Issue #333). Fetches the artifact built by
+# .github/workflows/deploy-dist.yml and swaps /srv/0xdeck/dist.
+# It never builds: no npm, vite, tsc, eslint, pytest or browser runs here.
+Description=0xDeck publish prebuilt frontend artifact (fetch only, no build)
+Documentation=https://github.com/0xAnre/0xDeck/blob/main/docs/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# gh must resolve the root gh authentication (~/.config/gh/hosts.yml).
+Environment=HOME=/root
+WorkingDirectory=/srv/0xdeck
+ExecStart=/srv/0xdeck/scripts/deploy/fetch-and-publish.sh
+# Keep the trading stack on this box unaffected, and bound the job.
+Nice=10
+MemoryMax=512M
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal

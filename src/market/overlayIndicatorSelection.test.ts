@@ -74,6 +74,12 @@ describe('overlay indicator selection target', () => {
     assert.equal(isOverlayIndicatorSelectionTarget({ kind: 'market-indicator', indicatorId: 'rsi' }), true)
     assert.equal(isOverlayIndicatorSelectionTarget({ kind: 'rolling-vwap', instanceId: 'a' }), true)
     assert.equal(isOverlayIndicatorSelectionTarget({ kind: 'aggregated-liquidations' }), true)
+    // Liquidation event marks own no hit-testable geometry: they are a data
+    // overlay, never a selectable object with a halo or double-click target.
+    assert.equal(
+      isOverlayIndicatorSelectionTarget({ kind: 'liquidation-event-marks' }),
+      false,
+    )
     assert.equal(isOverlayIndicatorSelectionTarget({ kind: 'rectangle', instanceId: 'r' }), false)
     assert.equal(isOverlayIndicatorSelectionTarget({ kind: 'line', instanceId: 'l' }), false)
     assert.equal(
@@ -210,6 +216,13 @@ describe('overlay indicator selection lifetime', () => {
       ),
       false,
     )
+  })
+
+  it('keeps the liquidations selection on either candle exchange', () => {
+    // Issue #306 removed the exchange gate: the pane exists on both charts, so
+    // nothing exchange-scoped can release the selection.
+    const selection: OverlayIndicatorSelectionTarget = { kind: 'aggregated-liquidations' }
+    assert.equal(isOverlayIndicatorSelectionRendered(selection, renderState()), true)
   })
 
   it('treats an empty selection as always renderable', () => {

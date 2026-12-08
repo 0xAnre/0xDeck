@@ -5,16 +5,13 @@
  * is not. This module turns the feed state into one short panel notice — or
  * `null` when the profile is live and its own on-chart label is enough.
  */
-import { isIndicatorSupportedOnExchange } from './indicators.ts'
 import type { LiquidationLevelsFeedStatus } from './liquidationLevelsFeed.ts'
 import type { TpslFeedStatus } from './tpslLevelsFeed.ts'
 import {
-  PRICE_LEVEL_KIND_INDICATOR,
   PRICE_LEVEL_KIND_LABEL,
   TPSL_KIND_CHANNEL,
   type TpslKind,
 } from './priceLevelsKind.ts'
-import type { MarketExchange } from './types.ts'
 
 function formatClock(timeMs: number): string {
   const date = new Date(timeMs)
@@ -39,14 +36,10 @@ export function formatLiquidationLevelsPriceRange(
 
 export function describeLiquidationLevelsStatus(params: {
   enabled: boolean
-  exchange: MarketExchange
   status: LiquidationLevelsFeedStatus
 }): string | null {
-  const { enabled, exchange, status } = params
+  const { enabled, status } = params
   if (!enabled) return null
-  if (!isIndicatorSupportedOnExchange('liquidation-levels', exchange)) {
-    return 'Liquidation Levels · Hyperliquid BTC only — not available on Binance'
-  }
   if (status.error !== null) {
     return `Liquidation Levels · feed error — ${status.error}`
   }
@@ -77,18 +70,14 @@ export function describeLiquidationLevelsStatus(params: {
 export function describeTpslPriceLevelStatus(params: {
   kind: TpslKind
   enabled: boolean
-  exchange: MarketExchange
   status: TpslFeedStatus
   /** Optional clock for the quiet-channel check; omitted keeps render pure. */
   nowMs?: number
 }): string | null {
-  const { kind, enabled, exchange, status } = params
+  const { kind, enabled, status } = params
   const nowMs = params.nowMs ?? null
   if (!enabled) return null
   const label = PRICE_LEVEL_KIND_LABEL[kind]
-  if (!isIndicatorSupportedOnExchange(PRICE_LEVEL_KIND_INDICATOR[kind], exchange)) {
-    return `${label} · Hyperliquid BTC only — not available on Binance`
-  }
   const channel = status.channels[TPSL_KIND_CHANNEL[kind]]
   if (channel.error !== null) {
     return `${label} · feed error — ${channel.error}`

@@ -40,6 +40,8 @@ jobs:
         run: npm run test:t3chat
       - name: Navigation tests
         run: npm run test:navigation
+      - name: Deploy script tests
+        run: npm run test:deploy
 
   backend:
     name: Backend unit tests

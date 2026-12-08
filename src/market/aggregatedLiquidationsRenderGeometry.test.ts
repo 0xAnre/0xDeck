@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  bucketsWithinTimeRange,
   buildAggregatedLiquidationBarModels,
   liquidationSideWidths,
 } from './aggregatedLiquidationsRenderGeometry.ts'
@@ -25,6 +26,55 @@ describe('liquidationSideWidths', () => {
   it('keeps both sides at least one pixel wide for tiny bar spacing', () => {
     const { sideWidth } = liquidationSideWidths(0)
     assert.ok(sideWidth >= 1)
+  })
+})
+
+describe('bucketsWithinTimeRange', () => {
+  const buckets = Array.from({ length: 20_000 }, (_, index) => ({
+    time: 1_000_000 + index * 60,
+    long: 10,
+    short: 5,
+  }))
+
+  it('keeps exactly the inclusive visible slice', () => {
+    const slice = bucketsWithinTimeRange(buckets, {
+      from: buckets[19_000].time,
+      to: buckets[19_049].time,
+    })
+    assert.equal(slice.length, 50)
+    assert.equal(slice[0], buckets[19_000])
+    assert.equal(slice.at(-1), buckets[19_049])
+  })
+
+  it('keeps a single bucket when both edges land on it', () => {
+    assert.deepEqual(
+      bucketsWithinTimeRange(buckets, { from: buckets[7].time, to: buckets[7].time }),
+      [buckets[7]],
+    )
+  })
+
+  it('returns the whole array when the chart reports no visible range', () => {
+    // No data loaded yet: nothing can be projected, so there is nothing to save.
+    assert.equal(bucketsWithinTimeRange(buckets, null), buckets)
+  })
+
+  it('returns nothing for an empty array, an inverted range or a NaN edge', () => {
+    assert.deepEqual(bucketsWithinTimeRange([], { from: 0, to: 10 }), [])
+    assert.deepEqual(bucketsWithinTimeRange(buckets, { from: 10, to: 1 }), [])
+    assert.deepEqual(
+      bucketsWithinTimeRange(buckets, { from: Number.NaN, to: 10 }),
+      [],
+    )
+    assert.deepEqual(
+      bucketsWithinTimeRange(buckets, { from: 0, to: Number.POSITIVE_INFINITY }),
+      [],
+    )
+  })
+
+  it('returns nothing when the window sits outside every bucket', () => {
+    const last = buckets[buckets.length - 1].time
+    assert.deepEqual(bucketsWithinTimeRange(buckets, { from: 0, to: 20 }), [])
+    assert.deepEqual(bucketsWithinTimeRange(buckets, { from: last + 1, to: last + 60 }), [])
   })
 })
 

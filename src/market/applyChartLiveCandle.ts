@@ -14,6 +14,10 @@ import { applyAnchoredVwapDrawingInstancesLive } from './anchoredVwapDrawingChar
 import type { AnchoredVwapDrawingChartInstanceMap } from './anchoredVwapDrawingChartInstances.ts'
 import type { AnchoredVwapInstance } from './anchoredVwapInstances.ts'
 import { applyRollingVwapInstancesLive } from './rollingVwapChartInstances.ts'
+import {
+  applyRollingVwapDistanceLive,
+  type RollingVwapDistanceChartPaneBundle,
+} from './rollingVwapDistanceChartPane.ts'
 import type { RollingVwapChartInstanceMap } from './rollingVwapChartInstances.ts'
 import type { RollingVwapInstance } from './rollingVwapInstances.ts'
 import type { RsiChartPaneBundle } from './rsiChartPane.ts'
@@ -57,6 +61,11 @@ export type ChartSeriesBundle = {
   anchoredVwaps: AnchoredVwapDrawingChartInstanceMap
   /** RSI pane, present only while the RSI indicator is enabled on this panel. */
   rsi: RsiChartPaneBundle | null
+  /**
+   * Rolling VWAP distance pane, present only while its indicator is enabled on
+   * this panel. `null` means no distance derivation runs for this bundle.
+   */
+  rollingVwapDistance: RollingVwapDistanceChartPaneBundle | null
 }
 
 export type LiveVwapUpdateContext = {
@@ -135,6 +144,7 @@ export function applyChartLiveCandle(
     applyQuarterlyVwapLiveFromCandles(candles, bundle.quarterlyVwap)
     applyYearlyVwapLiveFromCandles(candles, bundle.yearlyVwap)
     applyRollingVwapInstancesLive(candles, bundle, rollingVwapInstances, rollingInterval)
+    applyRollingVwapDistanceLive(candles, bundle)
     applyAnchoredVwapDrawingInstancesLive(candles, bundle, anchoredVwapInstances)
     return
   }
@@ -156,5 +166,6 @@ export function applyChartLiveCandle(
   }
 
   applyRollingVwapInstancesLive(candles, bundle, rollingVwapInstances, rollingInterval)
+  applyRollingVwapDistanceLive(candles, bundle)
   applyAnchoredVwapDrawingInstancesLive(candles, bundle, anchoredVwapInstances)
 }

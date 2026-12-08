@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import time
 from contextlib import asynccontextmanager
@@ -265,19 +266,38 @@ def _validate_liquidation_history_before_id(
     return before_id
 
 
+def _validate_liquidation_history_min_notional(
+    min_notional: float | None,
+) -> float | None:
+    if min_notional is None:
+        return None
+    if not math.isfinite(min_notional) or min_notional < 0:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Query parameter 'min_notional' must be a finite number "
+                "greater than or equal to 0"
+            ),
+        )
+    return min_notional
+
+
 def _binance_liquidation_history(
     before: int | None,
     limit: int,
     before_id: str | None = None,
+    min_notional: float | None = None,
 ) -> dict[str, object]:
     safe_before = _validate_liquidation_history_before(before)
     safe_before_id = _validate_liquidation_history_before_id(
         safe_before, before_id
     )
     safe_limit = _validate_liquidation_history_limit(limit)
+    safe_min_notional = _validate_liquidation_history_min_notional(min_notional)
     page = liquidation_store.read_liquidation_history(
         before=safe_before,
         before_id=safe_before_id,
+        min_notional=safe_min_notional,
         limit=safe_limit,
     )
     return {
@@ -417,9 +437,12 @@ def get_binance_usdm_btcusdt_klines_volume_profile(
 def get_binance_usdm_btcusdt_liquidations_history(
     before: int | None = None,
     before_id: str | None = None,
+    min_notional: float | None = None,
     limit: int = liquidation_store.DEFAULT_HISTORY_LIMIT,
 ) -> dict[str, object]:
-    return _binance_liquidation_history(before, limit, before_id)
+    return _binance_liquidation_history(
+        before, limit, before_id, min_notional
+    )
 
 
 @app.get(LIQUIDATIONS_BUCKETS_PATH)

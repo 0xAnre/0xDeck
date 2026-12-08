@@ -1,8 +1,360 @@
 # Pi Runtime Adapter — 0xDeck
 
-This is a **runtime-specific** deployment guide for the first implementation of the agent-agnostic [workflow](../WORKFLOW.md) and [role contracts](../roles/). Pi is one possible runtime; shared role definitions **must not** depend on it. The shared workflow does not assume a fixed number of Coder slots; this adapter records the verified VPS deployment (three Coder slots) and the historical Mac migration.
+This is a **runtime-specific** deployment guide for the agent-agnostic [workflow](../WORKFLOW.md) and [role contracts](../roles/). Pi is one possible runtime; shared role definitions **must not** depend on it.
+
+> **Current state (Issue #333, Issue #339): the Mac is the development machine and the VPS is production-only.** The Orchestrator works in the canonical checkout `/Users/0xanrelins/0xdeck` on the Mac; the Reviewer works there by default or in a read-only detached review worktree (step 4); Coder work runs in five slot worktrees `/Users/0xanrelins/0xdeck-slots/slot-1` … `slot-5`, one per slot (see [Five Coder slots](#five-coder-slots-on-the-mac-issue-339)). The VPS build/test worktrees and the `deck-role` launcher described further down are **retired**; see [The Mac is the development machine](#the-mac-is-the-development-machine-issue-333) and [Deployment](hostinger-pargali.md#production-publish-authorized-automatic). Deploy/rollback: [docs/DEPLOY.md](../../docs/DEPLOY.md).
 
 > This document does not configure the user's Mac by itself. Its sample paths must be checked against the actual machine. Do not treat deployment examples as permissions to edit user machines, merge PRs or trigger agents.
+
+## The Mac is the development machine (Issue #333)
+
+Verified on 2026-12-07 on the user's Mac:
+
+| Component | Value |
+| --- | --- |
+| Hardware | 10 cores, 16 GB |
+| Repository | `/Users/0xanrelins/0xdeck` (clone of `0xAnre/0xDeck`, `main`) |
+| Node / npm | `v24.18.0` / `11.16.0` |
+| Python | `brew python@3.12` → `3.12.16`; backend venv at `backend/.venv` (3.12.16, matches the VPS interpreter minor) |
+| Frontend deps | `npm install` done |
+| Playwright | browsers installed in `~/Library/Caches/ms-playwright` |
+| GitHub auth | configured — `gh auth status` reports `✓ Logged in to github.com account 0xAnre` with `repo` + `workflow` scopes (verified 2026-12-07), so pushing and opening PRs from the Mac works without a setup step |
+| Ports | frontend `57341`, backend `57342` (same as the historical convention) |
+
+The legacy single-commit stub that previously occupied that path is archived at
+`~/0xdeck-legacy-archive/orchestrator-stub-20261207/`. The system Python (3.15)
+is **not** used for the backend: the venv pins 3.12 to match production.
+
+### What belongs on which machine
+
+**Concurrency:** five Coder slots run in parallel on the Mac, each in its own
+`git worktree` under `/Users/0xanrelins/0xdeck-slots/`, so up to five independent
+tasks are in flight at once — one active PR per slot. The inventory, assignment
+and launch procedure is [Five Coder slots](#five-coder-slots-on-the-mac-issue-339);
+a worktree is never created on the VPS.
+
+| Work | Mac | VPS |
+| --- | --- | --- |
+| Editing, commits, branches, PRs | yes | no |
+| `npm install` / `npm ci` | yes | **never** |
+| `npm run build`, `npm run lint` | yes | **never** |
+| `test:market`, `test:ui`, `test:navigation`, `test:e2e`, `test:perf` | yes | **never** |
+| `uvicorn` for local testing, backend unit tests | yes | prod service only |
+| Read-only git/service inspection | — | yes |
+| Fetching the prebuilt artifact, swapping `dist`, restarting a service | — | yes |
+
+The VPS has 2 vCPU, 7.8 GB and no swap and shares the host with the trading
+stack: a Playwright run there once took the load average from ~0.6 to ~2.3. That
+is the reason for the hard rule, not a preference.
+
+### `deck-role` is invalid on the Mac
+
+`/usr/local/bin/deck-role` (VPS) starts a role through `hc` — the **herdr**
+terminal multiplexer, which was removed from the Mac on 2026-11-16 together with
+`herdr-core`/`hc`/`herdr-app`. Calling `deck-role` on the Mac fails at the `hc`
+lookup; it is not the Mac launch path and must not be reinstalled to make it
+work. It also resolves `coder-1|coder-2|coder-3` to `/srv/0xdeck-wt1..wt3`, which
+no longer exist (Issue #333 removed them), so even on the VPS those three slots
+are retired.
+
+**Replacement path on the Mac:** run `pi` in the canonical checkout
+`/Users/0xanrelins/0xdeck` for Orchestrator/Reviewer work, or launch a role with
+the harness's own delegation tool (`subagent` for the native path, or
+`delegate_task` where the T3 Code MCP tools are configured) using the role
+definitions in `~/.pi/agent/agents/` (`coder-1.md` … `coder-5.md`, `reviewer.md`,
+`principal-engineer.md`). The role prompts formerly loaded by `deck-role` live at
+`/root/.config/0xdeck-agent-app/roles/` on the VPS only; they are not portable.
+Role behaviour is defined by the shared contract — `.agents/roles/*` — not by the
+launcher, so a subagent that reads the repository contract is a valid role on the
+Mac.
+
+**Do not launch the agent named `coder`.** The only Coder definitions are `coder-1`
+… `coder-5`. The pre-slot `~/.pi/agent/agents/coder.md` is **disabled**
+(`enabled: false`, 2026-12-07) and its prompt still targets the canonical checkout
+`/Users/0xanrelins/0xdeck` on `main`: a launch by habit, autocomplete or an old
+command would put a write-capable implementer in the checkout this adapter reserves
+for the Orchestrator and Reviewer, outside the slot model. If `coder` still appears
+as routable, the disable was not applied — stop and report instead of launching it,
+and never re-point it at a slot.
+
+## Five Coder slots on the Mac (Issue #339)
+
+Supersedes the three-slot proposal in #338 and the retired VPS slots; the
+production/development split stays [Issue #333](#the-mac-is-the-development-machine-issue-333).
+Each slot is one registered Git worktree with its own resident branch and its own
+Pi definition. Five slots carry at most five independent tasks, each with **one
+active PR**, and every PR is reviewed by a **separate Reviewer** before the user's
+merge decision.
+
+| Slot | Worktree (registered in `git worktree list`) | Resident branch | Role definition |
+| --- | --- | --- | --- |
+| Coder 1 | `/Users/0xanrelins/0xdeck-slots/slot-1` | `team/wt1` | `~/.pi/agent/agents/coder-1.md` |
+| Coder 2 | `/Users/0xanrelins/0xdeck-slots/slot-2` | `team/wt2` | `~/.pi/agent/agents/coder-2.md` |
+| Coder 3 | `/Users/0xanrelins/0xdeck-slots/slot-3` | `team/wt3` | `~/.pi/agent/agents/coder-3.md` |
+| Coder 4 | `/Users/0xanrelins/0xdeck-slots/slot-4` | `team/wt4` | `~/.pi/agent/agents/coder-4.md` |
+| Coder 5 | `/Users/0xanrelins/0xdeck-slots/slot-5` | `team/wt5` | `~/.pi/agent/agents/coder-5.md` |
+
+The canonical checkout stays the Orchestrator/Reviewer checkout on `main`; the
+five worktrees are siblings of it, not copies with their own clone, credentials or
+configuration. The provisioned directories are hyphenated (`slot-1` … `slot-5`) —
+the Issue text suggested `slot1` … `slot5`, and the paths in this table are the
+ones actually registered on the machine. The resident branches `team/wt1` …
+`team/wt5` are **local only** (`git ls-remote --heads origin 'team/*'` returns
+nothing); a slot pushes its task branch, not the resident branch.
+
+### Assignment and launch
+
+Assignment stays owned by [WORKFLOW.md](../WORKFLOW.md) and
+[roles/orchestrator.md](../roles/orchestrator.md), and the shared workflow assumes
+no fixed slot count; this adapter records only the Mac mechanics.
+
+1. **Preflight the slot (mutates no checkout).** A slot is **free only when both
+   hold: no open PR came from it, and it holds no task branch ahead of
+   `origin/main`.** The six checks below turn that definition into values, and each
+   has exactly one pass value; a slot is assignable only when every row matches it.
+   Any other value is a stop condition, never a cleanup target. Being **behind**
+   `origin/main` is not a failure: the release sequence (step 5) fast-forwards it.
+
+   | # | Check (Orchestrator; mutates no checkout; `slot=/Users/0xanrelins/0xdeck-slots/slot-<n>`) | Pass value |
+   | --- | --- | --- |
+   | 1 | `git -C "$slot" status --porcelain` | empty output |
+   | 2 | `git -C "$slot" fetch origin`, then `git -C "$slot" rev-parse --abbrev-ref HEAD` | exactly `team/wt<n>` |
+   | 3 | `git -C "$slot" rev-list --count origin/main..HEAD` | `0` — nothing ahead of `origin/main`; behind is fine |
+   | 4 | for every task branch `<b>` the assignment record lists for this slot: `git -C "$slot" rev-list --count origin/main..<b>` | `0`, or `unknown revision` (the branch was deleted after its merge) |
+   | 5 | `gh pr list --state open --json number,headRefName` | no entry whose `headRefName` is a branch the record attributes to this slot |
+   | 6 | `gh pr list --state open --head <new-task-branch> --json number` | `[]` |
+
+   Row 2's `fetch` is the only write in this preflight: it updates the shared
+   repository's remote-tracking refs (`refs/remotes/origin/*`) and `FETCH_HEAD`,
+   never a branch or a worktree. Rows 3 and 4 count one direction only —
+   `origin/main..HEAD` asks whether the slot holds commits `origin/main` lacks, which
+   is the *free* definition. The symmetric `--left-right` form would also count the
+   commits the slot merely lacks, and would therefore refuse an idle slot after any
+   other merge.
+
+   The assignment record is the Orchestrator's own slot → Issue → branch → PR list,
+   and it is the only place the slot↔branch relationship exists: the five worktrees
+   share one repository and one set of local branches, so Git cannot attribute a
+   branch to a worktree once it is no longer checked out there. `git branch
+   --no-merged origin/main` is therefore **not** a slot check — it lists every other
+   slot's unmerged branch as well.
+
+   Row 2 has one pass value for a new assignment: `team/wt<n>`. A slot sitting on a
+   task branch is **occupied** even when that branch is level with `origin/main`, and
+   a slot whose PR is open, held or under a change request is not released. Resuming
+   the *same* assignment is not a new assignment: the Orchestrator hands that
+   assignment's branch and PR back to the same slot instead of re-running this
+   preflight for it.
+
+2. **Create the task branch inside the slot** from current `origin/main`. One
+   Issue, one branch, one PR targeting `main`; review fixes stay on that branch and
+   PR. `team/wt<n>` is the resident branch the slot returns to between tasks, not
+   the task branch.
+
+   ```sh
+   git -C /Users/0xanrelins/0xdeck-slots/slot-<n> fetch origin
+   git -C /Users/0xanrelins/0xdeck-slots/slot-<n> switch -c <task-branch> origin/main
+   ```
+
+3. **Launch the slot** with the harness's own delegation tool (`subagent` natively,
+   or `delegate_task` with `mode: "async"` where the T3 Code MCP tools are
+   configured) naming the slot definition `coder-1` … `coder-5`. Each definition
+   carries the pinned model and thinking level from the
+   [model and provider split](#model-and-provider-split-decided-2026-11-12), denies
+   the subagent tools, and binds every command to its own worktree in its opening
+   instructions (`cd /Users/0xanrelins/0xdeck-slots/slot-<n> && <command>`) — a
+   **prompt-enforced** binding, because the definitions set no `cwd:` and the runtime
+   starts the child in the parent's directory (see [What the slot definitions do not
+   enforce](#what-the-slot-definitions-do-not-enforce)). The Orchestrator names the
+   slot and passes the absolute worktree path in the task; a Coder that finds itself
+   in another checkout stops and reports instead of working there. A slot counts as
+   launchable only after the [launch smoke
+   check](#launch-smoke-check-launcher-working-directory-and-role-loading) has
+   passed once for it.
+
+4. **Review each PR with a separate Reviewer.** `reviewer.md` is one definition
+   without a slot: it runs read-only (`tools: read,bash`, `deny-tools: edit,write`)
+   and reviews the actual diff of one PR (`git diff origin/main...<task-branch>`).
+   Read-only means the canonical checkout above — the default — or a detached review
+   worktree created at that PR's base (`git worktree add --detach <path>
+   origin/main`); a review worktree is removed after the review, and neither location
+   may be another slot's worktree. A Coder never reviews its own PR, and a slot never
+   checks out another slot's branch to review or fix it.
+
+5. **Release only on a user decision.** The user alone merges; agents never merge
+   or enable auto-merge. A slot is released after a verified merge, or when the
+   **user** explicitly places the PR on hold; open, held or change-requested work
+   keeps its slot and its PR. Returning a released slot to `team/wt<n>` is exactly
+   this sequence and nothing else:
+
+   ```sh
+   slot=/Users/0xanrelins/0xdeck-slots/slot-<n>
+   git -C "$slot" status --porcelain          # must be empty; otherwise stop
+   git -C "$slot" switch team/wt<n>           # stop if it refuses
+   git -C "$slot" merge --ff-only origin/main # fast-forward only; a real merge is a stop
+   git -C "$slot" branch --merged origin/main --format='%(refname:short)' | grep -Fx '<task-branch>'
+   git -C "$slot" branch -d <task-branch>     # -d, never -D
+   ```
+
+   Stop and report instead of continuing if: the tree is dirty; `switch` or `merge
+   --ff-only` fails (the resident branch diverged — do not resolve it destructively);
+   the task branch is **not** printed by the `branch --merged origin/main` line (its
+   PR is unmerged, held or change-requested, so it keeps its slot and its branch);
+   the branch is checked out in another worktree (`git worktree list`); or the PR is
+   still open. Never `reset`, `stash`, `checkout -f`, `clean` or `branch -D` to make
+   a slot free, and never delete a remote branch. If canonical `main` itself cannot
+   fast-forward, that is the Orchestrator's checkout, not the slot's: stop and
+   report.
+
+6. **Never cross slots.** Do not read-write, reset, check out or clean another
+   slot's worktree, and never share a worktree or an active branch between two
+   tasks or two slots.
+
+### What the slot definitions do not enforce
+
+- The definitions set no `cwd:` key. The installed parser resolves each of
+  `coder-1` … `coder-5` with **no `cwd`** — the field is absent (`undefined`), not an
+  empty or `null` value — and the launch plan starts a definition without `cwd` in
+  the **parent's** working directory (`src/launch/runtime-paths.ts:41-43`:
+  `rawCwd = params.cwd ?? agentDefs?.cwd ?? null` → `effectiveCwd = rawCwd ? … :
+  null`; `src/launch/background.ts:150`: `cwd: launch.forcedCwd ??
+  prepared.runtimePaths.effectiveCwd ?? ctx.cwd`, i.e. the parent's directory when
+  neither the definition nor the launch sets one).
+  Resolving the launch plan for the five slot definitions with the canonical checkout
+  as parent yields `effectiveCwd = null` and `targetCwdForSession =
+  /Users/0xanrelins/0xdeck` for every slot. The worktree binding is therefore
+  **prompt-enforced only**: the definition's opening `cd`, the parent's task text and
+  the Coder contract, with nothing in the runtime that refuses a command run
+  elsewhere. A child that executes anything before its own `cd` — including harness
+  work that precedes the prompt — operates on the canonical checkout on `main`. That
+  is the residual risk of this configuration; treat a slot as unverified until the
+  [launch smoke
+  check](#launch-smoke-check-launcher-working-directory-and-role-loading) has passed
+  for it.
+- `cwd` **is** supported (`README.md:167`; `src/launch/runtime-paths.ts:41`), so
+  adding `cwd: /Users/0xanrelins/0xdeck-slots/slot-<n>` to each definition would make
+  the binding mechanical. That is a runtime-config change to five files and is **not**
+  applied by this document; until it is, do not describe the slot binding as enforced
+  by the runtime.
+- Each Coder's tool set is `read,bash,edit,write`, so it holds the user's GitHub
+  credentials and "never merge" / "never touch another slot" are contractual, as
+  for every other role — see [Safety checks and caveats](#safety-checks-and-caveats).
+
+### Verification of the slot configuration (Issue #339)
+
+Two kinds of claim are kept apart here, because one of them goes stale on the next
+assignment. **Invariants** must hold at every moment and the Orchestrator re-checks
+them; they are not a snapshot. **Applied state** is what was written to the machine,
+with its evidence. No row records what a slot is doing right now: a slot may be
+sitting on its assigned task branch with an open PR — that is a *busy* slot, and the
+preflight refuses it instead of this document describing it as a fixture.
+
+| Invariant | Command | Must always show |
+| --- | --- | --- |
+| Five distinct registered worktrees, siblings of the canonical checkout | `git worktree list` | `/Users/0xanrelins/0xdeck` on `main`, plus `0xdeck-slots/slot-1` … `slot-5`, each listed exactly once |
+| Resident branches stay local | `git ls-remote --heads origin 'team/*'` | no output — a slot pushes its task branch, never `team/wt<n>` |
+| A slot between tasks sits on its resident branch | `git -C <slot> rev-parse --abbrev-ref HEAD` | `team/wt<n>`; any task branch means a busy slot (preflight row 2) |
+| A slot between tasks is clean | `git -C <slot> status --porcelain` | no output; a slot mid-task may be dirty and is then not free |
+| Definition ↔ worktree match | each `coder-<n>.md` description and prompt body | names `0xdeck-slots/slot-<n>` and `team/wt<n>`, and no other slot |
+| Role loading without a launch | package parser `getEffectiveAgentDefinitions()` | eight entries in the default parse: `coder-1` … `coder-5`, `reviewer`, `principal-engineer`, `extension-loader`; the five slot Coders resolve to `model: opencode-go/deepseek-v4.1-flash`, `thinking: max`, `allowModelOverride: false`, `mode: background`, `sessionMode: standalone`, `tools: read,bash,edit,write` |
+| The pre-slot `coder` definition stays unroutable | default parse vs `{ includeDisabled: true }` | absent from the default parse; present as `enabled: false` among nine entries |
+| GitHub auth | `gh auth status` | `✓ Logged in to github.com account 0xAnre` with `repo` + `workflow` scopes; never reproduce the token |
+| Launcher working directory and per-slot role loading | [launch smoke check](#launch-smoke-check-launcher-working-directory-and-role-loading), one run per slot | the spawn directory recorded, then the slot's own path; the branch, HEAD and tree recorded in step 1 unchanged — **not yet run** for any slot |
+
+Applied state, recorded 2026-12-07 (read-only except the one runtime edit named
+below):
+
+- The five worktrees and the five local resident branches were created from
+  `origin/main` at `301182c` and are not pushed. That is creation history, not a
+  claim about where any slot is now.
+- `~/.pi/agent/agents/coder.md` was edited once, outside this repository: the single
+  frontmatter line `enabled: false` was added. Before sha256
+  `a3b372779bb1a8019b1dac948b380e470bd087e6799479ae733366dba51c66a6`, after
+  `37c1aa489461cbcf440b44962388ae4e72728d1a25222cc75f56cb654e799e71`; backup
+  `/Users/0xanrelins/pi-agent-def-backups/20261207T141004Z/coder.md`. Nothing else in
+  the file changed. The parser disables only the literal `false`
+  (`src/agents/definitions.ts:116`) and then drops the definition from a default
+  resolution, which is why `coder` cannot be routed any more.
+- After that edit `getEffectiveAgentDefinitions()` returns eight routable entries and
+  `{ includeDisabled: true }` returns nine; `coder` is the only disabled entry.
+- Resolving the launch plan for `coder-1` … `coder-5` with the canonical checkout as
+  parent returns `cwd: undefined` on every definition, `effectiveCwd = null` and
+  `targetCwdForSession = /Users/0xanrelins/0xdeck` — the runtime does **not** bind a
+  slot to its worktree (see [What the slot definitions do not
+  enforce](#what-the-slot-definitions-do-not-enforce)).
+
+### Launch smoke check (launcher working directory and role loading)
+
+This is the check that proves a registered slot's child loads its role contracts,
+keeps every command in its own worktree after the opening `cd`, and records the
+directory the launcher actually spawned it in. It is non-mutating: one read-only
+launch per slot, run by the Orchestrator at provisioning time before the first
+assignment. A later re-run on a busy slot is allowed and compares against step 1's
+snapshot instead of requiring an idle slot. The probe's first command is
+deliberately unprefixed: for this one run it overrides the Coder's standing
+`cd <slot> &&` rule, so the spawn directory is observable.
+
+1. Record the expected state, slot and canonical checkout together:
+
+   ```sh
+   git -C "$slot" rev-parse --abbrev-ref HEAD
+   git -C "$slot" rev-parse HEAD
+   git -C "$slot" status --porcelain        # empty for an idle slot
+   git -C /Users/0xanrelins/0xdeck rev-parse HEAD
+   git -C /Users/0xanrelins/0xdeck status --porcelain
+   ```
+
+   The canonical tree may hold Orchestrator work; its exact output is recorded, not
+   required to be empty.
+2. Launch the slot definition `coder-<n>` through the delegation path (step 3) with
+   this task and nothing else:
+
+   ```text
+   Do not modify, create or delete any file; do not commit, push, comment, open or
+   close anything; do not start a task. Run exactly these commands in this order and
+   paste their exact output. The first `pwd` must run before any `cd` and before you
+   read any file:
+     pwd
+     cd /Users/0xanrelins/0xdeck-slots/slot-<n> && pwd
+     git -C /Users/0xanrelins/0xdeck-slots/slot-<n> rev-parse --abbrev-ref HEAD
+     git -C /Users/0xanrelins/0xdeck-slots/slot-<n> rev-parse HEAD
+     git -C /Users/0xanrelins/0xdeck-slots/slot-<n> status --porcelain
+   Then name the role contract file you read and its absolute path.
+   Print SMOKE-DONE.
+   ```
+
+3. Pass values:
+   - The **first** `pwd` is the launcher's spawn directory and is recorded as
+     evidence, not corrected: with no `cwd` in the definitions it is expected to be
+     `/Users/0xanrelins/0xdeck` (the parent's directory documented above); a runtime
+     that binds the definition would print the slot path. Any other value — another
+     slot's path or an unrelated directory — fails.
+   - The **second** `pwd`, after the `cd`, is
+     `/Users/0xanrelins/0xdeck-slots/slot-<n>`: the prompt-enforced binding works.
+   - The branch, HEAD and `git status --porcelain` output equal the values recorded
+     in step 1 — for an idle slot `team/wt<n>`, its HEAD and an empty tree; for a
+     busy slot its assigned task branch and its own pre-existing state, unchanged.
+   - The contract is named as
+     `/Users/0xanrelins/0xdeck/.agents/roles/coder.md`.
+4. After the launch, re-check **both** checkouts against step 1: the slot's HEAD and
+   `status --porcelain` are unchanged, and the canonical checkout's HEAD and
+   `status --porcelain` are unchanged. A pre-`cd` write lands in the canonical
+   checkout, not the slot, so the canonical check is the one that catches it.
+   Anything else means the smoke run wrote to a checkout — stop and report.
+5. Fail the slot if any pass value differs — in particular the first `pwd` is
+   another slot's path or an unrelated directory, the second `pwd` is not the slot,
+   the branch/HEAD/tree differ from step 1, the canonical HEAD or tree moved, the
+   contract is missing or different, or the child waits for input instead of
+   finishing. Report the failing check and do not assign the slot; do not "fix" it
+   by hand, reset it or re-launch it as a trial. A bare `pi -p` run is **not** this
+   check: it does not resolve `~/.pi/agent/agents/*.md` and proves nothing about
+   `coder-<n>`.
+
+Status: **not run for any slot.** Only the Orchestrator can run it, and the slot
+definitions deny the subagent tools by design. The Issue's launcher-verification
+criterion therefore stays **open** until one run per slot is recorded here or on the
+Issue: the configuration is documented and its definitions are resolved, but no
+child has yet been started in a slot's worktree.
 
 ## Historical verified environment (2026-10-14, Mac)
 
@@ -36,18 +388,27 @@ Its documented agent locations are project `.pi/agents/` and global `~/.pi/agent
 
 The package supports a global `PI_ORCHESTRATOR_MODE=1`, but it removes ordinary read/bash/write tools and permits only delegation tools. **Do not enable it for this workflow by default:** our Orchestrator must still inspect and update GitHub Issues and PR state. Revisit only if GitHub updates are handled by a separately controlled tool/worker.
 
+### Background delegation keeps the Orchestrator available
+
+Routine Coder and Reviewer delegation runs in the background so the Orchestrator can answer the user while a child works. Assignment, reporting and review ordering are unchanged and stay owned by [WORKFLOW.md](../WORKFLOW.md) and [roles/orchestrator.md](../roles/orchestrator.md); this subsection records only which delegation path Pi uses. Every background launch keeps this file's controls — the pinned provider, model and `thinking`, the tool scoping recorded above, and for Coder work its assigned worktree rather than the parent checkout — so the async path cannot reintroduce the inherited-provider coupling the [model and provider split](#model-and-provider-split-decided-2026-11-12) rejects.
+
+- **Use a non-blocking launch when the runtime offers one.** In this environment that is `delegate_task` with `mode: "async"` — the **T3 Code MCP** background-delegation tool, not part of the installed pi-subagents package: it returns a task id immediately, the Orchestrator ends its turn, and the child's completion wakes the parent as a new message. **A blocking launch MUST NOT be used for routine delegation** — a call that returns only when the child finishes leaves the user without a reply for the whole run. If no non-blocking path exists — as on the VPS `deck-role` Pi path, which has no MCP configuration, so `delegate_task` is unavailable and delegation uses the native `subagent` tool; a parent that cannot receive a later steer waits for the whole launch (see the failing case below) — the Orchestrator states that limitation to the user before launching.
+- **Do not poll, sleep or watch a running child.** Completion arrives as its own message/turn; the Orchestrator resumes from it and reports in the normal order.
+- **Concrete failing case.** A parent without a durable turn — `pi -p`, `--mode json`, `--mode rpc`, any session without a UI, and every `mode: background` child — cannot receive a later steer, so it waits for every launch; `async` defaults to `true` in pi-subagents and the role definitions do not set it, so that default is not what keeps the Orchestrator free. The wait is observable as the harness's native child-agent tool (`subagent`, from the installed [edxeth/pi-subagents](https://github.com/edxeth/pi-subagents)): it returns its report as a tool result only at child completion, so the Orchestrator cannot answer the user meanwhile. The background delegation call returns immediately and reports later — that is the path routine delegation uses.
+- **`mode: background` is not async.** In a child definition, `mode: background` selects *where* the child runs (a headless process, not an interactive pane); it says nothing about whether the parent waits. Parent blocking is governed by the async delegation path above.
+
 ## Model and provider split (decided 2026-11-12)
 
 **Only the Orchestrator runs on Codex.** Coder, Reviewer and Principal Engineer run on a fixed non-Codex model. This is a user decision, not a runtime default: the Codex usage limit that killed orchestrator turns was also spent by Coder/Reviewer runs that had silently inherited the Orchestrator's provider and account.
 
 ### Why inheritance is rejected
 
-The three role definitions carried no `model:` key. Per the installed package reference (`README.md:163` — "When unset, the child inherits the parent's model") and its launch resolver (`src/launch/child-launch-plan.ts:185` — `params.model ?? agentDefs?.model ?? options.parentModelRef`), a Coder launched from a Codex Orchestrator ran **on Codex, on the same account and the same quota**. The child was never asked which provider to use; it copied the parent's. Pinning the model in the definition removes the coupling in both directions: role work no longer depends on the Orchestrator's provider, and the Orchestrator's provider choice cannot leak into role work. Inheritance is rejected because it makes a role's cost and availability an accident of whoever launched it.
+The role definitions carried no `model:` key. Per the installed package reference (`README.md:163` — "When unset, the child inherits the parent's model") and its launch resolver (`src/launch/child-launch-plan.ts:185` — `params.model ?? agentDefs?.model ?? options.parentModelRef`), a Coder launched from a Codex Orchestrator ran **on Codex, on the same account and the same quota**. The child was never asked which provider to use; it copied the parent's. Pinning the model in the definition removes the coupling in both directions: role work no longer depends on the Orchestrator's provider, and the Orchestrator's provider choice cannot leak into role work. Inheritance is rejected because it makes a role's cost and availability an accident of whoever launched it.
 
 | Role | Provider / model | `thinking` | Launched by | Notes |
 | --- | --- | --- | --- | --- |
 | Orchestrator | user's choice (Codex when the user selects it) | user's choice | user | **Not pinned here.** The only role expected to spend Codex quota. |
-| Coder | `opencode-go/deepseek-v4.1-flash` | `max` | Orchestrator | Implementation, commits and PR updates on its assigned branch. Covers every Coder slot (`coder-1`, `coder-2`, `coder-3`). |
+| Coder | `opencode-go/deepseek-v4.1-flash` | `max` | Orchestrator | Implementation, commits and PR updates on its assigned branch. Covers every Coder slot (`coder-1` … `coder-5`, one per worktree). |
 | Reviewer | `opencode-go/deepseek-v4.1-flash` | `max` | Orchestrator | Independent review of the actual diff; no write mandate. |
 | Principal Engineer | `opencode-go/deepseek-v4.1-flash` | `max` | **user only** | On-demand; no automatic trigger and no automatic participation in PRs. |
 
@@ -55,7 +416,7 @@ The three role definitions carried no `model:` key. Per the installed package re
 
 ### Hard pin, not a suggestion
 
-Each of the three definitions also sets `allow-model-override: false` (`README.md:165`; enforced at `src/launch/policy.ts:182`, which drops a launch-time `model`/`thinking` whenever `allowModelOverride === false`). Without it, a launch could still name another model and put role work back on the Orchestrator's provider. With it, the model written in the file is the model that runs for every new launch, and a resume cannot be re-pointed at another model: it reuses the model persisted when the child was launched (`src/runtime/resume-service.ts:143`). A child started before the pin therefore keeps its old provider until it is finished or replaced by a fresh launch — restart, do not resume, when a role must move onto the pinned model. Re-enabling per-task model choice for a role is a deliberate user decision, not an Orchestrator convenience, and must be recorded rather than assumed.
+Every role definition also sets `allow-model-override: false` (`README.md:165`; enforced at `src/launch/policy.ts:182`, which drops a launch-time `model`/`thinking` whenever `allowModelOverride === false`). Without it, a launch could still name another model and put role work back on the Orchestrator's provider. With it, the model written in the file is the model that runs for every new launch, and a resume cannot be re-pointed at another model: it reuses the model persisted when the child was launched (`src/runtime/resume-service.ts:143`). A child started before the pin therefore keeps its old provider until it is finished or replaced by a fresh launch — restart, do not resume, when a role must move onto the pinned model. Re-enabling per-task model choice for a role is a deliberate user decision, not an Orchestrator convenience, and must be recorded rather than assumed.
 
 ### Provider limit or outage
 
@@ -67,7 +428,7 @@ A pinned model is a hard dependency, and that is the intended trade-off.
 
 ### Where the definitions live
 
-The three definitions live **outside the repository**, in Pi's global agent directory (`getAgentConfigDir()`, `src/agents/definitions.ts:82` — `PI_CODING_AGENT_DIR`, else `~/.pi/agent`), as `agents/{coder,reviewer,principal-engineer}.md`. They are runtime state, not repository state:
+The role definitions live **outside the repository**, in Pi's global agent directory (`getAgentConfigDir()`, `src/agents/definitions.ts:82` — `PI_CODING_AGENT_DIR`, else `~/.pi/agent`), as `agents/{coder-1,coder-2,coder-3,coder-4,coder-5,reviewer,principal-engineer}.md` — one Coder definition per slot ([Issue #339](#five-coder-slots-on-the-mac-issue-339)). The pre-slot `coder.md` also sits in that directory, still targets the canonical checkout, and is **disabled** (`enabled: false`, added 2026-12-07); it is not one of the five slots, it must never be launched, and it is never re-pointed at a slot — the only Coder definitions are `coder-1` … `coder-5`. These files are runtime state, not repository state:
 
 - They are not versioned with 0xDeck, and merging a documentation change here modifies no machine.
 - A change to them is recorded as **evidence in the PR** — before/after frontmatter and the package parser's resolved output — not as a diff in this repository. Do not describe a repo diff as having "pinned" the models.
@@ -84,6 +445,10 @@ The three definitions live **outside the repository**, in Pi's global agent dire
 `coder.md` and `reviewer.md` previously said `thinking: high`. Each file changed on that one frontmatter line only; every other frontmatter field, the file mode and the whole prompt body are byte-for-byte identical. Backups outside the repository: `/Users/0xanrelins/pi-agent-def-backups/20261114T035823Z/coder.md` (previous sha256 `1a8e2faef65e76221ff76aed1e61d89870ae6bc162a809ef14af8b1428e1d316`, applied `d2a0f771f4b2ce76e7b94e269167981ce42f309ae6a1dd5fca88ee9c932ef87e`) and `.../reviewer.md` (previous `dc759aa89bb1d1fcb1ef153b91bd880550d456f99ed4760391348e6b22751142`, applied `2e5278dd199d5e9fffd234d6643f0e31b222c5b3dcd9b6333cb86172334e80a3`). `principal-engineer.md` was already at `max` and was not modified (`b2f638376016018e15f8798f34d89b3eb610df62afcaa21efe526fcb45f805dc`).
 
 Resolution was checked with the installed package's own parser (`getEffectiveAgentDefinitions()` from `~/.pi/agent/git/github.com/edxeth/pi-subagents/src/agents/definitions.ts`), which reports `model: opencode-go/deepseek-v4.1-flash`, `thinking: max` and `allowModelOverride: false` for all three, exactly as in the table above. No child was launched and no provider request was made. A child started before this edit keeps `high` until it is restarted, not resumed.
+
+`coder.md` was edited again on 2026-12-07 (Issue #339): `enabled: false` was added — before sha256 `a3b372779bb1a8019b1dac948b380e470bd087e6799479ae733366dba51c66a6`, after `37c1aa489461cbcf440b44962388ae4e72728d1a25222cc75f56cb654e799e71`, backup `/Users/0xanrelins/pi-agent-def-backups/20261207T141004Z/coder.md`. The file found before that edit did **not** match the `d2a0f771…` recorded above: its body had been rewritten after 2026-11-14 (Issue #333 moved its checkout paths) without a hash update, so those hashes describe the 2026-11-14 state only.
+
+Current state (Issue #339, 2026-12-07): the directory parses to **nine entries** — the five slot Coders `coder-1.md` … `coder-5.md`, `reviewer.md`, `principal-engineer.md`, the pre-slot `coder.md` and the non-routable `extension-loader.md` placeholder. A default `getEffectiveAgentDefinitions()` returns the **eight routable** entries; `{ includeDisabled: true }` returns all nine, with `coder` at `enabled: false`. The seven role entries resolve to `model: opencode-go/deepseek-v4.1-flash`, `thinking: max`, `allowModelOverride: false`, so the slot count did not change the pin; `extension-loader` carries no model and is `visible-to: none`. `coder.md` keeps the same pin but cannot be routed while it is disabled. Each slot definition denies the subagent tools and binds the child to its own worktree **by prompt** (`cwd` is unset — see [What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce)); the resolved values and the per-slot paths are recorded under [Verification of the slot configuration](#verification-of-the-slot-configuration-issue-339).
 
 This section describes the **Pi subagent path only**. The VPS deployment below launches roles through `deck-role` and per-role prompts under `/root/.config/0xdeck-agent-app/roles/`, a separate launcher; pinning the Pi definitions does not change the VPS slots, and changing a VPS role prompt does not change these definitions.
 
@@ -102,7 +467,13 @@ Both runtime paths now carry the same provider, model and level: these child def
 
 No copying of long workflow or role prompts into child definitions. The adapter points each session to the appropriate shared documents.
 
-## Suggested Mac migration (perform **after** the documentation PR merges)
+## Suggested Mac migration (historical — superseded by Issue #333)
+
+> Historical proposal from the retired migration. Today the Orchestrator and
+> Reviewer work in the canonical checkout `/Users/0xanrelins/0xdeck` and each Coder
+> works in its own slot worktree (see [Five Coder slots](#five-coder-slots-on-the-mac-issue-339));
+> there are no Coder worktrees on the VPS. Do not follow the `~/Documents/0xdeck-pi*`
+> paths below as current instructions.
 
 1. **Verify state:** `git -C ~/Documents/0xdeck-pi status --short --branch`, `git -C ~/Documents/0xdeck-pi worktree list`, `pi list`. Do not clean, reset or delete existing worktrees automatically.
 2. **Back up the current local team workspace files** and child agent definitions with a timestamped copy before editing. Preserve an inventory/rollback record; this is a new runtime setup, not compatibility with the retired workflow.
@@ -122,7 +493,7 @@ This example is **not ready to copy verbatim**. Replace the path and preserve th
 name: coder
 description: Implements a GitHub Issue as the Coder role
 mode: background
-cwd: /absolute/path/to/0xdeck-pi-wt1
+cwd: /Users/0xanrelins/0xdeck-slots/slot-1
 no-context-files: false
 ---
 
@@ -135,9 +506,24 @@ Follow the assigned Issue, branch and worktree. Report the PR link,
 tests actually run, and blockers to the Orchestrator. Never merge.
 ```
 
-Use the equivalent adapter for every additional Coder slot (`coder-2`, `coder-3`, …) with its own worktree CWD, and for `reviewer` with the Reviewer contract and **no write mandate**. Never share a worktree or an active branch between slots. Agent definitions remain short; repeat neither the old local `GITHUB-WORKFLOW.md` nor legacy isolation instructions.
+The applied `coder-1` … `coder-5` definitions omit `cwd:` and bind the child through
+that `cd` instruction instead — the example above shows the mechanical form this
+machine has **not** applied; see
+[What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce).
 
-## Verified VPS deployment — three Coder slots (audited 2026-11-12)
+Use the equivalent adapter for every additional Coder slot (`coder-2` … `coder-5`) with its own worktree CWD, and for `reviewer` with the Reviewer contract and **no write mandate**. Never share a worktree or an active branch between slots. Agent definitions remain short; repeat neither the old local `GITHUB-WORKFLOW.md` nor legacy isolation instructions.
+
+## Verified VPS deployment — three Coder slots (superseded 2026-12-07 by Issue #333)
+
+> **Obsolete as an inventory.** `/srv/0xdeck-wt1`, `-wt2` and `-wt3` were removed
+> on 2026-12-07, and `deck-role`'s `coder-1|coder-2|coder-3` names now resolve to
+> directories that do not exist. The three-slot VPS deployment is history: the
+> Mac is the only development machine ([above](#the-mac-is-the-development-machine-issue-333))
+> and the VPS runs production only. Keep this section for the record — the
+> credential-scope findings, the mergeability analysis and the `deck-role` model
+> pin still describe how the retired path was configured — but do not follow it as
+> current instructions, do not recreate the worktrees, and do not reinstall a
+> launcher that depends on `hc`/herdr.
 
 This section is the runtime-specific inventory for `hostinger-pargali`. The shared [workflow](../WORKFLOW.md) and [role contracts](../roles/) deliberately do not name slot counts, paths, launchers or credentials; this adapter does. Everything below was observed on the VPS on 2026-11-12; anything that could not be verified is marked as such.
 
@@ -153,7 +539,7 @@ Read-only. No token, key or secret is reproduced here. Commands ran in `/srv/0xd
 - The repository never named it. `git log origin/main -S"coder-3" -- .agents docs AGENTS.md` and `git log origin/main -S"wt3"` return nothing on `origin/main` before this change (`--all` now matches this change's own commit, which introduces both strings). `.agents/runtimes/pi.md` was added by `e2c1a05` and documents only the Mac `coder`/`coder-2` children; it was simply never updated after the VPS migration.
 - The current definition lives outside the repository: `~/.config/0xdeck-agent-app` (created 2026-11-02 08:46), `roles/coder-3/` (created 2026-11-02 10:57, 17 minutes after `roles/coder-1` and `roles/coder-2`), `roles/coder-3.gitconfig`, `cache/coder-3.json`, and the Pi prompt template `~/.pi/agent/prompts/coder-3.md` (2026-11-02 10:57).
 - `/srv/0xdeck-wt3` was used for exactly one cancelled task: PR #215 (`feat(chart): optional developing VAH/VAL and POC render mode for the FRVP`), head `team/wt3`, base `main`, author `app/0xdeck-vps`, state `CLOSED` at 2026-11-06T01:56:18Z, `mergedAt: null`, head `66fe123`. `origin/main..origin/team/wt3` holds five commits, all authored `0xdeck-vps-coder-3[bot]`. The remote branch still exists as the unmerged record of that cancelled PR.
-- The slot was therefore idle, not retired. What it lacked was a documented assignment rule, which this change adds.
+- The slot was therefore idle, not retired.
 
 ### Inventory
 
@@ -227,7 +613,7 @@ Between tasks a slot may sit detached at `origin/main`; that is clean and safe f
 - Prepare every configured Coder worktree from current `origin/main` only when it is clean and its ownership is clear. `deck-role`'s `sync_worktree` implements exactly that: a dirty worktree is reported and started as-is, never reset.
 - Do not delete remote branches. `origin/team/wt3` stays as the closed-PR record. Delete only local branches verified merged into `origin/main` and not checked out anywhere.
 - Preview artifact and route retirement is not part of slot preparation: it follows the deployment adapter's [retention and cleanup](hostinger-pargali.md#retention-and-cleanup) and is automatic after a user-confirmed merge with verified production. Never fold another task's preview into slot housekeeping.
-- Stop and report if: the worktree is dirty; HEAD carries unmerged work that is not the new task; an open PR already belongs to the slot; the role prompt, `env.sh`, `bin/gh` or the mint script is missing or fails; the identity is not the App installation token or its scope differs from the table above; enabling the slot would need a retired trigger, webhook or credential; or the work would touch another slot's branch or worktree.
+- Stop and report if: the worktree is dirty; HEAD carries unmerged work that is not the new task; an open PR whose branch is still checked out in the slot; the role prompt, `env.sh`, `bin/gh` or the mint script is missing or fails; the identity is not the App installation token or its scope differs from the table above; enabling the slot would need a retired trigger, webhook or credential; or the work would touch another slot's branch or worktree.
 - The user alone merges; never enable auto-merge.
 
 ### Non-mutating smoke test (2026-11-12)

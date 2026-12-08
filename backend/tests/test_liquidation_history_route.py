@@ -18,14 +18,19 @@ from app.market.liquidation_store import (
 BASE_TIME_MS = 1_792_000_000_000
 
 
-def _event(event_id: str, trade_time: int) -> dict[str, object]:
+def _event(
+    event_id: str,
+    trade_time: int,
+    *,
+    notional: float = 40_000.0,
+) -> dict[str, object]:
     return {
         "exchange": "binance",
         "symbol": "BTCUSDT",
         "side": "long" if trade_time % 2 == 0 else "short",
-        "price": 80_000.0,
-        "quantity": 0.5,
-        "notional": 40_000.0,
+        "price": notional,
+        "quantity": 1.0,
+        "notional": notional,
         "time": trade_time + 25,
         "trade_time": trade_time,
         "id": event_id,
@@ -276,6 +281,136 @@ class LiquidationHistoryRouteTests(unittest.TestCase):
         for params in ({"limit": "not-a-number"}, {"before": "soon"}):
             response = self.client.get(LIQUIDATIONS_HISTORY_PATH, params=params)
             self.assertEqual(response.status_code, 422, params)
+
+    def test_min_notional_filters_and_keeps_the_response_shape(self) -> None:
+        for event_id, trade_time, notional in (
+            ("below", BASE_TIME_MS, 99_999.0),
+            ("equal", BASE_TIME_MS + 1_000, 100_000.0),
+            ("above", BASE_TIME_MS + 2_000, 150_000.0),
+        ):
+            self.store.insert_event(
+                _event(event_id, trade_time, notional=notional)
+            )
+
+        response = self.client.get(
+            LIQUIDATIONS_HISTORY_PATH,
+            params={"min_notional": 100_000},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(
+            set(body),
+            {
+                "exchange",
+                "symbol",
+                "events",
+                "has_more",
+                "next_before",
+                "next_before_id",
+            },
+        )
+        self.assertEqual(
+            [event["id"] for event in body["events"]], ["above", "equal"]
+        )
+        self.assertFalse(body["has_more"])
+        self.assertIsNone(body["next_before"])
+        self.assertIsNone(body["next_before_id"])
+
+    def test_min_notional_keyset_paging_keeps_every_filtered_row(self) -> None:
+        rows = (
+            ("t0-low", BASE_TIME_MS, 10_000.0),
+            ("t1-high", BASE_TIME_MS + 1_000, 120_000.0),
+            ("t2-low", BASE_TIME_MS + 2_000, 99_999.0),
+            ("t2-equal", BASE_TIME_MS + 2_000, 100_000.0),
+            ("t3-high-a", BASE_TIME_MS + 3_000, 150_000.0),
+            ("t3-low", BASE_TIME_MS + 3_000, 50_000.0),
+            ("t3-high-b", BASE_TIME_MS + 3_000, 200_000.0),
+        )
+        for event_id, trade_time, notional in rows:
+            self.store.insert_event(
+                _event(event_id, trade_time, notional=notional)
+            )
+
+        expected = ["t3-high-b", "t3-high-a", "t2-equal", "t1-high"]
+        for limit, expected_pages in ((1, 4), (2, 2)):
+            seen: list[str] = []
+            page = self.client.get(
+                LIQUIDATIONS_HISTORY_PATH,
+                params={"min_notional": 100_000, "limit": limit},
+            ).json()
+            pages = 1
+            while page["has_more"]:
+                seen.extend(event["id"] for event in page["events"])
+                page = self.client.get(
+                    LIQUIDATIONS_HISTORY_PATH,
+                    params={
+                        "before": page["next_before"],
+                        "before_id": page["next_before_id"],
+                        "min_notional": 100_000,
+                        "limit": limit,
+                    },
+                ).json()
+                pages += 1
+            seen.extend(event["id"] for event in page["events"])
+
+            self.assertEqual(seen, expected, f"limit={limit}")
+            self.assertEqual(len(seen), len(set(seen)), f"limit={limit}")
+            self.assertEqual(pages, expected_pages, f"limit={limit}")
+
+    def test_min_notional_above_every_row_returns_an_empty_200_page(self) -> None:
+        self.store.insert_event(_event("only", BASE_TIME_MS))
+
+        response = self.client.get(
+            LIQUIDATIONS_HISTORY_PATH,
+            params={"min_notional": 1_000_000},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["events"], [])
+        self.assertFalse(body["has_more"])
+        self.assertIsNone(body["next_before"])
+        self.assertIsNone(body["next_before_id"])
+
+    def test_omitting_min_notional_keeps_todays_page_contract(self) -> None:
+        for index in range(5):
+            self.store.insert_event(
+                _event(f"event-{index}", BASE_TIME_MS + index * 1_000)
+            )
+
+        omitted = self.client.get(
+            LIQUIDATIONS_HISTORY_PATH, params={"limit": 2}
+        )
+        zero = self.client.get(
+            LIQUIDATIONS_HISTORY_PATH,
+            params={"limit": 2, "min_notional": 0},
+        )
+
+        self.assertEqual(omitted.status_code, 200, omitted.text)
+        self.assertEqual(zero.status_code, 200, zero.text)
+        body = omitted.json()
+        self.assertEqual(
+            [event["id"] for event in body["events"]], ["event-4", "event-3"]
+        )
+        self.assertTrue(body["has_more"])
+        self.assertEqual(body["next_before"], BASE_TIME_MS + 3_000)
+        self.assertEqual(body["next_before_id"], "event-3")
+        self.assertEqual(zero.json(), body)
+
+    def test_rejects_negative_and_non_finite_min_notional(self) -> None:
+        for value in (-1, -0.01, "nan", "inf", "-inf"):
+            response = self.client.get(
+                LIQUIDATIONS_HISTORY_PATH, params={"min_notional": value}
+            )
+            self.assertEqual(response.status_code, 400, value)
+            self.assertIn("min_notional", response.json()["detail"])
+
+        response = self.client.get(
+            LIQUIDATIONS_HISTORY_PATH,
+            params={"min_notional": "not-a-number"},
+        )
+        self.assertEqual(response.status_code, 422)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { MAX_ROLLING_VWAP_BAND_PERCENTAGE, type RollingVwapBandType } from '@/market/rollingVwap'
+import { RollingVwapTimeWindowFields } from '@/market/RollingVwapTimeWindowFields'
 import {
   sanitizeRollingVwapSettings,
   withRollingVwapBandType,
@@ -56,8 +57,6 @@ function RollingVwapSettingsDialogBody({
     sanitizeRollingVwapSettings(savedSettings),
   )
 
-  const fixedDisabled = !draft.fixedTimePeriod.useFixedTimePeriod
-
   const handleSave = () => {
     onSave(sanitizeRollingVwapSettings(draft))
     onClose()
@@ -73,108 +72,10 @@ function RollingVwapSettingsDialogBody({
         </DialogHeader>
 
         <div className={`${CHART_SETTINGS_DIALOG_BODY_CLASS} text-xs`}>
-          <section className="space-y-2">
-            <p className="font-medium text-foreground">Time period</p>
-            <Field orientation="horizontal">
-              <input
-                id="rolling-vwap-fixed-time-period"
-                type="checkbox"
-                checked={draft.fixedTimePeriod.useFixedTimePeriod}
-                onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    fixedTimePeriod: {
-                      ...current.fixedTimePeriod,
-                      useFixedTimePeriod: event.target.checked,
-                    },
-                  }))
-                }
-              />
-              <FieldLabel htmlFor="rolling-vwap-fixed-time-period">
-                Use a fixed time period
-              </FieldLabel>
-            </Field>
-            <div className="grid grid-cols-3 gap-2">
-              <Field>
-                <FieldLabel htmlFor="rolling-vwap-fixed-days">Days</FieldLabel>
-                <Input
-                  id="rolling-vwap-fixed-days"
-                  type="number"
-                  min={0}
-                  disabled={fixedDisabled}
-                  value={draft.fixedTimePeriod.days}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      fixedTimePeriod: {
-                        ...current.fixedTimePeriod,
-                        days: Number(event.target.value),
-                      },
-                    }))
-                  }
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="rolling-vwap-fixed-hours">Hours</FieldLabel>
-                <Input
-                  id="rolling-vwap-fixed-hours"
-                  type="number"
-                  min={0}
-                  max={23}
-                  disabled={fixedDisabled}
-                  value={draft.fixedTimePeriod.hours}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      fixedTimePeriod: {
-                        ...current.fixedTimePeriod,
-                        hours: Number(event.target.value),
-                      },
-                    }))
-                  }
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="rolling-vwap-fixed-minutes">Minutes</FieldLabel>
-                <Input
-                  id="rolling-vwap-fixed-minutes"
-                  type="number"
-                  min={0}
-                  max={59}
-                  disabled={fixedDisabled}
-                  value={draft.fixedTimePeriod.minutes}
-                  onChange={(event) =>
-                    setDraft((current) => ({
-                      ...current,
-                      fixedTimePeriod: {
-                        ...current.fixedTimePeriod,
-                        minutes: Number(event.target.value),
-                      },
-                    }))
-                  }
-                />
-              </Field>
-            </div>
-          </section>
-
-          <section className="space-y-2">
-            <p className="font-medium text-foreground">Minimum window size</p>
-            <Field>
-              <FieldLabel htmlFor="rolling-vwap-min-bars">Bars</FieldLabel>
-              <Input
-                id="rolling-vwap-min-bars"
-                type="number"
-                min={1}
-                value={draft.minBars}
-                onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    minBars: Number(event.target.value),
-                  }))
-                }
-              />
-            </Field>
-          </section>
+          <RollingVwapTimeWindowFields
+            value={draft}
+            onChange={(window) => setDraft((current) => ({ ...current, ...window }))}
+          />
 
           <section className="space-y-2">
             <p className="font-medium text-foreground">Line</p>

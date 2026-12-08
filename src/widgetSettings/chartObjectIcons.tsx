@@ -42,11 +42,15 @@ export function marketIndicatorIcon(indicatorId: MarketIndicatorId): LucideIcon 
     case 'yearly-vwap':
       return LineChartIcon
     case 'rolling-vwap':
+    case 'rolling-vwap-distance':
     case 'rsi':
       return ActivityIcon
     case 'aggregated-liquidations':
     case 'liquidation-levels':
       return ChartNoAxesColumnIncreasingIcon
+    case 'liquidation-event-marks':
+      // One horizontal mark per executed liquidation event.
+      return MinusIcon
     case 'stop-loss-levels':
       return ShieldIcon
     case 'take-profit-levels':

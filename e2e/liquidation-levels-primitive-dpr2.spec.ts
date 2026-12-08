@@ -50,3 +50,65 @@ test('uses the real canvas bitmap ratio and keeps CSS geometry', async ({ page }
   })
   expect(bitmap.some((ratio) => ratio === 2)).toBe(true)
 })
+
+/** Two visible longs below spot, two visible shorts above it, spot between. */
+const CUMULATIVE_BOOK: Array<[string, number, number]> = [
+  ['long-108', 108, 1],
+  ['long-112', 112, 2],
+  ['short-120', 120, -3],
+  ['short-124', 124, -4],
+]
+
+test('paints the cumulative line one CSS pixel wide at a DPR-2 bitmap', async ({ page }) => {
+  await page.goto('/e2e/fixtures/liquidation-levels-primitive.html')
+  await expect
+    .poll(() => page.evaluate(() => typeof window.__liquidationLevelsHarness))
+    .toBe('object')
+  await page.evaluate(
+    ({ book, spot }) => {
+      const harness = window.__liquidationLevelsHarness
+      harness.create({ paneHeight: 400, rows: 5, spot })
+      harness.replaceBook(book)
+    },
+    { book: CUMULATIVE_BOOK, spot: 116 },
+  )
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      }),
+  )
+
+  const stats = await page.evaluate(
+    () => window.__liquidationLevelsHarness.stats() as unknown as Record<string, number>,
+  )
+  expect(stats.pixelRatio).toBe(2)
+  expect(stats.lineStrokes).toBe(2)
+
+  const strokes = await page.evaluate(() =>
+    window.__liquidationLevelsHarness.lastFrameLineStrokes(),
+  )
+  expect(strokes.length).toBe(2)
+  for (const stroke of strokes) {
+    expect(stroke.style).toMatch(/^rgba\((34, 197, 94|239, 68, 68), 0\.5\)$/)
+  }
+  const allowance = stats.plotWidthCss / 15
+  for (const stroke of strokes) {
+    // 1 CSS px stays 1 CSS px: the bitmap stroke is two device pixels wide.
+    expect(stroke.lineWidthCss).toBe(1)
+    expect(stroke.lineWidthBitmap).toBe(2)
+    // Points are reported in CSS pixels, so the axis anchors are unchanged.
+    for (const point of stroke.points) {
+      expect(point.x).toBeGreaterThanOrEqual(0)
+      expect(point.x).toBeLessThanOrEqual(stats.plotWidthCss + 1)
+    }
+    expect(
+      Math.min(...stroke.points.map((point) => point.x)),
+    ).toBeGreaterThanOrEqual(stats.plotWidthCss - allowance - 1)
+  }
+  // The outermost visible point of each side still reaches the allowance.
+  const outermost = Math.min(
+    ...strokes.map((stroke) => Math.min(...stroke.points.map((point) => point.x))),
+  )
+  expect(Math.abs(outermost - (stats.plotWidthCss - allowance))).toBeLessThanOrEqual(1)
+})

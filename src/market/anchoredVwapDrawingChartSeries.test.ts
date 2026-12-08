@@ -16,6 +16,7 @@ import {
 } from './anchoredVwapDrawingSettings.ts'
 import type { AnchoredVwapDrawingPoint } from './anchoredVwapDrawing.ts'
 import type { AnchoredVwapInstance } from './anchoredVwapInstances.ts'
+import { PRICE_LABEL_INTEGER_FORMAT } from './priceLabelFormat.ts'
 
 type MockSeries = {
   options: Record<string, unknown>
@@ -80,6 +81,26 @@ const FILL_POINTS: AnchoredVwapDrawingPoint[] = [
   { time: 1, vwap: 10, upper1: 12, lower1: 8, upper2: 13, lower2: 7, upper3: 14, lower3: 6 },
   { time: 2, vwap: 11, upper1: null, lower1: 9, upper2: 14, lower2: 8, upper3: 15, lower3: 7 },
 ]
+
+describe('anchoredVwapDrawingChartSeries price labels', () => {
+  it('carries the caller-supplied price format on the centre series only', () => {
+    const settings = createDefaultAnchoredVwapDrawingSettings()
+    const { chart, series } = createMockChart()
+
+    createAnchoredVwapDrawingChartSeriesBundle(
+      chart as never,
+      settings,
+      'Anchored VWAP 1',
+      PRICE_LABEL_INTEGER_FORMAT,
+    )
+
+    assert.equal(series[0].options.priceFormat, PRICE_LABEL_INTEGER_FORMAT)
+    for (const band of series.slice(1)) {
+      assert.equal('priceFormat' in band.options, false)
+      assert.equal(band.options.lastValueVisible, false)
+    }
+  })
+})
 
 describe('anchoredVwapDrawingChartSeries band colors', () => {
   it('creates each band side with its own configured color and opacity', () => {

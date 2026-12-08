@@ -40,6 +40,7 @@ import {
 } from './marketStylePalette.ts'
 import { RollingVwapBandSeriesPrimitive } from './rollingVwapBandSeriesPrimitive.ts'
 import type { RollingVwapBandPrimitiveStyle } from './rollingVwapBandRenderGeometry.ts'
+import { PRICE_LABEL_INTEGER_FORMAT } from './priceLabelFormat.ts'
 
 type PrimitiveAttachment = {
   primitive: ISeriesPrimitive
@@ -173,6 +174,20 @@ describe('rollingVwap chart series defaults', () => {
   it('uses the palette center style and six band outline keys', () => {
     assert.equal(ROLLING_VWAP_LINE_CHART_OPTIONS.color, MARKET_STYLE_PALETTE.light)
     assert.equal(ROLLING_VWAP_BAND_SERIES_KEYS.length, 6)
+  })
+
+  it('carries the caller-supplied price format for the centre last-value plate', () => {
+    const { chart, created } = createFakeChart()
+    createRollingVwapChartSeriesBundle(chart, createDefaultRollingVwapSettings(), {
+      priceFormat: PRICE_LABEL_INTEGER_FORMAT,
+    })
+    assert.equal(created[0].options.priceFormat, PRICE_LABEL_INTEGER_FORMAT)
+  })
+
+  it('leaves the default format untouched when the caller supplies none', () => {
+    const { chart, created } = createFakeChart()
+    createRollingVwapChartSeriesBundle(chart, createDefaultRollingVwapSettings())
+    assert.equal('priceFormat' in created[0].options, false)
   })
 
   it('creates one native centre series and one band primitive, never per-band series', () => {
@@ -338,6 +353,8 @@ describe('rollingVwap data path', () => {
     assert.deepEqual(center.data[0], { time: 1_700_000_000, value: 10 })
     // One native data write; the primitive receives the full source.
     assert.equal(requests(), before + 1)
+    // The last centre point is cached for O(1) consumers (distance pane).
+    assert.deepEqual(bundle.lastCenterPoint, { time: 1_700_000_060, value: 10 })
   })
 
   it('updates one native centre point per live tick and patches the primitive last point', () => {
@@ -349,6 +366,7 @@ describe('rollingVwap data path', () => {
     updateRollingVwapChartSeriesLast(bundle, rollingPoint({ vwap: 20, upper1: 21 }))
     assert.equal(created[0].updates.length, 1)
     assert.equal(requests(), before + 1)
+    assert.deepEqual(bundle.lastCenterPoint, { time: 1_700_000_000, value: 20 })
 
     updateRollingVwapChartSeriesLast(bundle, rollingPoint({ time: 1_700_000_060 }))
     assert.equal(created[0].updates.length, 2)
@@ -365,6 +383,7 @@ describe('rollingVwap data path', () => {
     const before = requests()
     clearRollingVwapChartSeriesData(bundle)
     assert.deepEqual(created[0].data, [])
+    assert.equal(bundle.lastCenterPoint, null)
     assert.equal(requests(), before + 1)
     primitiveOf(bundle).updateAllViews()
     assert.equal(primitiveOf(bundle).stats().outlineRuns, 0)

@@ -198,14 +198,19 @@ export function resolveIndicatorHistoryRequirements(
         // Instance-level requirements are resolved below.
         break
       case 'rsi':
-        // RSI is computed from the candles already loaded for the chart; it
-        // never fetches its own history.
+      case 'rolling-vwap-distance':
+        // Computed from the candles already loaded for the chart; neither
+        // fetches its own history.
         break
       case 'aggregated-liquidations':
       case 'liquidation-levels':
       case 'stop-loss-levels':
       case 'take-profit-levels':
         // Live-only panes; no historical warmup or context requirement.
+        break
+      case 'liquidation-event-marks':
+        // Pages its own liquidation-event history for the loaded window; it
+        // needs no candle warmup and no VWAP context.
         break
       default: {
         const unreachable: never = indicatorId

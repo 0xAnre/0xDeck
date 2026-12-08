@@ -9,7 +9,6 @@ import type { ChartObjectSettingsTarget } from './chartObjectSettingsTypes.ts'
 import type { ChartPaneElementRole } from './chartPaneRoles.ts'
 import { hitTestLineSeriesAtPane } from './chartObjectSeriesLineHit.ts'
 import {
-  isIndicatorSupportedOnExchange,
   isIndicatorSupportedOnInterval,
   MARKET_INDICATOR_IDS,
   shouldShowVwapIndicatorSeries,
@@ -37,7 +36,7 @@ import {
 import type { AnchoredVwapInstance } from './anchoredVwapInstances.ts'
 import { isAnchoredVwapInstanceHidden } from './anchoredVwapInstances.ts'
 import type { RollingVwapInstance } from './rollingVwapInstances.ts'
-import type { CandleInterval, MarketExchange } from './types.ts'
+import type { CandleInterval } from './types.ts'
 import {
   lineHitAtPanePoint,
   preferDrawingPointerTarget,
@@ -91,7 +90,6 @@ export type ChartObjectSettingsHitTestContext = {
 export interface PriceLevelHitTarget {
   kind: PriceLevelKind
   enabled: boolean
-  exchange: MarketExchange
   settings: LiquidationLevelsSettings
   index: LiquidationLevelsIndex
 }
@@ -304,7 +302,6 @@ function hitTestPriceLevels(
   for (const target of targets) {
     if (!target.enabled) continue
     const indicatorId = PRICE_LEVEL_KIND_INDICATOR[target.kind]
-    if (!isIndicatorSupportedOnExchange(indicatorId, target.exchange)) continue
     if (!isIndicatorSupportedOnInterval(indicatorId, ctx.interval)) continue
     const resolved = resolveLiquidationLevelsPaneProfile({
       chart: ctx.chart,
@@ -368,6 +365,11 @@ export function chartObjectSettingsTargetForPaneRole(
   if (paneRole === 'aggregated-liquidations') {
     return activeIndicators.includes('aggregated-liquidations')
       ? { kind: 'aggregated-liquidations' }
+      : null
+  }
+  if (paneRole === 'rolling-vwap-distance') {
+    return activeIndicators.includes('rolling-vwap-distance')
+      ? { kind: 'market-indicator', indicatorId: 'rolling-vwap-distance' }
       : null
   }
   return null

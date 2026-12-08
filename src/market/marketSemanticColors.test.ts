@@ -26,7 +26,10 @@ describe('market semantic colors', () => {
     assert.equal(POSITION_MARKER_SELL_COLOR, MARKET_SEMANTIC_NEGATIVE_COLOR)
     assert.equal(LIQUIDATION_SHORT_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR)
     assert.equal(LIQUIDATION_LONG_COLOR, MARKET_SEMANTIC_NEGATIVE_COLOR)
-    assert.equal(RSI_OVERSOLD_LINE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR)
-    assert.equal(RSI_OVERBOUGHT_LINE_COLOR, MARKET_SEMANTIC_NEGATIVE_COLOR)
+    // RSI names threshold state, not trade side: overbought is green and
+    // oversold is red, the inverse of the buy/sell and liquidation binding.
+    // The shared pair itself keeps its meaning for those consumers.
+    assert.equal(RSI_OVERBOUGHT_LINE_COLOR, MARKET_SEMANTIC_POSITIVE_COLOR)
+    assert.equal(RSI_OVERSOLD_LINE_COLOR, MARKET_SEMANTIC_NEGATIVE_COLOR)
   })
 })

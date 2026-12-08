@@ -5,8 +5,67 @@ import {
   createAggregatedLiquidationsChartOverlay,
 } from './aggregatedLiquidationsChartSeries.ts'
 import { AGGREGATED_LIQUIDATIONS_PANE_HEIGHT_PX } from './aggregatedLiquidationsPaneLayout.ts'
+import { aggregatedLiquidationsPaneLabel } from './aggregatedLiquidationsPaneLabel.ts'
 import { registerCandleChartSeries } from './candlePane.ts'
 import { resolveChartPaneRolePane } from './chartPaneRoles.ts'
+
+/**
+ * The overlay context requires a label getter that it reads on every paint
+ * (PR #309 review M1). Every harness supplies one: without it `renderer()`
+ * throws `label is not a function`.
+ */
+const paneLabel = () =>
+  aggregatedLiquidationsPaneLabel({
+    source: 'binance',
+    lastAppliedAt: 1_000,
+    nowMs: 3_000,
+  })
+
+/** Bitmap-space canvas stub that records the pane label it paints. */
+function fakePaneCanvas(plotWidth: number, paneHeight: number) {
+  const texts: string[] = []
+  const context = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    globalAlpha: 1,
+    font: '',
+    textAlign: '',
+    textBaseline: '',
+    save() {},
+    restore() {},
+    beginPath() {},
+    rect() {},
+    clip() {},
+    fillRect() {},
+    strokeRect() {},
+    fillText(text: string) {
+      texts.push(String(text))
+    },
+    measureText(text: string) {
+      // Bitmap-space width, like a browser context: glyphs x the applied font.
+      const fontPx = Number.parseFloat(String(this.font))
+      return { width: String(text).length * fontPx * 0.6 }
+    },
+  }
+  const target = {
+    useBitmapCoordinateSpace: (
+      fn: (scope: {
+        context: typeof context
+        horizontalPixelRatio: number
+        verticalPixelRatio: number
+        bitmapSize: { width: number; height: number }
+      }) => void,
+    ) =>
+      fn({
+        context,
+        horizontalPixelRatio: 1,
+        verticalPixelRatio: 1,
+        bitmapSize: { width: plotWidth, height: paneHeight },
+      }),
+  }
+  return { target, texts }
+}
 
 type FakePane = {
   paneIndex: () => number
@@ -80,6 +139,7 @@ function createHarness({
     autoScale?: boolean
   }> = []
   const addSeriesPaneIndexes: number[] = []
+  const seriesOptions: Record<string, unknown>[] = []
   // Price-scale state the overlay reads: `null` models a scale that never
   // received a visible-bar window (no range at all).
   const scaleState: {
@@ -101,6 +161,9 @@ function createHarness({
   const candlePane = createFakePane(panes, heights, paneEvents)
   panes.push(candlePane)
   const liquidationPane = createFakePane(panes, heights, paneEvents)
+
+  /** Visible bar range the fake time scale reports; `null` = no data yet. */
+  let visibleTimeRange: { from: number; to: number } | null = null
 
   let requestUpdateCount = 0
   let addSeriesCount = 0
@@ -164,9 +227,10 @@ function createHarness({
   }
 
   const chart = {
-    addSeries: (_type: unknown, _options: unknown, paneIndex: number) => {
+    addSeries: (_type: unknown, options: Record<string, unknown> | undefined, paneIndex: number) => {
       addSeriesCount += 1
       addSeriesPaneIndexes.push(paneIndex)
+      seriesOptions.push(options ?? {})
       if (addSeriesJoinsCandlePane) {
         seriesPane = candlePane
         return series
@@ -190,6 +254,7 @@ function createHarness({
     panes: () => panes,
     timeScale: () => ({
       options: () => ({ barSpacing: 10 }),
+      getVisibleRange: () => visibleTimeRange,
       timeToCoordinate: () => null,
     }),
     removeSeries: () => {
@@ -213,9 +278,13 @@ function createHarness({
     otherPane,
     paneEvents,
     addSeriesPaneIndexes,
+    seriesOptions,
     scaleState,
     template,
     priceToCoordinate,
+    setVisibleTimeRange: (range: { from: number; to: number } | null) => {
+      visibleTimeRange = range
+    },
     get requestUpdateCount() {
       return requestUpdateCount
     },
@@ -234,7 +303,10 @@ function createHarness({
 describe('AggregatedLiquidationsSeriesPrimitive', () => {
   it('never requests a redraw from updateAllViews', () => {
     const harness = createHarness()
-    const primitive = new AggregatedLiquidationsSeriesPrimitive(() => ({ buckets: [] }))
+    const primitive = new AggregatedLiquidationsSeriesPrimitive(() => ({
+      buckets: [],
+      label: paneLabel,
+    }))
     let requests = 0
 
     primitive.requestRedraw()
@@ -261,10 +333,117 @@ describe('AggregatedLiquidationsSeriesPrimitive', () => {
   })
 })
 
+describe('AggregatedLiquidationsPaneView label', () => {
+  /** Paint the current pane view once and return the recorded text. */
+  function paint(primitive: AggregatedLiquidationsSeriesPrimitive) {
+    primitive.updateAllViews()
+    const renderer = primitive.paneViews()[0].renderer()
+    assert.ok(renderer)
+    const canvas = fakePaneCanvas(220, AGGREGATED_LIQUIDATIONS_PANE_HEIGHT_PX)
+    renderer.draw(canvas.target as never)
+    return canvas.texts
+  }
+
+  it('paints its label on an empty, unselected pane', () => {
+    const primitive = new AggregatedLiquidationsSeriesPrimitive(() => ({
+      buckets: [],
+      selected: false,
+      label: () =>
+        aggregatedLiquidationsPaneLabel({
+          source: 'binance',
+          lastAppliedAt: null,
+          nowMs: 0,
+        }),
+    }))
+    // No bars and no selection rim: the pending label alone still states the
+    // pane and its data source, so an empty pane never reads as disabled.
+    assert.deepEqual(paint(primitive), ['AGG LIQ · BINANCE · SYNCING'])
+  })
+
+  it('reads the label on every paint, so its age follows the paint clock', () => {
+    let nowMs = 1_000
+    const primitive = new AggregatedLiquidationsSeriesPrimitive(() => ({
+      buckets: [],
+      selected: false,
+      label: () =>
+        aggregatedLiquidationsPaneLabel({ source: 'binance', lastAppliedAt: 1_000, nowMs }),
+    }))
+    assert.deepEqual(paint(primitive), ['AGG LIQ · BINANCE · LIVE 0s ago'])
+    nowMs = 13_000
+    assert.deepEqual(paint(primitive), ['AGG LIQ · BINANCE · LIVE 12s ago'])
+    // The same applied window, older: the pane stops claiming a fresh read
+    // (the frozen-string defect of PR #309 review M1).
+    nowMs = 17_000
+    assert.deepEqual(paint(primitive), ['AGG LIQ · BINANCE · STALE 16s'])
+  })
+})
+
+describe('AggregatedLiquidationsPaneView geometry window', () => {
+  function timeScaleHarness(
+    buckets: ReadonlyArray<{ time: number; long: number; short: number }>,
+    visibleRange: { from: number; to: number } | null,
+  ) {
+    const converted: number[] = []
+    const chart = {
+      timeScale: () => ({
+        options: () => ({ barSpacing: 6 }),
+        getVisibleRange: () => visibleRange,
+        timeToCoordinate: (time: number) => {
+          converted.push(time)
+          return 100
+        },
+      }),
+    }
+    const series = { priceToCoordinate: () => 100 }
+    const primitive = new AggregatedLiquidationsSeriesPrimitive(() => ({
+      buckets,
+      label: paneLabel,
+    }))
+    primitive.attached({
+      chart: chart as never,
+      series: series as never,
+      requestUpdate: () => {},
+    })
+    return { primitive, converted }
+  }
+
+  it('projects only the buckets inside the visible time range', () => {
+    const buckets = Array.from({ length: 10_000 }, (_, index) => ({
+      time: 1_000_000 + index * 60,
+      long: 10,
+      short: 5,
+    }))
+    // 200 visible bars out of 10 000 loaded buckets.
+    const from = buckets[4_000].time
+    const to = buckets[4_199].time
+    const { primitive, converted } = timeScaleHarness(buckets, { from, to })
+
+    // `attached()` builds once.
+    assert.equal(converted.length, 200)
+    assert.equal(converted[0], from)
+    assert.equal(converted.at(-1), to)
+
+    // A repaint (viewport change) stays bounded by V, not by N.
+    primitive.updateAllViews()
+    assert.equal(converted.length, 400)
+    primitive.detached()
+  })
+
+  it('falls back to the full array while the chart has no visible range', () => {
+    const buckets = [
+      { time: 100, long: 10, short: 0 },
+      { time: 200, long: 0, short: 10 },
+    ]
+    const { primitive, converted } = timeScaleHarness(buckets, null)
+    assert.deepEqual(converted, [100, 200])
+    primitive.detached()
+  })
+})
+
 describe('createAggregatedLiquidationsChartOverlay', () => {
   it('registers its pane role by series identity until dispose', () => {
     const harness = createHarness()
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom', paneLabel)
     assert.equal(
       resolveChartPaneRolePane(harness.chart as never, 'aggregated-liquidations'),
       harness.liquidationPane,
@@ -283,9 +462,22 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
     )
   })
 
+  it('keeps its volume price format on its own pane scale', () => {
+    const harness = createHarness()
+    const overlay = createAggregatedLiquidationsChartOverlay(
+      harness.chart as never,
+      'bottom',
+      paneLabel,
+    )
+    // The candle pane's integer price labels are per series; this pane keeps
+    // the library volume/abbreviated formatting.
+    assert.deepEqual(harness.seriesOptions.at(-1)?.priceFormat, { type: 'volume' })
+    overlay.dispose()
+  })
+
   it('re-attaches the data once when the pane price scale has no range', () => {
     const harness = createHarness()
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom', paneLabel)
 
     // State B: the pane's price scale never received a visible-bar window, so
     // it has no range at all (empty axis, priceToCoordinate() === 0 for every
@@ -301,7 +493,7 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
 
   it('does not re-attach the data when the pane price scale already has a range', () => {
     const harness = createHarness()
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom', paneLabel)
 
     harness.scaleState.visibleRange = { from: 0, to: 930_000 }
     overlay.setBuckets([{ time: 60, long: 9_500, short: 400 }])
@@ -325,7 +517,7 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
     // `setChartReady(true)`).
     harness.template.autoScale = false
 
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom', paneLabel)
 
     // The pane must not inherit the manual template, and the template itself has
     // to be repaired so panes created later (e.g. RSI) are not born manual.
@@ -347,7 +539,7 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
 
     // 2. The overlay is created afterwards (the refresh ordering), so its pane is
     //    born manual and gets the library's `[-0.5, 0.5]` creation placeholder.
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom', paneLabel)
     assert.deepEqual(harness.scaleState.visibleRange, { from: -0.5, to: 0.5 })
 
     // 3. The bucket effect runs before liquidation history arrives …
@@ -377,7 +569,7 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
 
   it('moves the existing pane between Bottom and Top without recreating anything', () => {
     const harness = createHarness()
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom', paneLabel)
 
     assert.equal(harness.panes[1], harness.liquidationPane)
     assert.equal(harness.heights.get(harness.liquidationPane), AGGREGATED_LIQUIDATIONS_PANE_HEIGHT_PX)
@@ -428,7 +620,7 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
 
   it('creates its series in a brand new pane instead of joining an existing one', () => {
     const harness = createHarness()
-    createAggregatedLiquidationsChartOverlay(harness.chart as never, 'top')
+    createAggregatedLiquidationsChartOverlay(harness.chart as never, 'top', paneLabel)
 
     // The requested index equals the pane count at creation time, so the series
     // can never land in an existing pane.
@@ -440,7 +632,7 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
 
   it('reports its current pane index and position so another pane can slot above it', () => {
     const harness = createHarness()
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom', paneLabel)
 
     assert.equal(overlay.getPosition(), 'bottom')
     assert.equal(overlay.getPaneIndex(), 1)
@@ -456,7 +648,7 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
     // Some other pane already sits above the candles, so the candle pane is
     // index 1 and a hardcoded pane index 1 would join it, move it and shrink it.
     const harness = createHarness({ paneAboveCandles: true })
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'bottom', paneLabel)
 
     assert.deepEqual(harness.addSeriesPaneIndexes, [2])
     assert.equal(harness.panes.length, 3)
@@ -483,14 +675,14 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
 
   it('keeps create/dispose/recreate pane indices stable', () => {
     const harness = createHarness()
-    const first = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'top')
+    const first = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'top', paneLabel)
     assert.equal(harness.liquidationPane.paneIndex(), 0)
     assert.equal(harness.candlePane.paneIndex(), 1)
 
     first.dispose()
     assert.deepEqual(harness.panes, [harness.candlePane])
 
-    const second = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'top')
+    const second = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'top', paneLabel)
     assert.deepEqual(harness.addSeriesPaneIndexes, [1, 1])
     assert.equal(harness.liquidationPane.paneIndex(), 0)
     assert.equal(harness.candlePane.paneIndex(), 1)
@@ -507,7 +699,7 @@ describe('createAggregatedLiquidationsChartOverlay', () => {
 
   it('never moves or resizes the pane that holds the candle series', () => {
     const harness = createHarness({ addSeriesJoinsCandlePane: true })
-    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'top')
+    const overlay = createAggregatedLiquidationsChartOverlay(harness.chart as never, 'top', paneLabel)
 
     assert.deepEqual(harness.paneEvents, [])
     assert.equal(harness.candlePane.paneIndex(), 0)

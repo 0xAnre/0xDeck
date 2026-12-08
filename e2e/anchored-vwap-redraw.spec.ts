@@ -130,13 +130,22 @@ test.describe('anchored VWAP band fill scheduling', () => {
     // An explicit style change is what schedules the paint; the drawn contour
     // must still be the production full-history geometry.
     await reset(page)
-    await page.evaluate(() => window.__anchoredRedrawHarness.setFillOpacity(48))
+    // The setters only schedule the library repaint. On macOS the evaluate
+    // round-trip completed before that frame (measured 0 fills), while the
+    // immediate read passed on Linux; wait for the scheduled paint on both.
+    await page.evaluate(async () => {
+      window.__anchoredRedrawHarness.setFillOpacity(48)
+      await window.__anchoredRedrawHarness.waitFrames(2)
+    })
     const styled = await stats(page)
     expect(styled.requestUpdates, 'presentation + visibility setters each request once').toBe(2)
     await expectRenderedAnchoredFills(page, FILL_48, 3)
 
     await reset(page)
-    await page.evaluate(() => window.__anchoredRedrawHarness.updateAttachment())
+    await page.evaluate(async () => {
+      window.__anchoredRedrawHarness.updateAttachment()
+      await window.__anchoredRedrawHarness.waitFrames(2)
+    })
     const updated = await stats(page)
     expect(updated.requestUpdates).toBe(1)
     await expectRenderedAnchoredFills(page, FILL_48, 3)
@@ -238,7 +247,12 @@ test.describe('anchored VWAP band fill scheduling', () => {
     await createChart(page, { bars: 400, visibleBars: 80, fillOpacity: 24 })
 
     await reset(page)
-    await page.evaluate(() => window.__anchoredRedrawHarness.setPoints(200))
+    // Same scheduling rule as the style setters: wait for the repaint frame,
+    // not the evaluate round-trip (macOS measured 0 fills before the frame).
+    await page.evaluate(async () => {
+      window.__anchoredRedrawHarness.setPoints(200)
+      await window.__anchoredRedrawHarness.waitFrames(2)
+    })
     const data = await stats(page)
     expect(data.requestUpdates).toBeGreaterThan(0)
     expect(data.fills.length).toBeGreaterThan(0)

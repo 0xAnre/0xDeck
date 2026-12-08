@@ -20,8 +20,9 @@ Guides for building and extending the 0xDeck market research workspace canvas.
 | [MARKETLENS-LIQUIDATIONS-DEMO.md](./MARKETLENS-LIQUIDATIONS-DEMO.md) | Standalone experiment: live BTC liquidation-price liquidity ladder from the public MarketLens L4 stream |
 | [../AGENTS.md](../AGENTS.md) | Architecture + AI agent conventions |
 | [../.agents/WORKFLOW.md](../.agents/WORKFLOW.md) | Agent-independent development lifecycle, including mandatory post-merge preview cleanup |
-| [../.agents/runtimes/pi.md](../.agents/runtimes/pi.md) | Pi runtime adapter: verified VPS three-Coder deployment and Mac migration runbook |
-| [../.agents/runtimes/hostinger-pargali.md](../.agents/runtimes/hostinger-pargali.md) | Hostinger preview artifact, routing and automatic merged-preview retirement procedure; separate user-confirmed production publish authorization |
+| [DEPLOY.md](./DEPLOY.md) | **Mac = development, VPS = production.** Artifact deploy on merge, one-step rollback, backend restart rules and the no-build-on-the-VPS rule (Issue #333) |
+| [../.agents/runtimes/pi.md](../.agents/runtimes/pi.md) | Pi runtime adapter: Mac development machine, why the VPS worktree slots are retired, and the `deck-role` launcher status |
+| [../.agents/runtimes/hostinger-pargali.md](../.agents/runtimes/hostinger-pargali.md) | Hostinger production-only adapter: what runs on the VPS, the artifact publish/rollback convention, and the retired per-PR preview mechanism |
 | [PRODUCT-POSITIONING.md](./PRODUCT-POSITIONING.md) | Product positioning + UX direction |
 
 ## AI-assisted development
@@ -33,6 +34,20 @@ The project's development process is **agent and model independent**. See:
 - [AGENTS.md](../AGENTS.md) — project architecture, conventions, verification and skills
 
 Runtime adapters configure how a particular agent tool loads these rules; the shared workflow is not tied to a specific provider.
+
+## Browser regression tests (e2e)
+
+`npm run test:e2e` runs **locally on the Mac** only (Playwright starts its own
+Vite dev server on `57421`). There is no hosted PR preview: the VPS is
+production-only and the reserved `/previews/*` prefix is retired, answering
+`410` (Issue #333). Pixel/geometry assertions are calibrated against the Linux
+baseline recorded on a Linux host — no workflow runs e2e, and Playwright is
+never run on the VPS; platform-sensitive rasterisation lives in one shared helper,
+[`e2e/platformTolerances.ts`](../e2e/platformTolerances.ts), whose Linux branch
+keeps the original values and whose macOS branch names the measured difference
+(for example, macOS text antialiasing makes an edge pixel the modal exact RGBA
+instead of the glyph core). Any new platform difference belongs there with its
+measured values; never widen a Linux tolerance to make another platform pass.
 
 ## Typical workflows
 

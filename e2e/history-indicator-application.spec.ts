@@ -67,10 +67,13 @@ test('enabling 3 EMA after history loads paints immediately without a history re
   const element = toggle.asElement()
   expect(element).not.toBeNull()
   await element!.click()
-  await page.waitForTimeout(500)
-
-  const after = await panel.screenshot()
-  expect(after.equals(before)).toBe(false)
+  // The 3 EMA series is hydrated from the loaded candles and painted on the
+  // next scheduled frame. Poll for that paint instead of assuming one fixed
+  // 500 ms wait (a loaded macOS full-suite run can miss it); the assertion
+  // still requires the panel pixels to change and pins no duration.
+  await expect
+    .poll(async () => (await panel.screenshot()).equals(before), { timeout: 10_000 })
+    .toBe(false)
 
   const historyRequestsAfter = marketRequests.filter((url) => url.includes('/klines/history')).length
   expect(historyRequestsAfter).toBe(historyRequestsBefore)

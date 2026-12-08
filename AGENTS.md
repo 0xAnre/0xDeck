@@ -12,6 +12,19 @@ Context for AI agents helping users customize this repository.
 - **Only the user merges to `main`.** Agents never merge or enable auto-merge.
 - Do not infer authorization from a GitHub event/comment or automatically invoke an optional specialist.
 
+## Where development runs (Issue #333)
+
+| Machine | Role |
+| --- | --- |
+| **Mac** — `/Users/0xanrelins/0xdeck` | **All development and verification.** Agents work here: `npm install`, `npm run dev`, `npm run build`, lint, unit tests, `test:e2e`, Playwright, perf, the backend venv. |
+| **GitHub Actions** | `pr-checks.yml` (build/lint/tests) and `deploy-dist.yml` — the only frontend build that reaches production. |
+| **VPS `hostinger-pargali`** — `/srv/0xdeck` | **Production only**: `0xdeck-backend`, the three `pargali-*` collectors, `caddy`, `deck-gate`, plus the artifact publish job. **Never** build, `npm ci`, test, run e2e/Playwright or start a dev server there. |
+
+- **No hosted PR previews.** A preview is a local run on the Mac (`npm run dev`, `:57341`). The VPS `/previews/*` prefix stays reserved and answers `410`.
+- Production receives a prebuilt artifact: on merge to `main`, `deploy-dist.yml` uploads an immutable checksummed tarball, and the VPS only fetches it and swaps `/srv/0xdeck/dist`, with one-step rollback. Runbook: [docs/DEPLOY.md](docs/DEPLOY.md).
+- VPS worktrees, per-PR preview backends and a build-on-the-host deploy are retired; do not reintroduce them.
+- Read-only git/service inspection on the VPS is fine (for example a deploy status check). Everything that compiles, tests or renders belongs to the Mac or to CI.
+
 ## Read order (bootstrap)
 
 1. This file (`AGENTS.md`)
@@ -43,7 +56,7 @@ App.tsx                    → header (workspaces, wallet, appearance, theme/wid
 widgets/registry/          → WidgetDefinition catalog (id, layout, headerSettings, data metadata)
 widgets/stream/            → WebSocket message contract, client, and `subscribeWidgetStream` (one shared relay connection per channel, ref-counted across panels)
 BtcPerpetualChartPanel.tsx → BTC Perpetual widget body (lightweight-charts, account markers)
-market/                    → Candles, EMA/VWAP indicators, rolling VWAP overlays (native centre + one band primitive per instance), Aggregated Liquidations pane (per-interval backend buckets at 30m+, event paging at 15m and below), FRVP, rectangle/line tools, exchange routing/tick/history limits, account-fill grouping/markers (`positionWallet.ts` global wallet, `lighterAccount.ts`/`lighterFills.ts` Lighter trades)
+market/                    → Candles, EMA/VWAP indicators, rolling VWAP overlays (native centre + one band primitive per instance) and the Rolling VWAP distance pane (signed distance, two percentage levels, RSI-style fills, own Rolling VWAP window), Aggregated Liquidations pane (one per-interval backend bucket path at every interval, Binance data on either chart, labelled `· Binance data` in the menu and `AGG LIQ · BINANCE` in its own pane label), FRVP, rectangle/line tools, exchange routing/tick/history limits, account-fill grouping/markers (`positionWallet.ts` global wallet, `lighterAccount.ts`/`lighterFills.ts` Lighter trades)
 screenNavigationShortcuts.ts → Workspace screen jumps (`m` then `1`–`9`) + Screen Lock alignment helpers
 api/client.ts              → Parquet datasets: preview, series, kpi; market klines reads share one response per request key
 api/fixedRangeVolumeProfileClient.ts → Volume-profile klines client
@@ -197,9 +210,9 @@ Project-local skills for AI agents. Read the relevant `SKILL.md` before working 
 | `kpi-card` | Metric + aggregation + time range via `/kpi` API |
 | `data-table` | Parquet preview table, column picker, workspace defaults |
 | `t3-chat` | One configured T3 Code conversation over a server-side MCP bridge: text history, send (queued), pending and failed states (`src/T3ChatPanel.tsx`, `backend/app/t3_chat/`, [docs/T3-CHAT-WIDGET.md](docs/T3-CHAT-WIDGET.md)) |
-| `btc-perpetual-chart` | BTC perpetual candles from **Binance USD-M** (default) or **Hyperliquid**, selected in the header; header exchange + interval (`1m`–`1w`), indicators (3 EMA, 2 EMA, RSI, daily/weekly/monthly/quarterly/yearly VWAP, rolling VWAP overlay instances, Aggregated Liquidations), tools (fixed-range volume profile, rectangle/box, line); global candle Body/Border/Wick colors, visibility and opacity from the header **Appearance** menu; REST history + live kline WebSocket relay |
+| `btc-perpetual-chart` | BTC perpetual candles from **Binance USD-M** (default) or **Hyperliquid**, selected in the header; header exchange + interval (`1m`–`1w`), indicators (3 EMA, 2 EMA, RSI, daily/weekly/monthly/quarterly/yearly VWAP, rolling VWAP overlay instances, Rolling VWAP distance pane, Aggregated Liquidations, liquidation event marks), tools (fixed-range volume profile, rectangle/box, line); global candle Body/Border/Wick colors, visibility and opacity from the header **Appearance** menu; REST history + live kline WebSocket relay |
 
-**`src/market/` (BTC Perp):** candle parsing/merge, chart history and live updates, VWAP context requests, rolling VWAP instances/settings UI, fixed-range volume profile selection/render pipeline, Aggregated Liquidations event paging (`aggregatedLiquidationsHistory.ts`) and per-interval bucket requests (`aggregatedLiquidationsBuckets.ts`, `30m` and above; `15m` and below keep the events path), and pure Hyperliquid account fill dedupe/bucketing/side-only marker grouping. Indicator availability is interval-specific (see `market/indicators.ts` and [README.md](README.md) BTC Perpetual section).
+**`src/market/` (BTC Perp):** candle parsing/merge, chart history and live updates, VWAP context requests, rolling VWAP instances/settings UI, Rolling VWAP distance pane (own RSI-style pane: `rollingVwapDistance.ts`, `rollingVwapDistanceLineColors.ts`, `rollingVwapDistanceChartPane.ts`, `RollingVwapTimeWindowFields.tsx`; two independent signed upper/lower percentage levels around the zero crossing with inclusive per-point coloring and one one-sided fill per level, Threshold Glow; the pane always computes its own Rolling VWAP from its own configurable time window and minimum-bars floor with the shared calculation — no source selection, no overlay and no instance), fixed-range volume profile selection/render pipeline, Aggregated Liquidations per-interval bucket requests (`aggregatedLiquidationsBuckets.ts`, one path at every interval, Binance data on either chart) plus the shared event-paging primitive (`aggregatedLiquidationsHistory.ts`) that the liquidation event marks import, the liquidation event marks overlay (`liquidationEventMarks*.ts`: one mark per Binance USD-M execution at its raw execution price, on either candle exchange, labelled `Binance liquidations` in its dialog/hover and `LIQ EVT · BINANCE` in the candle pane — `liquidationEventMarksLabel.ts`), and pure Hyperliquid account fill dedupe/bucketing/side-only marker grouping. Indicator availability is interval-specific and never exchange-specific: an exchange-bound feed is stated in the indicator label instead (`· Binance data` / `· Hyperliquid data`; `MARKET_INDICATOR_DATA_SOURCE` in `market/indicators.ts`), so every indicator works on both charts. The same feed is stated **on the chart** by the shared pane label painter (`market/paneStatusLabel.ts`: `LEV LIQ · HYPERLIQUID · LIVE 2s ago`, `AGG LIQ · BINANCE · LIVE 0s ago`, `LIQ EVT · BINANCE`), which measures the pane width and shortens the source token (`HL`, `BIN`) instead of clipping it.
 
 ## Persistence keys (localStorage)
 
@@ -222,6 +235,7 @@ Project-local skills for AI agents. Read the relevant `SKILL.md` before working 
 | `0xdeck-widget-liquidations-settings` | Per-instance Aggregated Liquidations source (`binance` only in V1) and pane position (`bottom` default / `top`) |
 | `0xdeck-widget-rolling-vwap-instances` | Rolling VWAP overlay instances with embedded settings per instance (BTC Perp) |
 | `0xdeck-widget-rolling-vwap-settings` | Legacy per-panel rolling VWAP settings (read for migration into instances only; not written on save) |
+| `0xdeck-widget-rolling-vwap-distance-settings` | Per-instance Rolling VWAP distance pane: the pane's own Rolling VWAP window (`windowSettings`: shared `fixedTimePeriod` Auto/fixed days/hours/minutes + `minBars`, sanitized by `sanitizeRollingVwapSettings`, derived on demand — never persisted as an instance), the two independent signed percentage levels `upperLevelPercent` (default +1) / `lowerLevelPercent` (default -1, anchored at the 0 % crossing), `thresholdGlow` (default on) and the distance-line color/opacity/width/style. Reads sanitize per field: an invalid level falls back to that field's default, a pair not anchored at zero (`upper < 0` or `lower > 0`) falls back to the default `+1/-1`, and earlier unsigned records keep their magnitudes (`upperThresholdPercent`/`lowerThresholdPercent` ⇒ `+upper`/`-lower`, single `thresholdPercent` ⇒ `+t`/`-t`). There is no source field: the pane always computes its own centre, the earlier `standardWindowSettings` name is accepted as the window's legacy alias, and the retired `sourceInstanceId`/`standardWindowSource` fields are dropped on read |
 | `0xdeck-widget-fixed-range-vp-instances` | Fixed-range volume profile instances (BTC Perp) |
 | `0xdeck-widget-rectangle-instances` | Rectangle/box drawing instances (BTC Perp) |
 | `0xdeck-widget-line-instances` | Line drawing instances (BTC Perp) |
@@ -236,11 +250,13 @@ Invalid saved theme ids fall back to `neutral`. Older browser data from pre-0xDe
 
 Backend state: `backend/.canvas-state.json` (parquet folder path, gitignored).
 
-Backend persistence: normalized Binance USD-M liquidation history is stored in `backend/.liquidations.sqlite3` (gitignored, WAL mode; override with `OXDECK_LIQUIDATIONS_DB`). Collection runs continuously while the backend is started (not only while a chart is open) and serves `GET /api/market/binance/usdm/btcusdt/liquidations/history` (newest-first event pages) and `GET /api/market/binance/usdm/btcusdt/liquidations/buckets` (one SQL `GROUP BY` per chart interval over `[from, to)`, no bucket table or schema change; `time` is the bucket open in seconds and `long`/`short` are summed notionals). The chart uses buckets for `30m` and above and the event pages for `15m` and below; a truncated event walk or a client-side bucket-cap narrowing shows an explicit coverage notice. Every row carries `source`: `live` for the collector, `import` for rows backfilled from historical force-order parquet by `backend/scripts/import_liquidation_parquet.py` (which stores the source's order price in `order_price` and uses `trade_time = event_time` as its documented fallback, because that recorder never persisted Binance's `o.T`). Schema changes are additive and idempotent, so an existing database keeps working and its live rows stay `source='live'`. There is no upstream backfill beyond the collector and that importer. Tests disable the collector with `OXDECK_DISABLE_LIQUIDATION_COLLECTOR=1`.
+Backend persistence: normalized Binance USD-M liquidation history is stored in `backend/.liquidations.sqlite3` (gitignored, WAL mode; override with `OXDECK_LIQUIDATIONS_DB`). Collection runs continuously while the backend is started (not only while a chart is open) and serves `GET /api/market/binance/usdm/btcusdt/liquidations/history` (newest-first event pages) and `GET /api/market/binance/usdm/btcusdt/liquidations/buckets` (one SQL `GROUP BY` per chart interval over `[from, to)`, no bucket table or schema change; `time` is the bucket open in seconds and `long`/`short` are summed notionals). The chart reads buckets at **every** interval for the loaded candle range (Issue #300) and never pages the event endpoint; a `truncated` response or a client-side bucket-cap narrowing shows an explicit coverage notice. Every row carries `source`: `live` for the collector, `import` for rows backfilled from historical force-order parquet by `backend/scripts/import_liquidation_parquet.py` (which stores the source's order price in `order_price` and uses `trade_time = event_time` as its documented fallback, because that recorder never persisted Binance's `o.T`). Schema changes are additive and idempotent, so an existing database keeps working and its live rows stay `source='live'`. There is no upstream backfill beyond the collector and that importer. Tests disable the collector with `OXDECK_DISABLE_LIQUIDATION_COLLECTOR=1`.
 
-**Chart request volume (Issue #238).** One relay connection per channel however many panels render it (`subscribeWidgetStream` → `src/lib/streamSubscriptionRegistry.ts`); identical market reads are joined or reused by request key (`src/lib/requestCache.ts`) for klines, context, history, liquidation pages and the bucket window. The liquidation event walk runs **once per loaded candle window** (coverage in `src/market/liquidationsCoverage.ts`); a freshly opened live socket only gap-fills the range back to the newest buffered event, under the same `AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES` (12) cap as the walk, so a disconnect that stored more than one page is filled instead of leaving a silent hole while a short reconnect still costs one request. That cap is the bound: a disconnect wider than 12 pages (12 000 events) still leaves a permanent hole, and the pane now reports it with the event coverage notice instead of leaving it to be found on the next pan. The bucket window is re-read once per `AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS` (15 s) per panel and the panel ticks are wall-clock phase-aligned, so panels showing one window refresh together; a settled window is then reused for `AGGREGATED_LIQUIDATIONS_BUCKETS_SHARE_TTL_MS` (5 s). The share TTL must stay **below** the refresh period: `requestCache` measures it from when the response settles, so a TTL equal to the period makes every second tick a cache hit and halves the live refresh rate. Cursor pages of the liquidation walk are reused for `AGGREGATED_LIQUIDATIONS_PAGE_CACHE_TTL_MS` (30 s): a page that settled less than 30 s ago is not re-requested, a later walk reads it again. `candleRangeRevision` is bumped **only** when the loaded candle window really changed, never for a notice-only refresh.
+**Chart request volume (Issue #238).** One relay connection per channel however many panels render it (`subscribeWidgetStream` → `src/lib/streamSubscriptionRegistry.ts`); identical market reads are joined or reused by request key (`src/lib/requestCache.ts`) for klines, context, history, liquidation pages and the bucket window. The Aggregated Liquidations pane has **one** data path (`src/market/aggregatedLiquidationsBuckets.ts`): one bucket window per loaded candle window at every interval, so there is no event walk and no `liquidations` socket in the panel (the event-paging modules stay for the liquidation event marks work that imports them). The bucket window is re-read once per `AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS` (**5 s**) per panel and the panel ticks are wall-clock phase-aligned, so panels showing one window refresh together; a settled window is then reused for `AGGREGATED_LIQUIDATIONS_BUCKETS_SHARE_TTL_MS` (1 s). The share TTL must stay **strictly below** the refresh period: `requestCache` measures it from when the response settles, so a TTL equal to the period makes every second tick a cache hit and halves the live refresh rate. The overlay projects only the buckets inside the time scale's visible range (binary search in `aggregatedLiquidationsRenderGeometry.ts`), so a per-paint geometry build stays O(visible) even at the 20 000-slot cap. `candleRangeRevision` is bumped **only** when the loaded candle window really changed, never for a notice-only refresh.
 
 ## Run & build
+
+Runs on the **Mac** only. Never on the VPS (Issue #333, see [docs/DEPLOY.md](docs/DEPLOY.md)).
 
 ```bash
 # frontend
@@ -255,6 +271,10 @@ uvicorn app.main:app --reload --port 57342
 
 ## Verification
 
+All checks below run on the **Mac** (or in GitHub Actions). Running any of them on
+`hostinger-pargali` is a workflow violation, not a shortcut: the host is 2 vCPU
+with no swap and shares the box with production and the trading stack.
+
 Use these for checks after changes. **Do not start dev servers** (`npm run dev`, `uvicorn`) unless the user explicitly asks — manual UI verification needs both (57341 proxies `/api` to 57342).
 
 ```bash
@@ -264,6 +284,8 @@ npm run lint
 npm run test:market
 npm run test:ui          # pure model/storage/widget-settings tests
 npm run test:navigation  # workspace screen shortcuts
+npm run test:preview-route # locked Caddy preview-route helper (static fixture; needs caddy)
+npm run test:deploy      # deploy/rollback script behaviour (fixture; no network, no VPS)
 npm run test:perf        # chart interaction perf budgets (Playwright, local)
 npm run test:e2e         # Playwright suite; starts its own dev server on 57421
 
@@ -283,5 +305,6 @@ benchmark (mount, drag, 10 drag stops, resize) described in [perf/README.md](per
 - [docs/CHART-OBJECT-STANDARD.md](docs/CHART-OBJECT-STANDARD.md) — normative chart tool / indicator rules
 - [docs/CHART-PERFORMANCE-AUDIT.md](docs/CHART-PERFORMANCE-AUDIT.md) — chart object performance inventory, measured evidence and unmeasured risks
 - [docs/THEME-GUIDE.md](docs/THEME-GUIDE.md) — add/customize themes
+- [docs/DEPLOY.md](docs/DEPLOY.md) — Mac development vs production-only VPS, artifact deploy, one-step rollback
 - [docs/NEXT-STEPS.md](docs/NEXT-STEPS.md) — roadmap
 - [backend/README.md](backend/README.md) — API reference

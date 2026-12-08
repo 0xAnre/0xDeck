@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CandlestickSeries,
-  ColorType,
   createChart,
   createSeriesMarkers,
   LineSeries,
@@ -23,12 +22,12 @@ import {
 } from '@/market/applyChartHistorySeries'
 import { applyChartLiveCandle, type ChartSeriesBundle } from '@/market/applyChartLiveCandle'
 import { resolveChartIndicatorSeriesPlan } from '@/market/chartIndicatorSeriesPlan'
-import {
-  candleCandlestickSeriesOptions,
-  type CandleColors,
-} from '@/market/candleColors'
+import { type CandleColors } from '@/market/candleColors'
 import { useCandleColors } from '@/market/useCandleColors'
-import { btcPerpetualCrosshairOptions } from '@/market/btcPerpetualCrosshairOptions'
+import {
+  btcPerpetualCandleSeriesColorOptions,
+  btcPerpetualCandleSeriesCreateOptions,
+} from '@/market/btcPerpetualCandleSeriesOptions'
 import { btcPerpetualCurrentPriceLineOptions } from '@/market/btcPerpetualCurrentPriceLineOptions'
 import {
   countPrependedCandles,
@@ -94,6 +93,21 @@ import {
   createYearlyVwapLineSeries,
 } from '@/market/yearlyVwapChartSeries'
 import { RollingVwapSettingsDialog } from '@/market/RollingVwapSettingsDialog'
+import { RollingVwapDistanceSettingsDialog } from '@/market/RollingVwapDistanceSettingsDialog'
+import {
+  rollingVwapDistanceTimeWindowChanged,
+  rollingVwapDistanceWindowNotice,
+  sanitizeRollingVwapDistanceSettings,
+  type RollingVwapDistanceSettings,
+} from '@/market/rollingVwapDistance'
+import {
+  applyRollingVwapDistanceHistory,
+  applyRollingVwapDistanceSettings,
+  createRollingVwapDistanceChartPane,
+  moveRollingVwapDistancePaneAbove,
+  removeRollingVwapDistancePane,
+  rollingVwapDistancePaneHeightShare,
+} from '@/market/rollingVwapDistanceChartPane'
 import { FixedRangeVolumeProfileSettingsDialog } from '@/widgetSettings/FixedRangeVolumeProfileSettingsDialog'
 import {
   applyRollingVwapInstanceHistory,
@@ -306,6 +320,7 @@ import {
   syncWidgetMarketIndicatorPresentations,
 } from '@/market/marketIndicatorPresentationApply'
 import {
+  applyRsiPaneRenderContext,
   applyRsiPaneSettings,
   clearRsiPaneData,
   createRsiChartPane,
@@ -319,6 +334,10 @@ import {
   loadWidgetRsiSettings,
   saveWidgetRsiSettings,
 } from '@/marketRsiSettingsStorage'
+import {
+  loadWidgetRollingVwapDistanceSettings,
+  saveWidgetRollingVwapDistanceSettings,
+} from '@/rollingVwapDistanceSettingsStorage'
 import {
   isIndicatorSupportedOnExchange,
   isIndicatorSupportedOnInterval,
@@ -334,37 +353,35 @@ import { parseMarketCandlePayload } from '@/market/parseMarketCandle'
 import { candleIntervalDurationSeconds } from '@/market/candleIntervalDuration'
 import {
   AGGREGATED_LIQUIDATIONS_CHANNEL,
-  bucketAggregatedLiquidationEvents,
   filterAggregatedLiquidationBucketsToCandles,
   parseAggregatedLiquidationEvent,
   type AggregatedLiquidationEvent,
 } from '@/market/aggregatedLiquidations'
 import {
   AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
-  AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES,
-  fetchAggregatedLiquidationsHistoryShared,
   fillAggregatedLiquidationsGap,
-  mergeAggregatedLiquidationEvents,
 } from '@/market/aggregatedLiquidationsHistory'
 import {
   AGGREGATED_LIQUIDATIONS_BUCKETS_LIVE_REFRESH_MS,
   buildAggregatedLiquidationsBucketRequest,
   describeAggregatedLiquidationsBucketError,
   describeAggregatedLiquidationsBucketNotice,
-  describeAggregatedLiquidationsEventNotice,
   fetchAggregatedLiquidationsBuckets,
   nextAggregatedLiquidationsBucketsAfterError,
-  shouldUseAggregatedLiquidationBuckets,
   type AggregatedLiquidationsBucketsState,
 } from '@/market/aggregatedLiquidationsBuckets'
 import {
   createAggregatedLiquidationsChartOverlay,
   type AggregatedLiquidationsChartOverlay,
 } from '@/market/aggregatedLiquidationsChartSeries'
+import { aggregatedLiquidationsPaneLabel } from '@/market/aggregatedLiquidationsPaneLabel'
 import {
   type AggregatedLiquidationsSettings,
+  type AggregatedLiquidationsSource,
 } from '@/market/aggregatedLiquidationsSettings'
+import { PANE_STATUS_LABEL_REFRESH_MS } from '@/market/paneStatusLabel'
 import { AggregatedLiquidationsSettingsDialog } from '@/market/AggregatedLiquidationsSettingsDialog'
+import { LiquidationEventMarksSettingsDialog } from '@/market/LiquidationEventMarksSettingsDialog'
 import { PriceLevelsSettingsDialog } from '@/market/PriceLevelsSettingsDialog'
 import {
   liquidationLevelsFeed,
@@ -386,6 +403,12 @@ import {
   hitTestLiquidationLevelsProfile,
 } from '@/market/liquidationLevelsProfileGeometry'
 import {
+  formatLiquidationLevelsCumulativeUsd,
+  formatLiquidationLevelsSymmetricPercent,
+  resolveLiquidationLevelsSymmetricReadout,
+  type LiquidationLevelsSymmetricReadout,
+} from '@/market/liquidationLevelsCumulative'
+import {
   attachLiquidationLevelsSeriesPrimitive,
   priceLevelStatusLabel,
   resolveLiquidationLevelsPaneProfile,
@@ -393,6 +416,7 @@ import {
   type LiquidationLevelsStatusLabel,
 } from '@/market/liquidationLevelsSeriesPrimitive'
 import {
+  liquidationLevelsPaintsPairedMarker,
   liquidationLevelsSettingsEqual,
   type LiquidationLevelsSettings,
 } from '@/market/liquidationLevelsSettings'
@@ -422,6 +446,39 @@ import {
   loadWidgetLiquidationsSettings,
   saveWidgetLiquidationsSettings,
 } from '@/liquidationsSettingsStorage'
+import {
+  describeLiquidationEventMarkScale,
+  hitTestLiquidationEventMark,
+  liquidationEventMarkPrefilterWindowMs,
+  type LiquidationEventMark,
+} from '@/market/liquidationEventMarks'
+import {
+  liquidationEventMarksHoverSourceLine,
+  liquidationEventMarksPaneLabel,
+} from '@/market/liquidationEventMarksLabel'
+import {
+  LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE,
+  createLiquidationEventMarksHistoryState,
+  describeLiquidationEventMarksCoverage,
+  loadLiquidationEventMarksHistory,
+  mergeLiquidationEventMarkEvents,
+  oldestCandleTimeMs,
+  type LiquidationEventMarksHistoryState,
+} from '@/market/liquidationEventMarksData'
+import {
+  liquidationEventMarksSettingsEqual,
+  type LiquidationEventMarksSettings,
+} from '@/market/liquidationEventMarksSettings'
+import {
+  attachLiquidationEventMarksSeriesPrimitive,
+  resolveLiquidationEventMarksGeometry,
+  sliceLiquidationEventMarkEvents,
+  type LiquidationEventMarksPrimitiveContext,
+} from '@/market/liquidationEventMarksSeriesPrimitive'
+import {
+  loadWidgetLiquidationEventMarksSettings,
+  saveWidgetLiquidationEventMarksSettings,
+} from '@/liquidationEventMarksSettingsStorage'
 import type { CandleInterval, MarketCandle, MarketExchange } from '@/market/types'
 import { marketKlineChannelForInterval } from '@/market/types'
 import { isMarketChartSelectionChange } from '@/market/marketChartSelection'
@@ -456,18 +513,13 @@ import {
   candleWindowOf,
   type CandleWindow,
 } from '@/market/candleWindow.ts'
-import {
-  applyLiquidationsGapFill,
-  shouldStartLiquidationsWalk,
-  type LiquidationsWalkCoverage,
-} from '@/market/liquidationsCoverage.ts'
 import { WidgetDataStateView } from '@/widgets/components/WidgetDataStateView'
 import type { WidgetDataNotReadyState } from '@/widgets/data/types'
 import type { WidgetInstanceProps } from '@/widgets/registry/types'
 import type { WidgetStreamConnectionState } from '@/widgets/stream/client'
 import { subscribeWidgetStream } from '@/widgets/stream/sharedClient'
 import type { ServerEventMessage } from '@/widgets/stream/messages'
-import { resolveThemeCssColor, rgbaFromResolvedCssColor } from '@/lib/resolveCssColor.ts'
+import { resolveThemeCssColor } from '@/lib/resolveCssColor.ts'
 import {
   MARKET_STYLE_DUAL_LINE_SHADES,
   MARKET_STYLE_MULTI_LINE_SHADES,
@@ -489,15 +541,54 @@ import {
   type HyperliquidMarkerColors,
 } from '@/market/hyperliquidMarkers'
 import { formatSeriesLabel } from '@/lib/formatTime'
+import {
+  CHART_LABEL_TEXT_FALLBACK_COLOR,
+  chartThemeChromeOptions,
+} from '@/market/chartThemeChrome'
 
-/** Theme tokens only drive chart text/background; indicator defaults come from the palette. */
+/**
+ * A resolved `transparent` is an alpha-0 `rgba(...)`; every other resolved theme
+ * colour paints an opaque pane. Only used to pick the RSI floor's backdrop.
+ */
+function isTransparentResolvedColor(color: string): boolean {
+  const match =
+    /^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i.exec(color.trim())
+  return match !== null && Number.parseFloat(match[1]) <= 0
+}
+
+/**
+ * Theme tokens drive chart chrome and the fixed RSI in-band contrast floor;
+ * indicator defaults come from the palette. The label gray is the theme's existing
+ * `--muted-foreground` role, never a new token.
+ */
 function readThemeColors() {
   const style = getComputedStyle(document.documentElement)
+  // Shared theme token: dark palettes keep the previous transparent canvas (card shows through);
+  // Cream paints a distinctly darker cream chart pane than the page. No per-widget override.
+  const background = resolveThemeCssColor(style.getPropertyValue('--chart-background'), 'transparent')
   return {
-    // Shared theme token: dark palettes keep the previous transparent canvas (card shows through);
-    // Cream paints a distinctly darker cream chart pane than the page. No per-widget override.
-    background: resolveThemeCssColor(style.getPropertyValue('--chart-background'), 'transparent'),
+    background,
+    // Full-strength text (`--foreground`) stays the source for the current price line and the
+    // pane-separator hover highlight; it is no longer the axis/value label color.
     text: resolveThemeCssColor(style.getPropertyValue('--foreground'), '#d4d4d8'),
+    // Axis and value-scale label text: the existing muted role reads as chrome, not as a series
+    // color, and stays theme-derived instead of a per-theme hex. It stays opaque here — the chart
+    // chrome (`chartLabelTextColor`) applies the label's 50 % alpha once, for both axes.
+    labelText: resolveThemeCssColor(
+      style.getPropertyValue('--muted-foreground'),
+      CHART_LABEL_TEXT_FALLBACK_COLOR,
+    ),
+    // Actual backdrop behind the pane for the fixed RSI in-band contrast floor: the
+    // chart's own `--chart-background` when it paints an opaque colour (Cream), else the
+    // card a transparent canvas shows through (every dark theme). It equals `--card` in
+    // all seven shipped themes, so this reads the real pane token instead of depending
+    // on that coincidence.
+    paneBackground: isTransparentResolvedColor(background)
+      ? resolveThemeCssColor(
+          style.getPropertyValue('--card'),
+          style.getPropertyValue('--background'),
+        )
+      : background,
     ema: MARKET_STYLE_MULTI_LINE_SHADES,
     ema100: MARKET_STYLE_DUAL_LINE_SHADES[0],
     ema200: MARKET_STYLE_DUAL_LINE_SHADES[1],
@@ -505,25 +596,12 @@ function readThemeColors() {
 }
 
 /**
- * Theme-derived chart chrome only: text/background, pane separators and crosshair. It is shared by
- * chart creation and the in-session theme refresh so both always apply the same chrome options.
- * Series/candle/indicator colors are deliberately not part of this object.
+ * Fixed RSI in-band treatment context: the pane's actual backdrop plus the
+ * theme text colour the contrast floor blends toward. Derived from CSS tokens
+ * at render time and never persisted.
  */
-function themeChartOptions(colors: ReturnType<typeof readThemeColors>) {
-  return {
-    layout: {
-      background: { type: ColorType.Solid, color: colors.background },
-      textColor: colors.text,
-      // Native pane separators: a faint theme-derived hairline instead of the
-      // library's high-contrast default. `enableResize` keeps resize behaviour.
-      panes: {
-        enableResize: true,
-        separatorColor: rgbaFromResolvedCssColor(colors.text, 0.12),
-        separatorHoverColor: rgbaFromResolvedCssColor(colors.text, 0.24),
-      },
-    },
-    crosshair: btcPerpetualCrosshairOptions(colors.text),
-  }
+function themeRsiRenderContext(colors: ReturnType<typeof readThemeColors>) {
+  return { backgroundColor: colors.paneBackground, foregroundColor: colors.text }
 }
 
 /** Fixed account-marker colors (same in every theme, both wallet exchanges). */
@@ -564,6 +642,33 @@ type HoveredPriceLevel = {
    * position they close. Null for the liquidation profile.
    */
   tpslDetail: TpslRowDetail | null
+  /**
+   * Symmetric percentage pairing for the liquidation kind only. Null when the
+   * read-out toggle is off, spot is unavailable or the row sits exactly at
+   * spot; TPSL rows never carry it.
+   */
+  symmetric: LiquidationLevelsSymmetricReadout | null
+}
+
+/** Stable comparison so a crosshair move inside one row never re-renders. */
+function symmetricReadoutEqual(
+  a: LiquidationLevelsSymmetricReadout | null,
+  b: LiquidationLevelsSymmetricReadout | null,
+): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  const sideEqual = (
+    left: LiquidationLevelsSymmetricReadout['read'] | null,
+    right: LiquidationLevelsSymmetricReadout['read'] | null,
+  ) =>
+    left === right ||
+    (left !== null &&
+      right !== null &&
+      left.side === right.side &&
+      left.price === right.price &&
+      left.signedPercent === right.signedPercent &&
+      left.cumulativeUsd === right.cumulativeUsd)
+  return sideEqual(a.read, b.read) && sideEqual(a.pair, b.pair)
 }
 
 /** Price index of one profile kind (liquidation or a TPSL channel). */
@@ -600,7 +705,6 @@ function priceLevelLabel(kind: PriceLevelKind): LiquidationLevelsStatusLabel {
   })
 }
 
-
 const NO_ACCOUNT_FILLS: AccountFill[] = []
 const NO_HOVERED_ACCOUNT_FILLS: BucketedHyperliquidFill[] = []
 
@@ -625,6 +729,62 @@ function publishCandleSeriesColorOptions(
   container.dataset.candleFallingBorderColor = String(options.borderDownColor)
   container.dataset.candleBorderVisible = String(options.borderVisible)
   container.dataset.candleWickVisible = String(options.wickVisible)
+}
+
+/**
+ * Mirror the Rolling VWAP distance pane's actual series state onto the chart
+ * container for browser tests (the chart body is canvas-only). Reports both
+ * levels, the glow state, the pane's own Rolling VWAP window and the live line
+ * data, never a preference — and no source field, because the pane always
+ * computes its own centre. No visual or pointer behaviour.
+ */
+function publishRollingVwapDistancePaneAttributes(
+  container: HTMLElement,
+  bundle: ChartSeriesBundle | null,
+) {
+  const pane = bundle?.rollingVwapDistance ?? null
+  container.dataset.rollingVwapDistanceEnabled = String(pane !== null)
+  if (!pane) {
+    delete container.dataset.rollingVwapDistanceUpperLevel
+    delete container.dataset.rollingVwapDistanceLowerLevel
+    delete container.dataset.rollingVwapDistanceThresholdGlow
+    delete container.dataset.rollingVwapDistanceWindowFixed
+    delete container.dataset.rollingVwapDistanceWindowDays
+    delete container.dataset.rollingVwapDistanceWindowHours
+    delete container.dataset.rollingVwapDistanceWindowMinutes
+    delete container.dataset.rollingVwapDistanceWindowMinBars
+    delete container.dataset.rollingVwapDistancePoints
+    delete container.dataset.rollingVwapDistanceLastPercent
+    return
+  }
+  const lineData = pane.line.data()
+  const last = lineData[lineData.length - 1]
+  container.dataset.rollingVwapDistanceUpperLevel = String(
+    pane.settings.upperLevelPercent,
+  )
+  container.dataset.rollingVwapDistanceLowerLevel = String(
+    pane.settings.lowerLevelPercent,
+  )
+  container.dataset.rollingVwapDistanceThresholdGlow = String(
+    pane.settings.thresholdGlow,
+  )
+  // The pane's own Rolling VWAP window, the one its centre is derived from
+  // (mirrored for browser tests: non-visual, exactly like the levels above).
+  const window = pane.settings.windowSettings
+  container.dataset.rollingVwapDistanceWindowFixed = String(
+    window.fixedTimePeriod.useFixedTimePeriod,
+  )
+  container.dataset.rollingVwapDistanceWindowDays = String(window.fixedTimePeriod.days)
+  container.dataset.rollingVwapDistanceWindowHours = String(window.fixedTimePeriod.hours)
+  container.dataset.rollingVwapDistanceWindowMinutes = String(
+    window.fixedTimePeriod.minutes,
+  )
+  container.dataset.rollingVwapDistanceWindowMinBars = String(window.minBars)
+  container.dataset.rollingVwapDistancePoints = String(lineData.length)
+  container.dataset.rollingVwapDistanceLastPercent =
+    last && 'value' in last && typeof last.value === 'number'
+      ? last.value.toFixed(6)
+      : ''
 }
 
 function streamStatusLabel(state: WidgetStreamConnectionState): string | null {
@@ -683,6 +843,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const [rsiSettings, setRsiSettings] = useState<RsiSettings>(() =>
     loadWidgetRsiSettings(panelId),
   )
+  const [rollingVwapDistanceSettings, setRollingVwapDistanceSettings] =
+    useState<RollingVwapDistanceSettings>(() =>
+      loadWidgetRollingVwapDistanceSettings(panelId),
+    )
+  const [rollingVwapDistanceSettingsOpen, setRollingVwapDistanceSettingsOpen] =
+    useState(false)
   const [marketIndicatorPresentation, setMarketIndicatorPresentation] =
     useState<MarketIndicatorPresentation>({})
   const [editingMarketIndicatorSeriesColors, setEditingMarketIndicatorSeriesColors] = useState<
@@ -785,17 +951,48 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     () => loadWidgetLiquidationsSettings(panelId),
   )
   const [liquidationsSettingsOpen, setLiquidationsSettingsOpen] = useState(false)
-  const [liquidationEvents, setLiquidationEvents] = useState<AggregatedLiquidationEvent[]>([])
   const [liquidationBuckets, setLiquidationBuckets] =
     useState<AggregatedLiquidationsBucketsState | null>(null)
-  // Stamp the notice with the interval that produced it so a notice from the
-  // events path can never be shown next to buckets for another interval.
+  // Stamp the notice with the interval that produced it, so a notice for
+  // another interval can never be shown next to the current buckets.
   const [liquidationCoverageNotice, setLiquidationCoverageNotice] = useState<{
     interval: CandleInterval
     message: string | null
   } | null>(null)
-  const [liquidationHistoryRevision, setLiquidationHistoryRevision] = useState(0)
   const [liquidationBucketsRevision, setLiquidationBucketsRevision] = useState(0)
+  /**
+   * Wall-clock time of the bucket window the pane is drawing for the current
+   * interval/exchange, `null` while none has applied yet. Pure state read — the
+   * pane label's timestamp is taken when the label is built, never in render.
+   */
+  const liquidationLabelLastAppliedAt =
+    liquidationBuckets !== null &&
+    liquidationBuckets.interval === interval &&
+    liquidationBuckets.exchange === exchange
+      ? liquidationBuckets.loadedAt
+      : null
+  /**
+   * Liquidation event marks (#292): a separate, independently hydrated event
+   * buffer, so the candle-pane overlay never inherits the Aggregated
+   * Liquidations pane's buckets path or its lifecycle.
+   */
+  const [liquidationEventMarksSettings, setLiquidationEventMarksSettings] =
+    useState<LiquidationEventMarksSettings>(() =>
+      loadWidgetLiquidationEventMarksSettings(panelId),
+    )
+  const [liquidationEventMarksSettingsOpen, setLiquidationEventMarksSettingsOpen] =
+    useState(false)
+  const [liquidationEventMarksEvents, setLiquidationEventMarksEvents] = useState<
+    AggregatedLiquidationEvent[]
+  >([])
+  const [liquidationEventMarksNotice, setLiquidationEventMarksNotice] = useState<{
+    interval: CandleInterval
+    message: string | null
+  } | null>(null)
+  const [liquidationEventMarksHistoryRevision, setLiquidationEventMarksHistoryRevision] =
+    useState(0)
+  const [hoveredLiquidationEventMark, setHoveredLiquidationEventMark] =
+    useState<LiquidationEventMark | null>(null)
   const [hoveredAccountFillState, setHoveredAccountFillState] =
     useState<HoveredAccountFillState>({
       walletKey: '',
@@ -814,29 +1011,60 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const [candleRangeRevision, setCandleRangeRevision] = useState(0)
   /**
    * Window last published through `candleRangeRevision`. The revision exists to
-   * tell range-scoped reads (liquidation walk, buckets, account fills) that the
+   * tell range-scoped reads (liquidation buckets, account fills) that the
    * loaded range moved; it must not fire for a notice re-render (#238).
    */
   const candleWindowRef = useRef<CandleWindow>(EMPTY_CANDLE_WINDOW)
-  /**
-   * Range already covered by a completed liquidation walk. Kept per interval so
-   * a new candle or an unchanged window never re-walks the same pages, and an
-   * interval change does (#238).
-   */
-  const liquidationWalkCoverageRef = useRef<LiquidationsWalkCoverage | null>(null)
-  /** Last live-socket revision this panel has already gap-filled. */
-  const liquidationSocketRevisionRef = useRef(0)
-  /** Newest liquidation event already in the buffer, for the handshake gap fill. */
-  const newestLiquidationTradeTimeRef = useRef<number | null>(null)
+  /** Marks buffer, settings, walk coverage and attachment (Issue #292). */
+  const liquidationEventMarksEventsRef = useRef<AggregatedLiquidationEvent[]>([])
+  const liquidationEventMarksSettingsRef = useRef<LiquidationEventMarksSettings>(
+    liquidationEventMarksSettings,
+  )
+  /** Progressive walk state: cursor, coverage, retry and exhaustion. */
+  const liquidationEventMarksHistoryStateRef =
+    useRef<LiquidationEventMarksHistoryState | null>(null)
+  /** Drops a page whose candle window/settings generation is no longer current. */
+  const liquidationEventMarksHistoryGenerationRef = useRef(0)
+  /** One in-flight history read per panel; each effect waits for the previous. */
+  const liquidationEventMarksRequestChainRef = useRef<Promise<void>>(Promise.resolve())
+  const liquidationEventMarksSocketRevisionRef = useRef(0)
+  const newestLiquidationEventMarkTradeTimeRef = useRef<number | null>(null)
+  const liquidationEventMarksAttachmentRef = useRef<{
+    update: () => void
+    dispose: () => void
+  } | null>(null)
 
+  // Aggregated Liquidations reads the Binance USD-M bucket store on either
+  // candle exchange (Issue #306): enabling it never depends on the chart's
+  // exchange, and the menu row labels the source `· Binance data`.
   const liquidationsEnabled = activeIndicators.includes('aggregated-liquidations')
 
   /**
+   * The liquidation event marks are Binance USD-M execution data drawn on either
+   * candle exchange (Issue #301): the menu row always says `· Binance data`, the
+   * settings dialog and the hover readout say `Binance liquidations`, and the
+   * candle pane carries the same source in its pane label. Availability is
+   * therefore interval-only — nothing about the buffer, relay or walk depends on
+   * the chart's exchange, and no Hyperliquid kline or liquidation request is made
+   * for it.
+   */
+  const liquidationEventMarksEnabled = activeIndicators.includes(
+    'liquidation-event-marks',
+  )
+  const liquidationEventMarksSupported =
+    liquidationEventMarksEnabled &&
+    isIndicatorSupportedOnExchange('liquidation-event-marks', exchange) &&
+    isIndicatorSupportedOnInterval('liquidation-event-marks', interval)
+  const liquidationEventMarksSupportedRef = useRef(liquidationEventMarksSupported)
+
+  /**
    * Live price-level profiles (Liquidation / Stop Loss / Take Profit): three
-   * Hyperliquid-only opt-in indicators that share one render, index, settings
-   * and interaction scaffold. Each owns its settings record and (for the two
-   * trigger-order kinds) one channel of the shared TPSL socket. Visual state
-   * only; no book or order data enters React state.
+   * opt-in indicators that share one render, index, settings and interaction
+   * scaffold. Their data is the MarketLens Hyperliquid L4 feed on either candle
+   * exchange (Issue #306), labelled `· Hyperliquid data` in the menu. Each owns
+   * its settings record and (for the two trigger-order kinds) one channel of the
+   * shared TPSL socket. Visual state only; no book or order data enters React
+   * state.
    */
   const [priceLevelSettings, setPriceLevelSettings] = useState<
     Record<PriceLevelKind, LiquidationLevelsSettings>
@@ -854,23 +1082,19 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     tpslLevelsFeed.status(),
   )
   const [hoveredPriceLevel, setHoveredPriceLevel] = useState<HoveredPriceLevel | null>(null)
+  /** Latest liquidation hover read by the primitive at paint time. */
+  const hoveredPriceLevelRef = useRef<HoveredPriceLevel | null>(null)
+  /** Last liquidation row whose marker was requested, for one paint per change. */
+  const lastHoveredLiquidationRef = useRef<HoveredPriceLevel | null>(null)
 
   const priceLevelEnabled: Record<PriceLevelKind, boolean> = {
     liquidation: activeIndicators.includes('liquidation-levels'),
     'stop-loss': activeIndicators.includes('stop-loss-levels'),
     'take-profit': activeIndicators.includes('take-profit-levels'),
   }
-  const priceLevelSupported: Record<PriceLevelKind, boolean> = {
-    liquidation:
-      priceLevelEnabled.liquidation &&
-      isIndicatorSupportedOnExchange('liquidation-levels', exchange),
-    'stop-loss':
-      priceLevelEnabled['stop-loss'] &&
-      isIndicatorSupportedOnExchange('stop-loss-levels', exchange),
-    'take-profit':
-      priceLevelEnabled['take-profit'] &&
-      isIndicatorSupportedOnExchange('take-profit-levels', exchange),
-  }
+  // Availability is exchange-independent: an enabled profile always paints from
+  // the MarketLens feed, on a Binance or a Hyperliquid chart alike.
+  const priceLevelSupported: Record<PriceLevelKind, boolean> = priceLevelEnabled
   const liquidationLevelSupported = priceLevelSupported.liquidation
   const stopLossLevelSupported = priceLevelSupported['stop-loss']
   const takeProfitLevelSupported = priceLevelSupported['take-profit']
@@ -911,6 +1135,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * back to the default share.
    */
   const rsiPaneHeightShareRef = useRef<number | null>(null)
+  const rollingVwapDistanceSettingsRef = useRef<RollingVwapDistanceSettings>(
+    rollingVwapDistanceSettings,
+  )
+  /**
+   * Plot-height share of the distance pane when it was last removed, so
+   * toggling the indicator off and on again restores the user's layout.
+   */
+  const rollingVwapDistancePaneHeightShareRef = useRef<number | null>(null)
   const historyReadyRef = useRef(false)
   const infiniteHistoryRef = useRef(createInfiniteHistoryState())
   const indicatorHistoryAbortRef = useRef<AbortController | null>(null)
@@ -978,6 +1210,18 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   )
   const liquidationOverlayRef = useRef<AggregatedLiquidationsChartOverlay | null>(null)
   const liquidationSettingsRef = useRef(liquidationSettings)
+  /**
+   * Inputs of the pane label, not a composed label: the overlay composes
+   * `aggregatedLiquidationsPaneLabel` on **every paint** from these, so the age
+   * (`LIVE <n>s ago`) and `STALE` follow the paint clock instead of freezing at
+   * the age the last render happened to have (PR #309 review M1). The overlay
+   * outlives every bucket/status render (recreating it would rebuild the pane),
+   * so it reads this ref.
+   */
+  const liquidationLabelSourceRef = useRef<{
+    source: AggregatedLiquidationsSource
+    lastAppliedAt: number | null
+  }>({ source: liquidationSettings.source, lastAppliedAt: null })
   const priceLevelSupportedRef = useRef<Record<PriceLevelKind, boolean>>({
     liquidation: false,
     'stop-loss': false,
@@ -1078,6 +1322,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     candleColorsRef.current = candleColors
   }, [candleColors])
 
+  useEffect(() => {
+    rollingVwapDistanceSettingsRef.current = rollingVwapDistanceSettings
+  }, [rollingVwapDistanceSettings])
+
   /**
    * Apply the global candle Body/Border/Wick appearance in place. This effect
    * never calls `createChart`, reloads candles, touches the time scale or
@@ -1088,7 +1336,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     const candleSeries = seriesRef.current?.candle
     const container = containerRef.current
     if (!candleSeries || !container) return
-    candleSeries.applyOptions(candleCandlestickSeriesOptions(candleColors))
+    candleSeries.applyOptions(btcPerpetualCandleSeriesColorOptions(candleColors))
     publishCandleSeriesColorOptions(container, candleSeries)
   }, [candleColors, chartReady])
 
@@ -1224,7 +1472,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       isOverlayIndicatorSelectionRendered(current, {
         activeIndicators,
         interval,
-        exchange,
         loadedVwapLevel: loaded?.interval === interval ? loaded.level : null,
         loadedVwapInterval: loaded?.interval ?? null,
         rollingVwapInstances,
@@ -1232,7 +1479,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         ? current
         : null,
     )
-  }, [activeIndicators, exchange, interval, rollingVwapInstances])
+  }, [activeIndicators, interval, rollingVwapInstances])
 
   /**
    * Temporary selection feedback: the selected overlay lines are stroked wider
@@ -1624,8 +1871,21 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   const openChartObjectSettings = useCallback((target: ChartObjectSettingsTarget) => {
     setChartObjectSettingsTarget(target)
+    if (
+      target.kind === 'market-indicator' &&
+      target.indicatorId === 'rolling-vwap-distance'
+    ) {
+      // Source/threshold/line live in their own record, so this indicator uses
+      // its own draft+Save dialog instead of the shared presentation dialog.
+      setRollingVwapDistanceSettingsOpen(true)
+      return
+    }
     if (target.kind === 'aggregated-liquidations') {
       setLiquidationsSettingsOpen(true)
+      return
+    }
+    if (target.kind === 'liquidation-event-marks') {
+      setLiquidationEventMarksSettingsOpen(true)
       return
     }
     if (
@@ -1940,6 +2200,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         openChartObjectSettings({ kind: 'aggregated-liquidations' })
         return
       }
+      if (indicatorId === 'liquidation-event-marks') {
+        openChartObjectSettings({ kind: 'liquidation-event-marks' })
+        return
+      }
       const priceLevelKind = priceLevelKindForIndicator(indicatorId)
       if (priceLevelKind !== null) {
         openChartObjectSettings(priceLevelSettingsTarget(priceLevelKind))
@@ -1954,6 +2218,29 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     (next: AggregatedLiquidationsSettings) => {
       saveWidgetLiquidationsSettings(panelId, next)
       setLiquidationSettings(next)
+    },
+    [panelId],
+  )
+
+  /**
+   * Side / label changes are render inputs only: they persist the record and
+   * repaint the primitive; they never touch the event buffer, never refetch
+   * history and never change the viewport. A threshold change also re-runs the
+   * history effect — that is how a lower below the fetched coverage re-walks —
+   * but the buffer is never cleared and the walk itself decides whether a page
+   * is read: raising, and lowering inside the fetched band, issue no request.
+   */
+  const handleLiquidationEventMarksSettingsChange = useCallback(
+    (next: LiquidationEventMarksSettings) => {
+      if (liquidationEventMarksSettingsEqual(liquidationEventMarksSettingsRef.current, next)) {
+        return
+      }
+      saveWidgetLiquidationEventMarksSettings(panelId, next)
+      liquidationEventMarksSettingsRef.current = next
+      setLiquidationEventMarksSettings(next)
+      // A filter/side change can remove the mark under the pointer; the readout
+      // must not outlive the mark it describes.
+      setHoveredLiquidationEventMark(null)
     },
     [panelId],
   )
@@ -2178,8 +2465,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   const handleMarketIndicatorsChange = useCallback(
     (next: MarketIndicatorId[]) => {
       saveWidgetMarketIndicators(panelId, next)
-      if (!next.includes('aggregated-liquidations')) {
-        setLiquidationEvents([])
+      // Disabled means zero work: drop the buffer, the coverage record and any
+      // hover readout, so re-enabling starts from a clean, honest walk.
+      if (!next.includes('liquidation-event-marks')) {
+        setLiquidationEventMarksEvents([])
+        liquidationEventMarksEventsRef.current = []
+        setHoveredLiquidationEventMark(null)
+        liquidationEventMarksHistoryStateRef.current = null
+        setLiquidationEventMarksNotice(null)
       }
       for (const kind of PRICE_LEVEL_PAINT_ORDER) {
         if (next.includes(PRICE_LEVEL_KIND_INDICATOR[kind])) continue
@@ -2219,6 +2512,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         chart,
         rsiSettingsRef.current,
         rsiPaneHeightShareRef.current,
+        themeRsiRenderContext(readThemeColors()),
       )
       // A new pane is appended after every existing pane, which would leave the
       // `Position: Bottom` liquidations pane above it. Move the RSI pane above
@@ -2237,6 +2531,60 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     [panelId],
   )
 
+  /**
+   * Create or remove the Rolling VWAP distance pane to match the indicator
+   * selection. The pane is created through its own `IPaneApi` reference, so
+   * removing it never relies on a fixed pane index and leaves candles, RSI and
+   * every other overlay untouched. Hydration only runs while the pane exists
+   * (opt-in): a disabled indicator derives nothing.
+   */
+  const syncRollingVwapDistancePane = useCallback(
+    (chart: IChartApi, bundle: ChartSeriesBundle) => {
+      const shouldShow =
+        activeIndicatorsRef.current.includes('rolling-vwap-distance') &&
+        isIndicatorSupportedOnInterval(
+          'rolling-vwap-distance',
+          activeIntervalRef.current,
+        )
+      if (!shouldShow) {
+        if (bundle.rollingVwapDistance) {
+          rollingVwapDistancePaneHeightShareRef.current =
+            rollingVwapDistancePaneHeightShare(chart, bundle.rollingVwapDistance) ??
+            rollingVwapDistancePaneHeightShareRef.current
+          removeRollingVwapDistancePane(chart, bundle.rollingVwapDistance)
+          bundle.rollingVwapDistance = null
+        }
+        return
+      }
+      if (!bundle.rollingVwapDistance) {
+        bundle.rollingVwapDistance = createRollingVwapDistanceChartPane(
+          chart,
+          rollingVwapDistanceSettingsRef.current,
+          rollingVwapDistancePaneHeightShareRef.current,
+        )
+      } else {
+        applyRollingVwapDistanceSettings(
+          bundle.rollingVwapDistance,
+          rollingVwapDistanceSettingsRef.current,
+        )
+      }
+      // A new pane is appended after every existing pane, which would leave the
+      // `Position: Bottom` liquidations pane above it. Keep `Bottom` last.
+      const liquidationOverlay = liquidationOverlayRef.current
+      if (
+        bundle.rollingVwapDistance &&
+        liquidationOverlay?.getPosition() === 'bottom'
+      ) {
+        moveRollingVwapDistancePaneAbove(
+          bundle.rollingVwapDistance,
+          liquidationOverlay.getPaneIndex(),
+        )
+      }
+      applyRollingVwapDistanceHistory(bundle, candlesRef.current)
+    },
+    [],
+  )
+
   const handleRsiSettingsChange = useCallback(
     (next: RsiSettings) => {
       const sanitized = sanitizeRsiSettings(next)
@@ -2247,6 +2595,28 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       if (!bundle?.rsi) return
       applyRsiPaneSettings(bundle.rsi, sanitized)
       setRsiPaneHistoryData(bundle.rsi, candlesRef.current)
+    },
+    [panelId],
+  )
+
+  const handleRollingVwapDistanceSettingsSave = useCallback(
+    (next: RollingVwapDistanceSettings) => {
+      const sanitized = sanitizeRollingVwapDistanceSettings(next)
+      const previous = rollingVwapDistanceSettingsRef.current
+      rollingVwapDistanceSettingsRef.current = sanitized
+      setRollingVwapDistanceSettings(sanitized)
+      saveWidgetRollingVwapDistanceSettings(panelId, sanitized)
+      const bundle = seriesRef.current
+      if (!bundle?.rollingVwapDistance) return
+      // Threshold/glow/line changes move the fills' baseValues, the level lines
+      // and the line's point colors over the already-loaded points; they never
+      // refetch candles, reset the viewport or re-derive a Rolling VWAP centre.
+      applyRollingVwapDistanceSettings(bundle.rollingVwapDistance, sanitized)
+      // Only the pane's own Rolling VWAP window changes the centre, so only a
+      // window edit needs the distances derived again.
+      if (rollingVwapDistanceTimeWindowChanged(previous, sanitized)) {
+        applyRollingVwapDistanceHistory(bundle, candlesRef.current)
+      }
     },
     [panelId],
   )
@@ -2772,7 +3142,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           priceLevels: PRICE_LEVEL_HIT_ORDER.map((kind) => ({
             kind,
             enabled: priceLevelSupportedRef.current[kind],
-            exchange: activeExchangeRef.current,
             settings: priceLevelSettingsRef.current[kind],
             index: priceLevelIndexFor(kind),
           })),
@@ -2889,6 +3258,18 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         enabled: priceLevelSupportedRef.current[kind],
         settings: priceLevelSettingsRef.current[kind],
         index: priceLevelIndexFor(kind),
+        // Only the liquidation kind draws the cumulative line and its marker;
+        // the trigger-order profiles keep their existing rendering.
+        cumulative: kind === 'liquidation',
+        spotPrice: () => {
+          const candles = candlesRef.current
+          const latest = candles.length > 0 ? candles[candles.length - 1] : null
+          return latest === null || !Number.isFinite(latest.close) ? null : latest.close
+        },
+        pairedLevelPrice:
+          kind === 'liquidation'
+            ? () => hoveredPriceLevelRef.current?.symmetric?.pair?.price ?? null
+            : undefined,
         selected: overlayIndicatorSelectionRef.current?.kind === kindTarget.kind,
         label: () => priceLevelLabel(kind),
         labelRow: PRICE_LEVEL_PAINT_ORDER.indexOf(kind),
@@ -2921,9 +3302,22 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
    * profile. Data notifications arrive once per applied file (never per
    * position) and only request one repaint; status notifications drive the
    * honest stale/reconnect state and are the only feed-driven React updates.
+   *
+   * The subscription deliberately does not depend on `chartReady`: the L4 feed
+   * is exchange- and interval-independent, while `chartReady` flips to false
+   * whenever the chart reloads for a new exchange or interval. Tying the
+   * subscription to it closed and reopened the shared sockets on every switch
+   * (Issue #306 review). Data notifications are no-ops while no primitive is
+   * attached and repaint again once the chart is ready.
+   *
+   * Accepted residual (PR #309 review F3): an enabled profile therefore holds
+   * its L4 socket even when the candle load fails and the chart never becomes
+   * ready. One book-carrying socket per page with nothing to draw is the cheaper
+   * failure — re-gating on `chartReady` would reopen it on every retry — and the
+   * panel's notice still explains the failed chart load.
    */
   useEffect(() => {
-    if (!chartReady || !liquidationLevelSupported) return
+    if (!liquidationLevelSupported) return
     const unsubscribeData = subscribeLiquidationLevelsData(() => {
       priceLevelAttachmentsRef.current.liquidation?.update()
     })
@@ -2943,17 +3337,19 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       unsubscribeData()
       unsubscribeStatus()
     }
-  }, [chartReady, liquidationLevelSupported])
+  }, [liquidationLevelSupported])
 
   /**
    * TPSL feed: one socket serves both trigger-order profiles across every
    * panel. The subscription set is deliberately independent of *which* sibling
    * is enabled (status + both channels while any of them is on), so toggling
    * stop loss or take profit never reconnects the sibling's socket; turning
-   * both off is what closes it.
+   * both off is what closes it. It likewise ignores `chartReady`, so an
+   * exchange or interval switch does not drop the socket, and it carries the
+   * same accepted residual as the liquidation feed above (PR #309 review F3).
    */
   useEffect(() => {
-    if (!chartReady || !tpslSupported) return
+    if (!tpslSupported) return
     const unsubscribeStatus = tpslLevelsFeed.subscribeStatus((status) => {
       setTpslFeedState((current) => (current === status ? current : status))
       for (const kind of ['stop-loss', 'take-profit'] as const) {
@@ -2969,7 +3365,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       for (const unsubscribe of unsubscribeData) unsubscribe()
       unsubscribeStatus()
     }
-  }, [chartReady, tpslSupported])
+  }, [tpslSupported])
 
   useEffect(() => {
     priceLevelSettingsRef.current = priceLevelSettings
@@ -2998,8 +3394,8 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   /**
    * A hover or settings surface may not outlive its profile: hiding a kind
-   * (toggle off, unsupported exchange) hides its readout and closes its dialog
-   * without writing state during a render-synchronisation effect.
+   * (toggle off) hides its readout and closes its dialog without writing state
+   * during a render-synchronisation effect.
    */
   const visibleHoveredPriceLevel =
     hoveredPriceLevel !== null && priceLevelSupported[hoveredPriceLevel.kind]
@@ -3009,6 +3405,28 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     priceLevelsDialogKind !== null && priceLevelSupported[priceLevelsDialogKind]
       ? priceLevelsDialogKind
       : null
+
+  /**
+   * One chart request per hovered liquidation row change, and only while the
+   * paired marker can actually paint (the cumulative line draw pass plus the
+   * symmetric read-out). With either toggle off a hover changes no chart pixel,
+   * so the primitive is not invalidated and the paired-level ref is cleared.
+   * Moving between trigger-order rows never invalidates the liquidation
+   * primitive either.
+   */
+  const liquidationPairedMarkerEnabled = liquidationLevelsPaintsPairedMarker(
+    priceLevelSettings.liquidation,
+  )
+  useEffect(() => {
+    const nextLiquidation =
+      liquidationPairedMarkerEnabled && visibleHoveredPriceLevel?.kind === 'liquidation'
+        ? visibleHoveredPriceLevel
+        : null
+    hoveredPriceLevelRef.current = nextLiquidation
+    if (nextLiquidation === lastHoveredLiquidationRef.current) return
+    lastHoveredLiquidationRef.current = nextLiquidation
+    priceLevelAttachmentsRef.current.liquidation?.update()
+  }, [visibleHoveredPriceLevel, liquidationPairedMarkerEnabled])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -3143,7 +3561,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     }
     applyEmaIndicatorSeriesVisibility(bundle, activeIndicators)
     syncAllVwapVisibility(bundle)
-    if (chart) syncRsiPane(chart, bundle)
+    if (chart) {
+      syncRsiPane(chart, bundle)
+      syncRollingVwapDistancePane(chart, bundle)
+    }
     syncWidgetMarketIndicatorPresentations(panelId, bundle)
   }, [
     activeIndicators,
@@ -3153,20 +3574,52 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     rollingVwapInstances,
     syncAllVwapVisibility,
     syncRsiPane,
+    syncRollingVwapDistancePane,
   ])
 
+  // Runs after the pane-sync effect above, so the mirrored attributes reflect
+  // the bundle state of this render (including a pane the sync just removed).
   useEffect(() => {
-    newestLiquidationTradeTimeRef.current =
-      liquidationEvents.length === 0
-        ? null
-        : liquidationEvents[liquidationEvents.length - 1].tradeTime
-  }, [liquidationEvents])
+    const container = containerRef.current
+    if (!container) return
+    publishRollingVwapDistancePaneAttributes(container, seriesRef.current)
+  }, [
+    activeIndicators,
+    candleRangeRevision,
+    chartReady,
+    interval,
+    rollingVwapDistanceSettings,
+    rollingVwapInstances,
+  ])
 
-  const mergeLiquidationEventsIntoBuffer = useCallback(
+  /**
+   * Liquidation event marks (#292/#299): its own buffer, merge and progressive
+   * walk, gated on its own indicator so the Aggregated Liquidations pane's
+   * behaviour is unchanged.
+   *
+   * Live relay events append into the existing buffer by event id. History
+   * only extends backwards when the loaded candle window reaches past the
+   * cursor coverage; the page cache and the carried cursor mean a pan inside
+   * loaded data issues no request, and a page that settles for an older window
+   * is dropped instead of touching live events.
+   */
+  useEffect(() => {
+    liquidationEventMarksEventsRef.current = liquidationEventMarksEvents
+    newestLiquidationEventMarkTradeTimeRef.current =
+      liquidationEventMarksEvents.length === 0
+        ? null
+        : liquidationEventMarksEvents[liquidationEventMarksEvents.length - 1].tradeTime
+    liquidationEventMarksAttachmentRef.current?.update()
+  }, [liquidationEventMarksEvents])
+
+  const mergeLiquidationEventMarkEventsIntoBuffer = useCallback(
     (incoming: AggregatedLiquidationEvent[]) => {
       if (incoming.length === 0) return
-      setLiquidationEvents((current) =>
-        mergeAggregatedLiquidationEvents(current, incoming, {
+      setLiquidationEventMarksEvents((current) =>
+        // Deliberately unfiltered: the buffer is a superset and paint hides the
+        // sub-threshold marks. Filtering here would drop a live event inside a
+        // raised band permanently once the threshold is lowered again.
+        mergeLiquidationEventMarkEvents(current, incoming, {
           candleTimes: candlesRef.current.map((candle) => candle.time),
           interval: activeIntervalRef.current,
         }),
@@ -3176,16 +3629,15 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   )
 
   useEffect(() => {
-    if (!liquidationsEnabled) return
+    if (!liquidationEventMarksSupported) return
 
-    // One shared `liquidations` socket for the page: every panel with the pane
-    // enabled subscribes here instead of dialing its own relay connection.
+    // Same shared `liquidations` socket as the pane: the relay client keeps one
+    // connection per channel for the whole page, so enabling both indicators
+    // never dials twice.
     return subscribeWidgetStream(AGGREGATED_LIQUIDATIONS_CHANNEL, {
       onStateChange: (state) => {
-        // Once the live socket is open, refresh the stored window so events
-        // collected between page load and the socket handshake are included.
         if (state === 'open') {
-          setLiquidationHistoryRevision((revision) => revision + 1)
+          setLiquidationEventMarksHistoryRevision((revision) => revision + 1)
         }
       },
       onMessage: (message) => {
@@ -3194,119 +3646,152 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           (message as ServerEventMessage).payload,
         )
         if (!event) return
-        mergeLiquidationEventsIntoBuffer([event])
+        mergeLiquidationEventMarkEventsIntoBuffer([event])
       },
     })
-  }, [liquidationsEnabled, mergeLiquidationEventsIntoBuffer])
+  }, [liquidationEventMarksSupported, mergeLiquidationEventMarkEventsIntoBuffer])
 
   useEffect(() => {
-    if (!liquidationsEnabled || !chartReady || !historyReadyRef.current) return
-    // >= 30m intervals read backend buckets; the paged events walk would only
-    // reach their newest ~12k events and silently leave the rest of the range
-    // empty (Issue #210).
-    if (shouldUseAggregatedLiquidationBuckets(interval)) return
+    if (!liquidationEventMarksSupported || !chartReady || !historyReadyRef.current) return
     const candleTimes = candlesRef.current.map((candle) => candle.time)
     if (candleTimes.length === 0) return
 
     const generation = loadGenerationRef.current
-    const oldestTimeMs = Math.min(...candleTimes) * 1000
-    const socketOpened =
-      liquidationHistoryRevision !== liquidationSocketRevisionRef.current
-    liquidationSocketRevisionRef.current = liquidationHistoryRevision
-    // The buffer is additive, so the walk is only needed when it has to reach
-    // further back than the previous completed walk (Issue #238: every
-    // notice-only refresh used to restart it from the newest cursor).
-    const needsWalk = shouldStartLiquidationsWalk({
-      coverage: liquidationWalkCoverageRef.current,
-      interval,
-      requestedOldestTimeMs: oldestTimeMs,
-    })
-    if (!socketOpened && !needsWalk) return
+    const requestedOldestTimeMs = oldestCandleTimeMs(candleTimes)
+    if (requestedOldestTimeMs === null) return
+    const requestGeneration = liquidationEventMarksHistoryGenerationRef.current + 1
+    liquidationEventMarksHistoryGenerationRef.current = requestGeneration
     const controller = new AbortController()
+    const threshold = liquidationEventMarksSettingsRef.current.minNotionalUsd
+    const socketOpened =
+      liquidationEventMarksHistoryRevision !==
+      liquidationEventMarksSocketRevisionRef.current
+    liquidationEventMarksSocketRevisionRef.current =
+      liquidationEventMarksHistoryRevision
+    let disposed = false
 
-    void (async () => {
+    const run = async () => {
+      if (disposed || controller.signal.aborted) return
+      // A loading/covered window has nothing to warn about; the notice is
+      // recomposed from the result below. This also avoids leaving a stale
+      // truncation message up while older pages are actually in flight.
+      setLiquidationEventMarksNotice(null)
       try {
-        // A freshly opened socket has to fill everything stored while it was
-        // closed, not only the newest page: a disconnect that spans a cascade
-        // leaves more than `AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT` events
-        // behind, and a one-page fill left that range permanently empty (Issue
-        // #239 review, MINOR-A). The newest buffered event is the stop
-        // condition, so this never re-reads the loaded candle range. Only the
-        // uncursored newest page is read fresh; the cursored pages behind it
-        // come from `liquidationHistoryPageCache`, so a page a fill or walk
-        // already read within `AGGREGATED_LIQUIDATIONS_PAGE_CACHE_TTL_MS`
-        // (30 s) is reused rather than re-requested.
+        let historyState = liquidationEventMarksHistoryStateRef.current
+
         if (socketOpened) {
+          // Fill what the relay stored while this panel's socket was closed,
+          // stopped at the newest buffered event. A gap that hits the page cap
+          // resets the progressive cursor; the walk below can continue past that
+          // cap and heal the hole instead of leaving it silent.
           const gapFill = await fillAggregatedLiquidationsGap({
-            sinceTradeTimeMs: newestLiquidationTradeTimeRef.current,
+            sinceTradeTimeMs: newestLiquidationEventMarkTradeTimeRef.current,
             limit: AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
+            minNotionalUsd: threshold,
             signal: controller.signal,
           })
-          if (controller.signal.aborted) return
+          if (disposed || controller.signal.aborted) return
+          if (requestGeneration !== liquidationEventMarksHistoryGenerationRef.current) return
           if (generation !== loadGenerationRef.current) return
-          mergeLiquidationEventsIntoBuffer(gapFill.events)
-          // A gap wider than the page cap is still incomplete: forget the
-          // covered range so the next window change walks again instead of
-          // treating the pane as complete, and report the gap so the hole is
-          // not silently discovered on the next pan (#239 review, NIT-1).
-          const afterGapFill = applyLiquidationsGapFill({
-            interval,
-            coverage: liquidationWalkCoverageRef.current,
-            fill: gapFill,
-          })
-          liquidationWalkCoverageRef.current = afterGapFill.coverage
-          if (afterGapFill.notice) setLiquidationCoverageNotice(afterGapFill.notice)
+          if (gapFill.events.length > 0) {
+            setLiquidationEventMarksEvents((current) => {
+              const merged = mergeLiquidationEventMarkEvents(current, gapFill.events, {
+                candleTimes: candlesRef.current.map((candle) => candle.time),
+                interval: activeIntervalRef.current,
+              })
+              liquidationEventMarksEventsRef.current = merged
+              newestLiquidationEventMarkTradeTimeRef.current =
+                merged.length === 0 ? null : merged[merged.length - 1].tradeTime
+              return merged
+            })
+          }
+          if (gapFill.truncated) {
+            // The gap exceeded the 12-page fill cap. Restart the progressive
+            // cursor at the head; unlike the old walk this one is not page-capped
+            // and can continue until the loaded window really is covered.
+            historyState = createLiquidationEventMarksHistoryState(threshold)
+            liquidationEventMarksHistoryStateRef.current = historyState
+          }
         }
 
-        if (!needsWalk) return
-
-        const history = await fetchAggregatedLiquidationsHistoryShared({
-          oldestTimeMs,
-          limit: AGGREGATED_LIQUIDATIONS_HISTORY_MAX_LIMIT,
-          maxPages: AGGREGATED_LIQUIDATIONS_HISTORY_MAX_PAGES,
+        const result = await loadLiquidationEventMarksHistory({
+          state: historyState,
+          events: liquidationEventMarksEventsRef.current,
+          candleTimes,
+          interval,
+          minNotionalUsd: threshold,
+          requestedOldestTimeMs,
           signal: controller.signal,
         })
-        if (controller.signal.aborted) return
+        if (disposed || controller.signal.aborted) return
+        if (requestGeneration !== liquidationEventMarksHistoryGenerationRef.current) return
         if (generation !== loadGenerationRef.current) return
-        mergeLiquidationEventsIntoBuffer(history.events)
-        // A page-capped walk does not cover the requested range, so the next
-        // window change must be allowed to walk again from the newest cursor.
-        liquidationWalkCoverageRef.current = history.truncated
-          ? null
-          : { interval, oldestTimeMs }
-        // Replaces the previously dropped `truncated` flag: a page-capped
-        // event walk is surfaced with the range it actually covers.
-        setLiquidationCoverageNotice({
-          interval,
-          message: describeAggregatedLiquidationsEventNotice(
-            history.events,
-            history.truncated,
-          ),
-        })
-      } catch {
-        // History is additive evidence, not a prerequisite: a failed read
-        // leaves the existing live-only buffer untouched.
-      }
-    })()
 
-    return () => controller.abort()
+        liquidationEventMarksHistoryStateRef.current = result.state
+        if (result.events !== liquidationEventMarksEventsRef.current) {
+          // Merge against the latest state, not the snapshot the walk started
+          // from, so a live event that arrived while the page was in flight is
+          // never lost. Sub-threshold history is already excluded by the walk.
+          setLiquidationEventMarksEvents((current) => {
+            const merged = mergeLiquidationEventMarkEvents(current, result.events, {
+              candleTimes: candlesRef.current.map((candle) => candle.time),
+              interval: activeIntervalRef.current,
+            })
+            liquidationEventMarksEventsRef.current = merged
+            newestLiquidationEventMarkTradeTimeRef.current =
+              merged.length === 0 ? null : merged[merged.length - 1].tradeTime
+            return merged
+          })
+        }
+
+        let message: string | null = null
+        if (result.failed !== null) {
+          message = LIQUIDATION_EVENT_MARKS_HISTORY_FAILURE_NOTICE
+        } else if (result.truncated) {
+          // Re-derived from the *current* window: a retention truncation is
+          // terminal for the walk, but a window the retained events already cover
+          // has no gap to report, whatever the sticky flag says.
+          message = describeLiquidationEventMarksCoverage({
+            events: result.events,
+            truncated: true,
+            retentionMaxEvents: result.retentionMaxEvents,
+            requestedOldestTimeMs,
+          })
+        }
+        setLiquidationEventMarksNotice(
+          message === null ? null : { interval, message },
+        )
+      } catch {
+        // History is additive evidence: a failed read leaves the live events
+        // already on screen untouched and the next window change retries.
+      }
+    }
+
+    const chained = liquidationEventMarksRequestChainRef.current
+      .catch(() => undefined)
+      .then(run)
+    liquidationEventMarksRequestChainRef.current = chained.catch(() => undefined)
+
+    return () => {
+      disposed = true
+      controller.abort()
+    }
   }, [
     candleRangeRevision,
     chartReady,
-    interval,
     exchange,
-    liquidationHistoryRevision,
-    liquidationsEnabled,
-    mergeLiquidationEventsIntoBuffer,
+    interval,
+    liquidationEventMarksHistoryRevision,
+    liquidationEventMarksSettings.minNotionalUsd,
+    liquidationEventMarksSupported,
+    mergeLiquidationEventMarkEventsIntoBuffer,
   ])
 
   // The bucket query replaces its whole array, so refreshing the live edge
   // cannot double-count. A fixed interval (rather than a per-event debounce)
-  // keeps the current bucket fresh during a liquidation cascade, where events
-  // can arrive faster than any debounce would fire.
+  // keeps the newest bucket fresh while it is still filling.
   useEffect(() => {
     if (!liquidationsEnabled) return
-    if (!shouldUseAggregatedLiquidationBuckets(interval)) return
     const tick = () =>
       setLiquidationBucketsRevision((revision) => revision + 1)
     // The first tick is anchored to a wall-clock period boundary and the fixed
@@ -3330,7 +3815,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
 
   useEffect(() => {
     if (!liquidationsEnabled || !chartReady || !historyReadyRef.current) return
-    if (!shouldUseAggregatedLiquidationBuckets(interval)) return
     const candleTimes = candlesRef.current.map((candle) => candle.time)
     const request = buildAggregatedLiquidationsBucketRequest(candleTimes, interval)
     if (!request) return
@@ -3354,6 +3838,8 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           from: request.from,
           to: request.to,
           buckets: response.buckets,
+          // Presentation only: it feeds the pane label's `LIVE`/`STALE` age.
+          loadedAt: Date.now(),
         })
         setLiquidationCoverageNotice({
           interval,
@@ -3387,7 +3873,6 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     exchange,
     interval,
     liquidationBucketsRevision,
-    liquidationHistoryRevision,
     liquidationsEnabled,
   ])
 
@@ -3398,6 +3883,14 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     const overlay = createAggregatedLiquidationsChartOverlay(
       chart,
       liquidationSettingsRef.current.position,
+      // Composed per paint and never stored: the age and `STALE` are a function
+      // of the moment the pane is drawn, not of the last React render.
+      () =>
+        aggregatedLiquidationsPaneLabel({
+          source: liquidationLabelSourceRef.current.source,
+          lastAppliedAt: liquidationLabelSourceRef.current.lastAppliedAt,
+          nowMs: Date.now(),
+        }),
     )
     liquidationOverlayRef.current = overlay
 
@@ -3407,6 +3900,40 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         liquidationOverlayRef.current = null
       }
     }
+  }, [chartReady, liquidationsEnabled])
+
+  /**
+   * The Aggregated Liquidations pane label (title · data source · feed status)
+   * reads the pane's own `source` **setting** and its applied bucket window,
+   * never the candle exchange, so a Hyperliquid chart states
+   * `AGG LIQ · BINANCE` with the Indicators menu closed (Issue #306). Only the
+   * inputs are kept current here; the overlay composes the label per paint, so
+   * the age is never older than the frame.
+   */
+  useEffect(() => {
+    liquidationLabelSourceRef.current = {
+      source: liquidationSettings.source,
+      lastAppliedAt: liquidationLabelLastAppliedAt,
+    }
+  }, [liquidationLabelLastAppliedAt, liquidationSettings.source])
+
+  /**
+   * Repaint the pane label once per second while it is shown. The label states
+   * the age of the last applied bucket read, and a failing read changes no data,
+   * so nothing else would repaint the pane: without this tick the age would stop
+   * at whatever the last render happened to show and `STALE` would be
+   * unreachable. The tick is not free: it calls the primitive's `requestRedraw()`,
+   * so each second rebuilds the pane's bar models for the visible window
+   * (`updateAllViews()` is bounded by `getVisibleRange()`, never by a walk over
+   * the whole bucket array) and requests exactly one repaint. No data is
+   * refetched and no viewport is touched.
+   */
+  useEffect(() => {
+    if (!chartReady || !liquidationsEnabled) return
+    const timer = window.setInterval(() => {
+      liquidationOverlayRef.current?.update()
+    }, PANE_STATUS_LABEL_REFRESH_MS)
+    return () => window.clearInterval(timer)
   }, [chartReady, liquidationsEnabled])
 
   useEffect(() => {
@@ -3430,9 +3957,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         ? liquidationBuckets.buckets
         : []
     const buckets = filterAggregatedLiquidationBucketsToCandles(
-      shouldUseAggregatedLiquidationBuckets(interval)
-        ? intervalBuckets
-        : bucketAggregatedLiquidationEvents(liquidationEvents, interval),
+      intervalBuckets,
       candlesRef.current.map((candle) => candle.time),
     )
     liquidationOverlayRef.current?.setBuckets(buckets)
@@ -3442,9 +3967,65 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     exchange,
     interval,
     liquidationBuckets,
-    liquidationEvents,
     liquidationsEnabled,
   ])
+
+  /**
+   * Liquidation event marks (#292): one series primitive on the candle series.
+   * It paints above the candles and below the crosshair, keeps no selection and
+   * owns no hit-testable geometry — marks are a data overlay, not chart objects.
+   * It also paints the overlay's own pane label, so the chart body states that
+   * the marks are Binance data on either candle exchange (Issue #301).
+   * The context reports `enabled: false` while the indicator is off or its
+   * interval is unsupported, and the view then keeps no model and paints nothing.
+   */
+  useEffect(() => {
+    const chart = chartRef.current
+    const bundle = seriesRef.current
+    if (!chart || !bundle || !chartReady) return
+
+    const attachment = attachLiquidationEventMarksSeriesPrimitive(
+      bundle.candle,
+      (): LiquidationEventMarksPrimitiveContext => ({
+        enabled: liquidationEventMarksSupportedRef.current,
+        settings: liquidationEventMarksSettingsRef.current,
+        events: liquidationEventMarksEventsRef.current,
+        candles: candlesRef.current,
+        intervalDurationSeconds: candleIntervalDurationSeconds(
+          activeIntervalRef.current,
+        ),
+        // The pane label states the feed (Issue #301): the marks are Binance data
+        // on either candle exchange, so the chart body never reads as Hyperliquid
+        // liquidations while the Indicators menu is closed.
+        label: liquidationEventMarksPaneLabel,
+      }),
+    )
+    liquidationEventMarksAttachmentRef.current = attachment
+
+    const onVisibleRangeChange = () => attachment.update()
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onVisibleRangeChange)
+    chart.timeScale().subscribeVisibleTimeRangeChange(onVisibleRangeChange)
+    const unsubscribePaneChange = subscribeCandlePaneChange(chart, onVisibleRangeChange)
+    onVisibleRangeChange()
+
+    return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onVisibleRangeChange)
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(onVisibleRangeChange)
+      unsubscribePaneChange()
+      attachment.dispose()
+      liquidationEventMarksAttachmentRef.current = null
+    }
+  }, [chartReady])
+
+  useEffect(() => {
+    liquidationEventMarksSettingsRef.current = liquidationEventMarksSettings
+    liquidationEventMarksAttachmentRef.current?.update()
+  }, [liquidationEventMarksSettings])
+
+  useEffect(() => {
+    liquidationEventMarksSupportedRef.current = liquidationEventMarksSupported
+    liquidationEventMarksAttachmentRef.current?.update()
+  }, [liquidationEventMarksSupported])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -3726,6 +4307,20 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         } else {
           lastAppliedAt = liquidationLevelsFeed.status().lastAppliedAt
         }
+        let symmetric: LiquidationLevelsSymmetricReadout | null = null
+        if (!isTpslKind(kind) && settings.showSymmetricReadout) {
+          const candles = candlesRef.current
+          const spot =
+            candles.length > 0 ? candles[candles.length - 1].close : null
+          if (spot !== null) {
+            symmetric = resolveLiquidationLevelsSymmetricReadout({
+              index,
+              spot,
+              readPriceLow: band.min,
+              readPriceHigh: band.max,
+            })
+          }
+        }
         return {
           kind,
           priceHigh: band.max,
@@ -3735,6 +4330,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           count: row.count,
           lastAppliedAt,
           tpslDetail,
+          symmetric,
         }
       }
       return null
@@ -3752,6 +4348,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           current.short === next.short &&
           current.count === next.count &&
           current.lastAppliedAt === next.lastAppliedAt &&
+          symmetricReadoutEqual(current.symmetric, next.symmetric) &&
           (current.tpslDetail === null) === (next.tpslDetail === null) &&
           (current.tpslDetail === null ||
             next.tpslDetail === null ||
@@ -3769,6 +4366,81 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       setHoveredPriceLevel(null)
     }
   }, [chartReady, anyPriceLevelSupported])
+
+  /**
+   * Hover readout for liquidation event marks (#292). The pointer resolves
+   * through the same visible-bounded geometry the primitive paints, so the mark
+   * it explains is the mark on screen. A cheap event-window rejection skips the
+   * rebuild while the pointer is over a candle with no liquidations; it only
+   * reads state, so pan, zoom, crosshair and the drawing tools are untouched.
+   */
+  useEffect(() => {
+    const chart = chartRef.current
+    const bundle = seriesRef.current
+    if (!chart || !bundle || !chartReady || !liquidationEventMarksSupported) return
+
+    const handleCrosshairMove = (param: MouseEventParams) => {
+      const point = param.point
+      if (!point || typeof param.time !== 'number') {
+        setHoveredLiquidationEventMark(null)
+        return
+      }
+      const candlePaneIndex = bundle.candle.getPane().paneIndex()
+      if (param.paneIndex !== undefined && param.paneIndex !== candlePaneIndex) {
+        setHoveredLiquidationEventMark(null)
+        return
+      }
+      // The window is widened by the mark's own pointer reach, so this cheap
+      // rejection can never drop a mark the hit target would accept. Without it
+      // a 10 px target on dense candles would answer only over its own column.
+      // `param.time` is in seconds and the reach is in bars, so the helper scales
+      // it by the candle interval instead of adding bars to seconds.
+      const prefilter = liquidationEventMarkPrefilterWindowMs({
+        referenceTimeSeconds: param.time,
+        barSpacing: chart.timeScale().options().barSpacing,
+        intervalSeconds: candleIntervalDurationSeconds(
+          activeIntervalRef.current,
+        ),
+      })
+      const near = sliceLiquidationEventMarkEvents(
+        liquidationEventMarksEventsRef.current,
+        prefilter.fromMs,
+        prefilter.toMs,
+      )
+      if (near.length === 0) {
+        setHoveredLiquidationEventMark(null)
+        return
+      }
+      const geometry = resolveLiquidationEventMarksGeometry({
+        chart,
+        series: bundle.candle,
+        context: {
+          enabled: liquidationEventMarksSupportedRef.current,
+          settings: liquidationEventMarksSettingsRef.current,
+          events: liquidationEventMarksEventsRef.current,
+          candles: candlesRef.current,
+          intervalDurationSeconds: candleIntervalDurationSeconds(
+            activeIntervalRef.current,
+          ),
+        },
+      })
+      const next =
+        geometry === null || point.x < 0 || point.x > geometry.plotWidth
+          ? null
+          : hitTestLiquidationEventMark(geometry.marks, point.x, point.y)
+      setHoveredLiquidationEventMark((current) =>
+        current !== null && next !== null && current.eventId === next.eventId
+          ? current
+          : next,
+      )
+    }
+
+    chart.subscribeCrosshairMove(handleCrosshairMove)
+    return () => {
+      chart.unsubscribeCrosshairMove(handleCrosshairMove)
+      setHoveredLiquidationEventMark(null)
+    }
+  }, [chartReady, liquidationEventMarksSupported])
 
   useEffect(() => {
     const container = containerRef.current
@@ -3830,7 +4502,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       // Read at creation, not when the effect mounted: a deferred first layout
       // must not create the chart with a palette the user already switched away from.
       const colors = readThemeColors()
-      const chromeOptions = themeChartOptions(colors)
+      const chromeOptions = chartThemeChromeOptions(colors)
 
       chart = createChart(container, {
         ...chromeOptions,
@@ -3842,7 +4514,8 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           vertLines: { visible: false },
           horzLines: { visible: false },
         },
-        rightPriceScale: { borderVisible: false },
+        // Merge, so the chrome label color is not replaced by this border override.
+        rightPriceScale: { ...chromeOptions.rightPriceScale, borderVisible: false },
         timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
         handleScroll: {
           mouseWheel: true,
@@ -3860,10 +4533,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         height,
       })
 
-      const candleSeries = chart.addSeries(CandlestickSeries, {
-        ...candleCandlestickSeriesOptions(candleColorsRef.current),
-        ...btcPerpetualCurrentPriceLineOptions(colors.text),
-      })
+      const candleSeries = chart.addSeries(
+        CandlestickSeries,
+        btcPerpetualCandleSeriesCreateOptions(candleColorsRef.current, colors.text),
+      )
       publishCandleSeriesColorOptions(container, candleSeries)
       registerCandleChartSeries(chart, candleSeries)
       // One marker primitive for the lifetime of this chart instance. Account
@@ -3917,7 +4590,23 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       const rsi =
         activeIndicatorsRef.current.includes('rsi') &&
         isIndicatorSupportedOnInterval('rsi', activeIntervalRef.current)
-          ? createRsiChartPane(chart!, rsiSettingsRef.current)
+          ? createRsiChartPane(
+              chart!,
+              rsiSettingsRef.current,
+              null,
+              themeRsiRenderContext(colors),
+            )
+          : null
+      const rollingVwapDistance =
+        activeIndicatorsRef.current.includes('rolling-vwap-distance') &&
+        isIndicatorSupportedOnInterval(
+          'rolling-vwap-distance',
+          activeIntervalRef.current,
+        )
+          ? createRollingVwapDistanceChartPane(
+              chart!,
+              rollingVwapDistanceSettingsRef.current,
+            )
           : null
 
       chartRef.current = chart
@@ -3934,6 +4623,7 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         rollingVwaps,
         anchoredVwaps,
         rsi,
+        rollingVwapDistance,
       }
       syncWidgetMarketIndicatorPresentations(panelId, seriesRef.current)
       attachInfiniteHistoryListener(chart)
@@ -3995,8 +4685,10 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
   /**
    * Re-apply theme-derived chrome when the palette changes while this chart is mounted.
    * `applyOptions` repaints the existing chart instance: no re-creation, no history refetch,
-   * no viewport reset and no series/candle/indicator color changes. Only chart chrome follows the
-   * theme (text, background, pane separators, crosshair).
+   * no viewport reset and no series/candle colour changes, except the RSI line's fixed in-band
+   * contrast floor, which is derived from the same theme tokens. Chart chrome (background, the
+   * axis/value label gray, pane separators, crosshair) follows the theme; the current price line
+   * stays on the full text token, and series plus label plate colours do not follow the theme.
    */
   useEffect(() => {
     const root = document.documentElement
@@ -4005,10 +4697,12 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       const chart = chartRef.current
       if (!chart) return
       const colors = readThemeColors()
-      chart.applyOptions(themeChartOptions(colors))
+      chart.applyOptions(chartThemeChromeOptions(colors))
       // Current-price line/label is series-level chrome derived from the same text token.
       // Only the price-line keys are applied; candle colors and every other series option stay.
       seriesRef.current?.candle.applyOptions(btcPerpetualCurrentPriceLineOptions(colors.text))
+      const rsi = seriesRef.current?.rsi
+      if (rsi) applyRsiPaneRenderContext(rsi, themeRsiRenderContext(colors))
     }
     const observer = new MutationObserver(() => {
       if (root.dataset.theme === appliedTheme) return
@@ -4532,9 +5226,16 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     liquidationCoverageNotice.interval === interval
       ? liquidationCoverageNotice.message
       : null
+  // The page-budget limit is always reported, never left to be discovered on a
+  // pan: a truncated marks window names the range it really covers.
+  const activeLiquidationEventMarksNotice =
+    liquidationEventMarksSupported &&
+    liquidationEventMarksNotice !== null &&
+    liquidationEventMarksNotice.interval === interval
+      ? liquidationEventMarksNotice.message
+      : null
   const liquidationLevelsNotice = describeLiquidationLevelsStatus({
     enabled: priceLevelEnabled.liquidation,
-    exchange,
     status: liquidationLevelsFeedState,
   })
   const tpslNotices = (['stop-loss', 'take-profit'] as const)
@@ -4542,13 +5243,18 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
       describeTpslPriceLevelStatus({
         kind,
         enabled: priceLevelEnabled[kind],
-        exchange,
         status: tpslFeedState,
       }),
     )
     .filter((notice): notice is string => notice !== null)
+  // The pane computes its own Rolling VWAP, so the only notice it can raise is
+  // its own time period not fitting the active chart interval.
+  const rollingVwapDistanceNotice = activeIndicators.includes('rolling-vwap-distance')
+    ? rollingVwapDistanceWindowNotice(rollingVwapDistanceSettings, interval)
+    : null
   const historyNotices = [
     ...indicatorHistoryNotices,
+    ...(rollingVwapDistanceNotice === null ? [] : [rollingVwapDistanceNotice]),
     ...frvpAvailabilityNotices,
     ...(liquidationLevelsNotice === null ? [] : [liquidationLevelsNotice]),
     ...tpslNotices,
@@ -4556,6 +5262,9 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
     ...(activeLiquidationCoverageNotice === null
       ? []
       : [activeLiquidationCoverageNotice]),
+    ...(activeLiquidationEventMarksNotice === null
+      ? []
+      : [activeLiquidationEventMarksNotice]),
   ]
 
   // Both VWAP dialogs are per-instance, so their descriptions name the instance
@@ -4696,6 +5405,61 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
               isTpslKind(visibleHoveredPriceLevel.kind) ? 'order' : 'position'
             }${visibleHoveredPriceLevel.count === 1 ? '' : 's'}`}
           </span>
+          {visibleHoveredPriceLevel.kind === 'liquidation' &&
+            visibleHoveredPriceLevel.symmetric !== null && (
+              <>
+                <span>
+                  <span
+                    className={
+                      visibleHoveredPriceLevel.symmetric.read.side === 'long'
+                        ? 'text-up'
+                        : 'text-down'
+                    }
+                  >
+                    {formatLiquidationLevelsSymmetricPercent(
+                      visibleHoveredPriceLevel.symmetric.read.signedPercent,
+                    )}{' '}
+                    →{' '}
+                    {formatLiquidationLevelsCumulativeUsd(
+                      visibleHoveredPriceLevel.symmetric.read.cumulativeUsd,
+                    )}
+                  </span>{' '}
+                  · at $
+                  {visibleHoveredPriceLevel.symmetric.read.price.toLocaleString(
+                    undefined,
+                    { maximumFractionDigits: 2 },
+                  )}
+                </span>
+                {visibleHoveredPriceLevel.symmetric.pair !== null ? (
+                  <span>
+                    <span
+                      className={
+                        visibleHoveredPriceLevel.symmetric.pair.side === 'long'
+                          ? 'text-up'
+                          : 'text-down'
+                      }
+                    >
+                      {formatLiquidationLevelsSymmetricPercent(
+                        visibleHoveredPriceLevel.symmetric.pair.signedPercent,
+                      )}{' '}
+                      →{' '}
+                      {formatLiquidationLevelsCumulativeUsd(
+                        visibleHoveredPriceLevel.symmetric.pair.cumulativeUsd,
+                      )}
+                    </span>{' '}
+                    · at $
+                    {visibleHoveredPriceLevel.symmetric.pair.price.toLocaleString(
+                      undefined,
+                      { maximumFractionDigits: 2 },
+                    )}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">
+                    No opposite-side level for the mirror
+                  </span>
+                )}
+              </>
+            )}
           {visibleHoveredPriceLevel.tpslDetail !== null &&
             tpslRowDetailLines(visibleHoveredPriceLevel.tpslDetail).map((line) => (
               <span key={line} className="text-muted-foreground">
@@ -4711,10 +5475,65 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         </div>
       )}
 
+      {hoveredLiquidationEventMark !== null && liquidationEventMarksSupported && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="liquidation-event-mark-readout"
+          data-liquidation-event-mark-side={hoveredLiquidationEventMark.side}
+          data-liquidation-event-mark-notional={hoveredLiquidationEventMark.notionalUsd}
+          className="pointer-events-none absolute right-2 top-2 z-20 flex max-w-[min(22rem,80%)] flex-col gap-0.5 rounded-md border border-border bg-card/95 px-2 py-1 text-[10px] tabular-nums text-foreground shadow-sm"
+        >
+          <span className="font-medium">
+            <span
+              className={
+                hoveredLiquidationEventMark.side === 'long' ? 'text-down' : 'text-up'
+              }
+            >
+              {hoveredLiquidationEventMark.side === 'long' ? 'Long' : 'Short'}{' '}
+              liquidation
+            </span>{' '}
+            · $
+            {hoveredLiquidationEventMark.notionalUsd.toLocaleString(undefined, {
+              maximumFractionDigits: 0,
+            })}
+          </span>
+          <span>
+            {formatSeriesLabel(hoveredLiquidationEventMark.tradeTimeMs)} ·{' '}
+            {hoveredLiquidationEventMark.executionPrice.toLocaleString(undefined, {
+              maximumFractionDigits: 2,
+            })}
+          </span>
+          <span className="text-muted-foreground">
+            {describeLiquidationEventMarkScale(hoveredLiquidationEventMark)} ·{' '}
+            {hoveredLiquidationEventMark.notionalUsd <
+            liquidationEventMarksSettings.labelThresholdUsd
+              ? 'below label threshold'
+              : hoveredLiquidationEventMark.label === null
+                ? 'label hidden at this zoom'
+                : 'labelled'}
+          </span>
+          <span
+            className="text-muted-foreground"
+            data-liquidation-event-mark-source="binance"
+          >
+            {liquidationEventMarksHoverSourceLine()}
+          </span>
+        </div>
+      )}
+
       <div
         ref={containerRef}
         data-testid="btc-perp-chart"
         data-panel-id={panelId}
+        data-liquidation-event-marks-events={
+          liquidationEventMarksSupported ? liquidationEventMarksEvents.length : undefined
+        }
+        data-liquidation-event-marks-min-notional={
+          liquidationEventMarksSupported
+            ? liquidationEventMarksSettings.minNotionalUsd
+            : undefined
+        }
         data-liquidation-levels-phase={
           liquidationLevelSupported ? liquidationLevelsFeedState.phase : undefined
         }
@@ -4811,6 +5630,16 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
         }}
         onSave={handleAnchoredVwapSettingsSave}
       />
+      <RollingVwapDistanceSettingsDialog
+        open={rollingVwapDistanceSettingsOpen}
+        settings={rollingVwapDistanceSettings}
+        returnFocusId={`${panelId}-indicators`}
+        onOpenChange={(open) => {
+          setRollingVwapDistanceSettingsOpen(open)
+          if (!open) setChartObjectSettingsTarget(null)
+        }}
+        onSave={handleRollingVwapDistanceSettingsSave}
+      />
       <RollingVwapSettingsDialog
         open={rollingVwapSettingsOpen}
         instanceLabel={
@@ -4840,6 +5669,16 @@ export function BtcPerpetualChartPanel({ panelId, headerSettings }: WidgetInstan
           if (!open) setChartObjectSettingsTarget(null)
         }}
         onSettingsChange={handleLiquidationSettingsChange}
+      />
+      <LiquidationEventMarksSettingsDialog
+        open={liquidationEventMarksSettingsOpen}
+        settings={liquidationEventMarksSettings}
+        returnFocusId={`${panelId}-indicators`}
+        onOpenChange={(open) => {
+          setLiquidationEventMarksSettingsOpen(open)
+          if (!open) setChartObjectSettingsTarget(null)
+        }}
+        onSettingsChange={handleLiquidationEventMarksSettingsChange}
       />
       {visiblePriceLevelsDialogKind !== null && (
         <PriceLevelsSettingsDialog
