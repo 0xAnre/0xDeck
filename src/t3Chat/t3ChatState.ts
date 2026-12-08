@@ -215,9 +215,9 @@ export function canSubmitT3ChatMessage(
 /**
  * Readable text for a failed chat request.
  *
- * A `404` means the backend serving this page has no bridge route at all, which
- * is the expected result in a static per-PR preview that inherits the
- * production backend; saying so is more useful than a generic error.
+ * A `404` means the backend serving this page has no bridge route at all — an
+ * older backend than the frontend build, since the bridge is an ordinary `/api`
+ * route of the canonical site; saying so is more useful than a generic error.
  */
 export function describeT3ChatError(status: number, detail?: string | null): string {
   const trimmed = detail?.trim()

@@ -67,7 +67,7 @@ TOOL_FAILURE_DETAILS = {
         "The T3 OAuth client is not allowed to do this. Approve a wider access level in "
         "T3 Code Settings -> Sharing & access."
     ),
-    # Observed live from this bridge's own preview: the conversation runs in a
+    # Observed live from a manual T3 session: the conversation runs in a
     # broader mode than the bridge session was granted, so T3 refuses the turn.
     "runtime_mode_escalation_denied": (
         "T3 refused the message: this conversation runs in a broader runtime mode than the "

@@ -2,18 +2,16 @@ import type {
   T3ChatPayload,
   T3ChatSentReceipt,
 } from '@/t3Chat/t3ChatState'
-import { t3ChatApiPath } from '@/t3Chat/t3ChatApiBase'
+import { T3_CHAT_ROUTE } from '@/t3Chat/t3ChatRoute'
 
 /**
- * Same-origin route; the backend holds the MCP endpoint and the credential.
+ * Same-origin `/api` route; the backend holds the MCP endpoint and credential.
  *
- * This is the only API path in the app that follows the build base: a canonical
- * build resolves to `/api/t3/chat`, while a per-PR preview build (served under
- * `/previews/pr-<n>/`) resolves to `/previews/pr-<n>/api/t3/chat`, where the
- * preview-scoped route reaches an isolated preview backend. `API_BASE` and every
- * other caller keep the production `/api` contract.
+ * Resolved exactly like every other 0xDeck backend call — the shared `API_BASE`
+ * and nothing else. A hosted per-PR preview build no longer exists (Issue #333),
+ * so there is no build-base prefix to follow.
  */
-export const T3_CHAT_PATH = t3ChatApiPath(import.meta.env.BASE_URL)
+export const T3_CHAT_PATH = T3_CHAT_ROUTE
 
 export class T3ChatRequestError extends Error {
   readonly status: number

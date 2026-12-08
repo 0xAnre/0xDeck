@@ -176,33 +176,35 @@ or a log record.
   more than one; several panels in several tabs do multiply that, which is why
   the wait is bounded rather than open-ended.
 
-## Preview routing
+## Route resolution and local preview
 
-The widget resolves its route against the Vite build base
-(`src/t3Chat/t3ChatApiBase.ts`). This is the only API path in the app that does
-so; `API_BASE` stays `/api` and every other caller is unchanged.
+The widget calls the ordinary `/api` route of its own origin
+(`src/t3Chat/t3ChatRoute.ts`: the shared `API_BASE` plus `/t3/chat`), the same
+contract as every other backend caller. There is no build-base prefix and no
+second route shape: the app is always built and served from the site root, and a
+hosted per-PR preview build no longer exists — Issue #333 retired it, and the
+reserved `/previews/*` prefix answers `410`. `/api/t3/chat` therefore sits behind
+the production `forward_auth` password gate exactly like `/api/datasets/*`.
 
-| build base | widget request |
-|------------|----------------|
-| `/` (canonical) | `/api/t3/chat`, `/api/t3/chat/messages` |
-| `/previews/pr-<n>/` | `/previews/pr-<n>/api/t3/chat`, `/previews/pr-<n>/api/t3/chat/messages` |
+A preview of this widget is a **local run on the Mac** (never on the VPS, see
+[docs/DEPLOY.md](./DEPLOY.md)). Start both halves and give the backend a T3
+conversation:
 
-A canonical build keeps using the production backend through the existing
-`/api/*` route. A per-PR preview build calls `<preview-base>/api/t3/chat`
-through its own gate-protected preview route (`/previews/pr-<n>/api/*` →
-`forward_auth 127.0.0.1:8791 { uri /auth }` → `uri strip_prefix
-/previews/pr-<n>` → `reverse_proxy` to a preview-only loopback port).
+```bash
+# terminal 1 — backend on :57342 (vite proxies /api to it)
+cd backend && source .venv/bin/activate
+OXDECK_DISABLE_LIQUIDATION_COLLECTOR=1 \
+OXDECK_T3_MCP_URL=https://<environment-address>/mcp \
+OXDECK_T3_CONVERSATION_ID=<thread-id> \
+OXDECK_T3_MCP_TOKEN_FILE=$HOME/.config/0xdeck-t3-chat/token \
+  uvicorn app.main:app --reload --port 57342
 
-That backend is a preview-only, loopback, exact-head instance of this same app:
-its artifact and systemd unit live beside the preview build, it is disabled from
-the liquidation collector so production stays the only collector, and it never
-carries a T3 credential unless one is configured for it. The production backend
-(`0xdeck-backend.service`), `/srv/0xdeck/dist` and the canonical `/api/*` route
-are untouched. The preview-only route and unit are preview infrastructure: they
-are retired together with the preview after the merge and are not part of
-production.
+# terminal 2 — frontend on :57341
+npm run dev
+```
 
-Without a T3 environment and OAuth credential the preview backend answers
-`200 {"configured": false, "missing": [...]}`, so the preview panel renders its
-honest not-configured state (naming the missing variables) instead of the
-earlier `404` "bridge is not part of the backend serving this page" failure.
+Without `OXDECK_T3_MCP_URL` / `OXDECK_T3_CONVERSATION_ID` the backend still
+starts and answers `200 {"configured": false, "missing": [...]}`; the panel then
+renders its not-configured state and names the missing variables instead of
+failing. A `404` means the backend serving the page has no bridge route at all
+(an older backend than the frontend build), which the panel states explicitly.

@@ -275,7 +275,7 @@ describe('canSubmitT3ChatMessage', () => {
 })
 
 describe('describeT3ChatError', () => {
-  it('explains a missing bridge route in a static preview', () => {
+  it('explains a backend without the bridge route', () => {
     assert.match(describeT3ChatError(404), /not part of the backend serving this page/)
   })
 

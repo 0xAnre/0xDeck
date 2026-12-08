@@ -283,6 +283,7 @@ npm run build
 npm run lint
 npm run test:market
 npm run test:ui          # pure model/storage/widget-settings tests
+npm run test:t3chat      # T3 chat widget state, request id and bridge route
 npm run test:navigation  # workspace screen shortcuts
 npm run test:preview-route # locked Caddy preview-route helper (static fixture; needs caddy)
 npm run test:deploy      # deploy/rollback script behaviour (fixture; no network, no VPS)

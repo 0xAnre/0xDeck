@@ -908,7 +908,7 @@ class SendRouteTests(T3ChatTestCase):
         self.assertIn("cannot accept a new turn", response.json()["detail"])
 
     def test_explains_a_runtime_mode_escalation_refusal(self) -> None:
-        """The code this bridge's own preview hit once a real T3 access level existed."""
+        """The code a live T3 session hit once a real T3 access level existed."""
 
         transport = FakeTransport(
             {
