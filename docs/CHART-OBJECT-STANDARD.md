@@ -38,7 +38,7 @@ Granularity means "what the user can style independently", not the number of ren
 | Candles | Fixed / semantic | **Global Body / Border / Wick appearance only** — each part owns a rising/falling color pair, one visibility switch and one 0–100 opacity shared by that part's two directions; no width, line style, fill, per-direction opacity or per-panel/workspace/exchange override | `src/market/candleColors.ts` (defaults from `btcPerpetualCandleColors.ts`) | `src/AppearanceMenu.tsx` → `src/widgetSettings/CandleColorsDialog.tsx` |
 | Position markers | Fixed / semantic | **Size only** — user marker size `0.5×`–`3×` (step `0.25`, default `1×`); color, shape, position and visibility semantics fixed. The *source* (wallet exchange + address) is global header state, not a chart-object style | `src/market/positionMarkers.ts` (`POSITION_MARKER_SIZE_*`, `sanitizePositionMarkerSize`), `src/market/hyperliquidMarkers.ts`, `src/market/marketSemanticColors.ts`, `src/market/positionWallet.ts` + `src/PositionWalletControl.tsx` (wallet), `src/market/lighterFills.ts` (Lighter trades → the same fill pipeline) | `src/widgetSettings/MarketPositionMarkerSettingsDialog.tsx` (gear on the `HeaderIndicatorsMenu.tsx` row) |
 | Aggregated Liquidations bars | Fixed / semantic | None — fixed long/short pair; only source and pane position are settings | `src/market/aggregatedLiquidationsColors.ts`, `src/market/aggregatedLiquidationsSettings.ts` | `src/market/AggregatedLiquidationsSettingsDialog.tsx` |
-| Liquidation Event Marks (one mark per executed Binance USD-M liquidation, #292) | Fixed / semantic | None — fixed long/short pair; minimum notional, side visibility and label threshold are data/visibility settings, never style. Length, thickness and opacity are notional encodings (see *Liquidation event marks* below) | `src/market/liquidationEventMarks.ts`, `src/market/liquidationEventMarksSettings.ts`, `src/market/aggregatedLiquidationsColors.ts` | `src/market/LiquidationEventMarksSettingsDialog.tsx` (header gear only; the marks own no hit-testable geometry) |
+| Liquidation Event Marks (one mark per executed Binance USD-M liquidation, #292/#301) | Fixed / semantic | None — fixed long/short pair; minimum notional, side visibility and label threshold are data/visibility settings, never style. Length, thickness and opacity are notional encodings (see *Liquidation event marks* below) | `src/market/liquidationEventMarks.ts`, `src/market/liquidationEventMarksSettings.ts`, `src/market/liquidationEventMarksLabel.ts`, `src/market/aggregatedLiquidationsColors.ts` | `src/market/LiquidationEventMarksSettingsDialog.tsx` (header gear only; the marks own no hit-testable geometry) |
 | Live liquidation levels (MarketLens L4, open-position liquidation prices) | Background / fill (bar histogram) + one fixed cumulative line per side | Color, Opacity per side (long / short); max bar width as bar extent (% of the pane plot width, 5–100) — geometry, not stroke width. Cumulative long/short notional line capped at `plotWidth / 15` (≈6.7 %) from the right price axis, drawn at 50 % opacity in the same per-side bar colour pair (restyling the bars restyles the line; it deliberately ignores the per-side bar opacity) with a visibility toggle; symmetric percentage read-out visibility toggle. Values beyond the cap saturate there instead of crossing it. The line has **no** separate colour, side or scale control. No line style, lock or delete: the profile owns no movable geometry | `src/market/liquidationLevelsSettings.ts`, `src/market/liquidationLevelsCumulative.ts`, `src/market/liquidationLevelsSeriesPrimitive.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `liquidation` only) |
 | Stop Loss Levels (MarketLens L4 `tpsl` channel `stop_losses`, resting trigger orders) | Background / fill (bar histogram) | Color, Opacity per side ("closes long" / "closes short"); max bar width (5–100 %); same object category as the liquidation profile | `src/market/liquidationLevelsSettings.ts`, `src/market/priceLevelsKind.ts`, `src/market/tpslLevelsFeed.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `stop-loss`) |
 | Take Profit Levels (MarketLens L4 `tpsl` channel `take_profits`) | Background / fill (bar histogram) | Same as Stop Loss Levels, independently persisted | `src/market/liquidationLevelsSettings.ts`, `src/market/priceLevelsKind.ts`, `src/market/tpslLevelsFeed.ts` | `src/market/PriceLevelsSettingsDialog.tsx` (kind `take-profit`) |
@@ -71,15 +71,16 @@ label), the indicator's dialog/notice/hover text, and the **pane label painted o
 — so the source is readable while the Indicators menu is closed and the chart body never reads as
 the chart's own exchange. For every indicator in the table below, the chart exchange never disables
 or hides the row; only the interval can. That sentence is the rule for these indicators, not a
-licence to enable a one-exchange source on the other chart: an object whose own section scopes it to
-a single exchange keeps its source suffix in the menu row and is disabled on the other exchange by
-that section — today only [Liquidation Event Marks](#liquidation-event-marks-292-must) (#292,
-`· Binance only`), whose section is authoritative for its availability. The data path stays exactly
-as scoped by the indicator, with no cross-exchange fetch and no synthetic values.
+licence to enable a one-exchange source on the other chart: a source-scoped object is listed in the
+table and states its feed on both charts — [Liquidation Event Marks](#liquidation-event-marks-292-must)
+(#292/#301) joined it that way, so no indicator is exchange-gated today and
+`MARKET_INDICATOR_EXCHANGE_ONLY` is empty. The data path stays exactly as scoped by the indicator,
+with no cross-exchange fetch and no synthetic values.
 
 | Indicator | Availability | Menu / gear label (both charts) | On-chart pane label (both charts) | Data path |
 |-----------|--------------|--------------------------------|-----------------------------------|-----------|
 | Aggregated Liquidations | Binance and Hyperliquid charts | `Aggregated Liquidations · Binance data` | `AGG LIQ · BINANCE · LIVE <n>s ago` in its own pane (`LIQ · BIN · …` when narrow) | Binance USD-M bucket store only |
+| Liquidation Event Marks | Binance and Hyperliquid charts | `Liquidation Event Marks · Binance data` | `LIQ EVT · BINANCE` in the candle pane below the price-level rows (`EVT · BIN` when narrow) | Binance USD-M execution store + the `binance.usdm.btcusdt.liquidations` relay only |
 | Liquidation Levels | Binance and Hyperliquid charts | `Liquidation Levels · Hyperliquid data` | `LEV LIQ · HYPERLIQUID · LIVE <n>s ago` in the candle pane (`LEV LIQ · HL · …` when narrow) | MarketLens Hyperliquid L4 `liquidations` |
 | Stop Loss Levels | Binance and Hyperliquid charts | `Stop Loss Levels · Hyperliquid data` | `SL · HYPERLIQUID · <status>` (`SL · HL · …` when narrow) | MarketLens Hyperliquid L4 `tpsl/stop_losses` |
 | Take Profit Levels | Binance and Hyperliquid charts | `Take Profit Levels · Hyperliquid data` | `TP · HYPERLIQUID · <status>` (`TP · HL · …` when narrow) | MarketLens Hyperliquid L4 `tpsl/take_profits` |
@@ -87,7 +88,10 @@ as scoped by the indicator, with no cross-exchange fetch and no synthetic values
 
 **Pane label (MUST).** A pane label reads `<title> · <SOURCE> · <status>` and is painted by the one
 shared painter (`src/market/paneStatusLabel.ts`) with the same font, insets, right alignment, top
-offset, stacking step and tone colours in every pane — a pane never grows its own label style. The
+offset, stacking step and tone colours in every pane — a pane never grows its own label style. An
+overlay with no read of its own to age states `<title> · <SOURCE>` instead of inventing a status
+word, and needs no repaint timer: today that is only the Liquidation Event Marks label
+(`LIQ EVT · BINANCE`, documented in [its section](#liquidation-event-marks-292-must)). The
 status keeps the existing vocabulary and tones (`LIVE <n>s ago`, `STALE <n>s`, `SYNCING`,
 `OFFLINE`; a polled pane adds `STALE` once its last applied read leaves the staleness window). The
 label is composed **at paint time** from the pane's current inputs (its applied timestamp plus
@@ -234,7 +238,7 @@ Shared behavior below applies to every drawing tool and to interactable indicato
 | Indicator line styles, per-series time-based VWAP line styles + time-based VWAP band background | `src/marketIndicatorPresentationStorage.ts` | `0xdeck-widget-market-indicator-presentation` | `sanitizeMarketIndicatorPresentation` (flat fields + `series`) + `sanitizeLineChartStrokeStyle`, `sanitizeMarketStyleOpacityPercent` | `src/market/marketIndicatorPresentationApply.ts` |
 | RSI period / overbought / oversold / threshold glow | `src/marketRsiSettingsStorage.ts` | `0xdeck-widget-market-rsi-settings` | `sanitizeRsiSettings` (`src/market/rsi.ts`) | `src/market/rsiChartPane.ts` |
 | Aggregated Liquidations source + pane position | `src/liquidationsSettingsStorage.ts` | `0xdeck-widget-liquidations-settings` | `sanitizeAggregatedLiquidationsSettings` | `src/market/aggregatedLiquidationsChartSeries.ts`, `src/market/aggregatedLiquidationsPaneLayout.ts` |
-| Liquidation Event Marks minimum notional, long/short toggles and label threshold | `src/liquidationEventMarksSettingsStorage.ts` | `0xdeck-widget-liquidation-event-marks-settings` (per panel instance; whole-object visibility is the enabled-indicator set `0xdeck-widget-market-indicators`, not a field in this record) | `sanitizeLiquidationEventMarksSettings` (`src/market/liquidationEventMarksSettings.ts`: thresholds clamp to 1 000–1 000 000 000 USD, label threshold to 0–1 000 000 000, side flags stay boolean) | `src/market/liquidationEventMarksSeriesPrimitive.ts` (paint), `src/market/LiquidationEventMarksSettingsDialog.tsx` (write path) |
+| Liquidation Event Marks minimum notional, long/short toggles and label threshold | `src/liquidationEventMarksSettingsStorage.ts` | `0xdeck-widget-liquidation-event-marks-settings` (per panel instance; whole-object visibility is the enabled-indicator set `0xdeck-widget-market-indicators`, not a field in this record). The record is identical on both candle exchanges and contains no exchange field (Issue #301) | `sanitizeLiquidationEventMarksSettings` (`src/market/liquidationEventMarksSettings.ts`: thresholds clamp to 1 000–1 000 000 000 USD, label threshold to 0–1 000 000 000, side flags stay boolean) | `src/market/liquidationEventMarksSeriesPrimitive.ts` (paint), `src/market/LiquidationEventMarksSettingsDialog.tsx` (write path) |
 | Live liquidation-level profile long/short color + opacity, max bar width, cumulative-line visibility and symmetric read-out visibility | `src/liquidationLevelsSettingsStorage.ts` | `0xdeck-widget-liquidation-levels-settings` (unchanged key) | `sanitizeLiquidationLevelsSettings` (`src/market/liquidationLevelsSettings.ts`, field-by-field; 0 % opacity is valid, width clamps to 5–100, missing/invalid `showCumulativeLine` / `showSymmetricReadout` ⇒ default `true`) | `src/market/liquidationLevelsSeriesPrimitive.ts` (bars + cumulative line), `src/market/PriceLevelsSettingsDialog.tsx` (write path, liquidation kind only) |
 | Stop Loss Levels color + opacity and max bar width | `src/liquidationLevelsSettingsStorage.ts` | `0xdeck-widget-stop-loss-levels-settings` | same `sanitizeLiquidationLevelsSettings` | same primitive (kind `stop-loss`), same dialog |
 | Take Profit Levels color + opacity and max bar width | `src/liquidationLevelsSettingsStorage.ts` | `0xdeck-widget-take-profit-levels-settings` | same `sanitizeLiquidationLevelsSettings` | same primitive (kind `take-profit`), same dialog |
@@ -661,22 +665,35 @@ verified live schema and provenance are in
 
 `Liquidation Event Marks` is a **fixed / semantic** overlay on the candle pane. It draws **one
 horizontal mark per real Binance USD-M `BTCUSDT` liquidation execution**, at the event's real
-execution price, inside the candle that contains it. It is not Aggregated Liquidations (which
-aggregates a bucket) and not the live liquidation-level profile (which shows resting prices): every
-event is independent, and two events in one candle produce two marks.
+execution price, in the column of the candle that contains it. It is not Aggregated Liquidations
+(which aggregates a bucket) and not the live liquidation-level profile (which shows resting prices):
+every event is independent, and two events in one candle produce two marks.
 
 - **Source and scope.** Real execution events from the stored `liquidation_events` feed plus the
   existing `binance.usdm.btcusdt.liquidations` relay. No synthetic, interpolated or fallback marks
-  ever. The object is Binance-only: the indicators menu shows `Liquidation Event Marks · Binance
-  only` and disables it on Hyperliquid; on that exchange the panel opens no socket and starts no
-  walk. This section owns that single-exchange availability and is the one case the data-source
-  labelling rule in [the capability matrix](#capability-matrix-by-object-type-must) exempts from
-  "the chart exchange never disables or hides the row"; the labelling itself still applies, so the
-  menu row keeps the `· Binance only` source suffix and no cross-exchange fetch is added.
-- **Placement.** The execution price is clamped into the containing candle's own `low…high` band,
-  so a mark is always on the body or the wick and never outside its candle. The candle is resolved
-  from the event's `T` trade time and the chart interval. A mark whose candle is outside the loaded
+  ever. The object is available on **both** candle exchanges (Issue #301): it draws the same Binance
+  events on a Hyperliquid chart, exactly as on a Binance chart, and states its source on all three
+  labelling surfaces — the menu row/gear (`Liquidation Event Marks · Binance data`), the settings
+  dialog and the hover readout (`Binance liquidations`), and the pane label painted in the candle
+  pane (`LIQ EVT · BINANCE`, `EVT · BIN` when narrow; line 3, below the three price-level lines
+  0–2). It has no polled read of its own to age, so that label states title and source without a
+  status word and needs no repaint timer: one `measureText` + one `fillText` per paint, composed at
+  paint time like the profiles' labels. It must never read as Hyperliquid liquidations.
+- **Placement — raw price, no clamp (Issue #301).** The mark's price channel is the event's own
+  Binance execution price mapped on the current chart's price scale. It is **not** clamped into the
+  containing candle's `low…high` band, not scaled and not rebased ("option 1 — draw as-is"); the raw
+  price is what the readout and labels report. On a Binance chart the execution price lies inside its
+  own candle's band by construction (the kline aggregates that trade), so this is not a behaviour
+  change there. On a Hyperliquid chart the two venues' basis can put a mark just outside the candle
+  band — **accepted**, and the settings dialog states it. A price far outside the current price scale
+  is painted off-pane and clipped, which is the same rule, not a second one. The candle is resolved
+  from the event's `T` trade time and the chart interval; a mark whose candle is outside the loaded
   range is not drawn.
+- **No exchange-specific settings or fetches.** The persisted record
+  (`minNotionalUsd`, `showLong`, `showShort`, `labelThresholdUsd`) is identical on both exchanges and
+  contains no exchange field. The walk reads only `/liquidations/history` (Binance USD-M) and the
+  relay only `binance.usdm.btcusdt.liquidations`, so enabling the overlay on a Hyperliquid chart
+  adds **no** Hyperliquid kline, context or liquidation request and never a second history fetch.
 - **Three data channels, one fixed log scale.** Length, thickness and opacity encode the event's USD
   notional against the **persisted minimum-notional filter**, never against the visible window:
 
@@ -714,9 +731,10 @@ event is independent, and two events in one candle produce two marks.
   **10 px in its shorter dimension**, independent of the painted thickness: at the default 1 m zoom a
   mark paints as a sub-pixel tick (≈ 0.2 px wide × 2–3 px tall), so a target bound to the paint would
   only answer within ≈ 2 px of its centre. The visible mark, its encoding and its labels are
-  unchanged by the target. Hover shows the exact notional, side, event time, execution price and the
-  resolved size class / length / thickness / opacity for **every** mark; the readout is the same
-  panel overlay pattern as the price-level and account-fill readouts. Where targets overlap (dense
+  unchanged by the target. Hover shows the exact notional, side, event time, execution price, the
+  resolved size class / length / thickness / opacity and the source line `Binance liquidations ·
+  drawn at its raw Binance execution price` for **every** mark; the readout is the same panel overlay
+  pattern as the price-level and account-fill readouts. Where targets overlap (dense
   candles, adjacent prices) the **nearest** mark's painted rect wins, and an exact tie keeps the last
   drawn (top-most) mark — deterministic, never draw-order-dependent for distinct distances. Outside
   every target the crosshair, the candles and the drawing tools are untouched, and the readout never
@@ -817,10 +835,15 @@ event is independent, and two events in one candle produce two marks.
   history or the whole buffer. Transforms are recomputed per paint; no coordinate is cached. One
   `invalidate()` per external change (new event, settings, visibility, attach), no request from a
   render pass, and `detached()` clears every reference. Disabled means zero work: the panel drops the
-  buffer and the view paints nothing. Evidence:
+  buffer and the view paints nothing. The source label is part of that paint: composed from the
+  current context on every frame (no stored string, no per-second repaint timer, because it carries no
+  age) and painted through the shared pane-label painter, so it costs one `measureText` + one
+  `fillText` per frame and adds no geometry, mark or request. Evidence:
   `src/market/liquidationEventMarksSeriesPrimitive.test.ts` (request/draw counting, visible-window
-  bound) and `e2e/liquidation-event-marks-primitive.spec.ts` (real library frames, candle-band
-  geometry, idle quiescence, pan, threshold/toggle repaint, dispose). Hover re-derives the
+  bound, source label with and without marks), `src/market/liquidationEventMarksLabel.test.ts` (the
+  labelling copy and the shared venue tokens) and `e2e/liquidation-event-marks-primitive.spec.ts`
+  (real library frames, raw-price geometry, the `LIQ EVT · BINANCE` paint, idle quiescence, pan,
+  threshold/toggle repaint, dispose). Hover re-derives the
   visible-bounded geometry per crosshair move behind a reach-aware event-window pre-filter, the same
   accepted bounded cost as the #280 profiles.
 
@@ -941,7 +964,7 @@ Audit of the current code (base `origin/main` at the time of writing). These are
 |----|-----|------------------|--------------------------|
 | P1 | History application derives and writes indicator/instance series even when the object is not rendered (inactive indicator, disabled/hidden instance) | `src/market/applyChartHistorySeries.ts:39-60` writes the candle, 5 EMA and 5 session VWAP levels (21 native `setData` calls) plus every Rolling and Anchored instance, and RSI when its pane exists | Panning back and restoring a deep viewport pay full-series derivation and native updates for objects the user cannot see; measured page and restore cost grows with loaded N — owned by the open history-application task (#264) |
 
-#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object. **#292 adds no row to this table:** its fixed side colours, data-encoded geometry and gear-only settings are recorded exceptions (see *Fixed / semantic geometry-less data overlays* and *Liquidation event marks*), and its progressive history with a 40 000-event retention bound is a stated data limit, not a capability gap. **#299 adds no row either:** its deliberately omitted prefetch margin (scope item 1) is a recorded scope decision, with the filtered-store cost derived under *Liquidation event marks → History and progressive loading*, not a missing capability the matrix requires.
+#288 adds no gap: the distance pane uses native series only, exposes the line style plus its own non-style Rolling VWAP window, level and glow settings, and derives its centre with the shared Rolling VWAP calculation for that window instead of a parallel implementation. At base `6544e96` one gap is open: **P1**, the inactive-object derivation contract above, which the open history-application task owns. #194 (Rolling VWAP per-band widths, per-series time-based VWAP styling) and #195 (overlay indicator single-click selection, `hidden` / `enabled` semantics) stay resolved. A gap removed from this table MUST NOT be cited as precedent for a new object. **#292 adds no row to this table:** its fixed side colours, data-encoded geometry and gear-only settings are recorded exceptions (see *Fixed / semantic geometry-less data overlays* and *Liquidation event marks*), and its progressive history with a 40 000-event retention bound is a stated data limit, not a capability gap. **#299 adds no row either:** its deliberately omitted prefetch margin (scope item 1) is a recorded scope decision, with the filtered-store cost derived under *Liquidation event marks → History and progressive loading*, not a missing capability the matrix requires. **#301 adds no row:** the marks became a source-labelled overlay available on both candle exchanges, so they join the data-source labelling table instead of being an exempt single-exchange object, and the accepted raw-price consequence (a Binance price may sit outside a Hyperliquid candle's band) is recorded in their own section rather than as a gap.
 
 ---
 

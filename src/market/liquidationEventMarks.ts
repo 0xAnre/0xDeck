@@ -3,8 +3,17 @@
  * (Issue #292).
  *
  * Every real Binance USD-M liquidation execution is drawn as **one horizontal
- * mark at its execution price inside the candle that contains it**. Nothing is
- * aggregated, merged or stacked: two events in one candle produce two marks.
+ * mark at its raw execution price in the column of the candle that contains it**.
+ * Nothing is aggregated, merged or stacked: two events in one candle produce two
+ * marks.
+ *
+ * The price is never clamped, scaled or rebased to the chart's candles (Issue
+ * #301). The marks are Binance data on whichever candle exchange the chart shows:
+ * on a Binance chart the execution price lies inside its own candle's
+ * `low…high` band by construction, while on a Hyperliquid chart the two venues'
+ * basis can put a mark just outside the candle band. Drawing it as-is is the
+ * agreed behaviour ("option 1 — draw as-is"); a clamped mark would silently
+ * report a price that never traded.
  *
  * The three visual channels encode the event's USD notional on a fixed log
  * scale anchored at the persisted filter threshold — never at the visible
@@ -231,10 +240,11 @@ export type LiquidationEventMark = {
   notionalUsd: number
   /** Binance execution time of the event, epoch milliseconds. */
   tradeTimeMs: number
-  /** Real execution price reported by the exchange. */
+  /**
+   * Real execution price reported by the exchange, drawn as-is on the chart's
+   * price scale. Never clamped into the containing candle's `low…high` band.
+   */
   executionPrice: number
-  /** Execution price clamped into the containing candle's `low…high` band. */
-  price: number
   /** Open time of the candle that contains the event. */
   candleTime: number
   /** Mark centre in CSS px. */
@@ -339,6 +349,9 @@ export function buildLiquidationEventMarks(
     if (!candle || !Number.isFinite(candle.time)) continue
     if (candle.time > tradeTimeSeconds) continue
     if (tradeTimeSeconds >= candle.time + durationSeconds) continue
+    // Candle sanity, not placement: a candle without a usable `low…high` band is
+    // not a candle this overlay can place an event in (the band no longer defines
+    // the mark's price — see below).
     if (
       !Number.isFinite(candle.low) ||
       !Number.isFinite(candle.high) ||
@@ -361,9 +374,11 @@ export function buildLiquidationEventMarks(
     if (centerX === null || !Number.isFinite(centerX)) continue
     if (centerX < -halfSpacing || centerX > plotWidth + halfSpacing) continue
 
-    // Never draw outside the candle that contains the event: the exchange price
-    // is clamped into that candle's own low…high band (body or wick).
-    const price = Math.min(candle.high, Math.max(candle.low, event.price))
+    // The exchange's execution price is drawn as-is on the current price scale
+    // (Issue #301): no clamp into this candle's `low…high` band, no scaling and no
+    // rebase to the chart's exchange. On a Hyperliquid chart the basis can put the
+    // mark slightly outside the candle band, which is the accepted behaviour.
+    const price = event.price
     const y = params.priceToY(price)
     if (y === null || !Number.isFinite(y)) continue
 
@@ -384,7 +399,6 @@ export function buildLiquidationEventMarks(
       notionalUsd: event.notional,
       tradeTimeMs: event.tradeTime,
       executionPrice: event.price,
-      price,
       candleTime: candle.time,
       centerX,
       y,

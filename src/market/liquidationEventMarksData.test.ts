@@ -150,6 +150,51 @@ describe('liquidation event marks history contract', () => {
     assert.match(calls[0], /min_notional=250000/)
   })
 
+  it('reads only the Binance USD-M store, so a Hyperliquid chart adds no request (Issue #301)', async () => {
+    // The overlay's walk takes no exchange input at all: its one URL is the
+    // Binance USD-M history endpoint, so enabling the marks on a Hyperliquid
+    // chart cannot add a Hyperliquid kline or liquidation request. The global
+    // fetch is stubbed only for the duration of these two reads, so the URL the
+    // production client builds is what gets recorded.
+    const calls: string[] = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      calls.push(String(input))
+      return new Response(
+        JSON.stringify({
+          exchange: 'binance',
+          symbol: 'BTCUSDT',
+          events: [],
+          has_more: false,
+          next_before: null,
+          next_before_id: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+    try {
+      // The same walk shape for both candle exchanges: nothing in these inputs
+      // names an exchange.
+      await fetchLiquidationEventMarksHistoryPage({ minNotionalUsd: THRESHOLD })
+      await fetchLiquidationEventMarksHistoryPage({
+        before: T0 * 1000,
+        beforeId: 'cursor',
+        limit: 100,
+        minNotionalUsd: THRESHOLD,
+      })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+
+    assert.equal(calls.length, 2)
+    for (const url of calls) {
+      assert.match(url, /\/market\/binance\/usdm\/btcusdt\/liquidations\/history/)
+      assert.doesNotMatch(url, /hyperliquid/i)
+      assert.doesNotMatch(url, /\/market\/hyperliquid\//)
+      assert.doesNotMatch(url, /klines|context/i)
+    }
+  })
+
   it('never merges a sub-threshold history event into the buffer', async () => {
     const { cache } = harnessState()
     const result = await load({

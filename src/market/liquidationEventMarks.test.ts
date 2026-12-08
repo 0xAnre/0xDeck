@@ -218,7 +218,7 @@ describe('liquidation event mark filters', () => {
   })
 })
 
-describe('liquidation event mark candle membership and band clamping', () => {
+describe('liquidation event mark candle membership and raw-price placement', () => {
   it('assigns each event to the candle that contains its trade time', () => {
     const candles = [candle(0, 100, 200), candle(1, 110, 190), candle(2, 120, 180)]
     const marks = build(
@@ -242,19 +242,50 @@ describe('liquidation event mark candle membership and band clamping', () => {
     assert.equal(marks[0].candleTime, T0 + MINUTE)
   })
 
-  it('clamps the execution price into the candle low...high band', () => {
+  it('draws the raw execution price, never clamped into the candle band (Issue #301)', () => {
     const candles = [candle(0, 100, 200)]
     const above = build([event('long', 200_000, T0 + 10, 250)], candles)[0]
     const below = build([event('long', 200_000, T0 + 10, 50)], candles)[0]
     const inside = build([event('long', 200_000, T0 + 10, 150)], candles)[0]
 
-    assert.equal(above.price, 200)
+    // The mark keeps the Binance execution price even when it falls outside the
+    // containing candle's `low…high` band: on a Hyperliquid chart the venues'
+    // basis can put it there, and clamping would report a price that never traded.
     assert.equal(above.executionPrice, 250)
-    assert.equal(above.y, priceToY(200))
-    assert.equal(below.price, 100)
-    assert.equal(below.y, priceToY(100))
-    assert.equal(inside.price, 150)
+    assert.equal(above.y, priceToY(250))
+    assert.notEqual(above.y, priceToY(200))
+    assert.equal(below.executionPrice, 50)
+    assert.equal(below.y, priceToY(50))
+    assert.notEqual(below.y, priceToY(100))
+    assert.equal(inside.executionPrice, 150)
     assert.equal(inside.y, priceToY(150))
+    // The candle assignment is unchanged: the mark is still inside its own candle.
+    assert.deepEqual(
+      [above.candleTime, below.candleTime, inside.candleTime],
+      [T0, T0, T0],
+    )
+  })
+
+  it('places the same Binance event identically on either chart exchange', () => {
+    // Placement is chart-exchange-free by construction: the mark's price is the
+    // event's own price and its x is the containing candle's centre on the
+    // current time scale. Only the candle band (a chart property) differs, and the
+    // mark must not follow it.
+    const binanceCandles = [candle(0, 100, 200)]
+    const hyperliquidCandles = [candle(0, 101.5, 198.5)]
+    const binanceMark = build([event('long', 200_000, T0 + 10, 205)], binanceCandles)[0]
+    const hyperliquidMark = build(
+      [event('long', 200_000, T0 + 10, 205)],
+      hyperliquidCandles,
+    )[0]
+
+    assert.equal(binanceMark.executionPrice, 205)
+    assert.equal(hyperliquidMark.executionPrice, 205)
+    assert.equal(binanceMark.y, priceToY(205))
+    assert.equal(hyperliquidMark.y, priceToY(205))
+    assert.equal(binanceMark.centerX, hyperliquidMark.centerX)
+    // Outside the Hyperliquid candle's band and still drawn there.
+    assert.ok(hyperliquidMark.y < priceToY(198.5))
   })
 
   it('never draws an event outside the loaded candle range or with bad geometry', () => {
@@ -320,7 +351,6 @@ describe('liquidation event mark candle membership and band clamping', () => {
     const candles = [candle(0, 100, 200, 120, 180)]
     const mark = build([event('short', 200_000, T0 + 30, 105)], candles)[0]
     assert.equal(mark.executionPrice, 105)
-    assert.equal(mark.price, 105)
     assert.equal(mark.y, priceToY(105))
     assert.notEqual(mark.y, priceToY(120))
   })
