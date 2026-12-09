@@ -130,14 +130,15 @@ no fixed slot count; this adapter records only the Mac mechanics.
    or the delegation tool configured for this Mac) naming the slot definition
    `coder-1` … `coder-5`. Each definition carries the pinned model and thinking
    level from the [model and provider split](#model-and-provider-split-decided-2026-11-12),
-   denies the subagent tools, and binds every command to its own worktree in its
-   opening instructions (`cd /Users/0xanrelins/0xdeck-slots/slot-<n> && <command>`) —
-   a **prompt-enforced** binding, because the definitions set no `cwd:` and the
-   runtime starts the child in the parent's directory (see [What the slot
-   definitions do not enforce](#what-the-slot-definitions-do-not-enforce)). The
-   Orchestrator names the slot and passes the absolute worktree path in the task; a
-   Coder that finds itself in another checkout stops and reports instead of working
-   there.
+   denies the subagent tools, and sets
+   `cwd: /Users/0xanrelins/0xdeck-slots/slot-<n>`, so a named native Pi launch
+   starts the child in its own worktree. Its opening instructions (`cd
+   /Users/0xanrelins/0xdeck-slots/slot-<n> && <command>`) keep every later command
+   there as a guard. The launch cwd now comes from the definition — see [What the
+   slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce) for
+   the limits that remain. The Orchestrator names the slot and passes the absolute
+   worktree path in the task; a Coder that finds itself in another checkout stops
+   and reports instead of working there.
 
 4. **Review each PR with a separate Reviewer.** `reviewer.md` is one definition
    without a slot: it runs read-only (`tools: read,bash`, `deny-tools: edit,write`)
@@ -161,31 +162,37 @@ no fixed slot count; this adapter records only the Mac mechanics.
 
 ### What the slot definitions do not enforce
 
-- The definitions set no `cwd:` key. The installed parser resolves each of
-  `coder-1` … `coder-5` with **no `cwd`** — the field is absent (`undefined`), not an
-  empty or `null` value — and the launch plan starts a definition without `cwd` in
-  the **parent's** working directory (`src/launch/runtime-paths.ts:41-43`:
-  `rawCwd = params.cwd ?? agentDefs?.cwd ?? null` → `effectiveCwd = rawCwd ? … :
-  null`; `src/launch/background.ts:150`: `cwd: launch.forcedCwd ??
-  prepared.runtimePaths.effectiveCwd ?? ctx.cwd`, i.e. the parent's directory when
-  neither the definition nor the launch sets one).
-  Resolving the launch plan for the five slot definitions with the canonical checkout
-  as parent yields `effectiveCwd = null` and `targetCwdForSession =
-  /Users/0xanrelins/0xdeck` for every slot. The worktree binding is therefore
-  **prompt-enforced only**: the definition's opening `cd`, the parent's task text and
-  the Coder contract, with nothing in the runtime that refuses a command run
-  elsewhere. A child that executes anything before its own `cd` — including harness
-  work that precedes the prompt — operates on the canonical checkout on `main`. That
-  is the residual risk of this configuration; the binding is contractual, not
-  enforced by the runtime.
-- `cwd` **is** supported (`README.md:167`; `src/launch/runtime-paths.ts:41`), so
-  adding `cwd: /Users/0xanrelins/0xdeck-slots/slot-<n>` to each definition would make
-  the binding mechanical. That is a runtime-config change to five files and is **not**
-  applied by this document; until it is, do not describe the slot binding as enforced
-  by the runtime.
-- Each Coder's tool set is `read,bash,edit,write`, so it holds the user's GitHub
-  credentials and "never merge" / "never touch another slot" are contractual, as
-  for every other role — see [Safety checks and caveats](#safety-checks-and-caveats).
+**The worktree CWD is set, and it is a launch default rather than an access
+control.** The five `coder-1` … `coder-5` definitions set
+`cwd: /Users/0xanrelins/0xdeck-slots/slot-<n>` (Phase 3, Issue #346, 2026-12-09).
+The installed parser reports that `cwd` for each definition
+(`src/agents/definitions.ts:191`), and the launch plan resolves it to
+`effectiveCwd = /Users/0xanrelins/0xdeck-slots/slot-<n>` with
+`targetCwdForSession` at the same path (`src/launch/runtime-paths.ts:41-45`:
+`rawCwd = params.cwd ?? agentDefs?.cwd ?? null`; only a missing `cwd` falls back
+  to the parent). A named native Pi launch therefore starts the child
+in its own worktree, not the parent's directory; `src/launch/background.ts:150`
+still applies `launch.forcedCwd ?? prepared.runtimePaths.effectiveCwd ??
+ctx.cwd`.
+
+What that leaves unenforced:
+
+- **Launch-level overrides.** An explicit `cwd` is read before the definition in
+  the resolver (`params.cwd ?? agentDefs?.cwd`), so it wins there, and the internal
+  `forcedCwd` outranks both at exec time. On the model-facing named-agent path the
+  tool first applies `enforceAgentFrontmatter` (`src/launch/policy.ts:170`), which
+  drops a caller's `cwd`, so a `subagent` launch of `coder-<n>` actually uses the
+  definition. The binding is a default, not a constraint: a child can still `cd`
+  elsewhere.
+- **Other launch paths.** The definitions in `~/.pi/agent/agents/` are runtime
+  state, not repository state: merging this document changes no machine, and a
+  launcher that does not read them — a T3 thread/provider launch, a direct CLI
+  invocation or `deck-role` — gets no slot CWD from this setting. Do not assume the
+  binding applies there.
+- **Tools and credentials.** Each Coder's tool set is `read,bash,edit,write`, so
+  it holds the user's GitHub credentials and "never merge" / "never touch another
+  slot" are contractual, as for every other role — see [Safety checks and
+  caveats](#safety-checks-and-caveats).
 
 ## Historical verified environment (2026-10-14, Mac)
 
@@ -272,7 +279,7 @@ Resolution was checked at that time with the installed package's own parser (`ge
 
 `coder.md` was edited again on 2026-12-07 (Issue #339): `enabled: false` was added — before sha256 `a3b372779bb1a8019b1dac948b380e470bd087e6799479ae733366dba51c66a6`, after `37c1aa489461cbcf440b44962388ae4e72728d1a25222cc75f56cb654e799e71`, backup `/Users/0xanrelins/pi-agent-def-backups/20261207T141004Z/coder.md`. The file found before that edit did **not** match the `d2a0f771…` recorded above: its body had been rewritten after 2026-11-14 (Issue #333 moved its checkout paths) without a hash update, so those hashes describe the 2026-11-14 state only.
 
-Current applied state (verified 2026-12-09): the directory parses to **nine entries** — the five slot Coders `coder-1.md` … `coder-5.md`, `reviewer.md`, `principal-engineer.md`, the pre-slot `coder.md` and the non-routable `extension-loader.md` placeholder. A default `getEffectiveAgentDefinitions()` returns the **eight routable** entries; `{ includeDisabled: true }` returns all nine, with `coder` at `enabled: false`. The five slot Coders and `reviewer` resolve to `model: dl-new/deepseek/deepseek-v4.1-flash-1017`, `thinking: max`, `allowModelOverride: false`; `principal-engineer` resolves to `model: opencode-go/deepseek-v4.1-flash` with the same thinking and override. The five slot Coders run `mode: background` with `tools: read,bash,edit,write` and deny the subagent tools; `reviewer` runs `read,bash` and denies `edit,write`; each Coder binds to its own worktree **by prompt** (`cwd` is unset — see [What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce)). `extension-loader` carries no model and is `visible-to: none`; `coder` is disabled and cannot be routed.
+Current applied state (verified 2026-12-09): the directory parses to **nine entries** — the five slot Coders `coder-1.md` … `coder-5.md`, `reviewer.md`, `principal-engineer.md`, the pre-slot `coder.md` and the non-routable `extension-loader.md` placeholder. A default `getEffectiveAgentDefinitions()` returns the **eight routable** entries; `{ includeDisabled: true }` returns all nine, with `coder` at `enabled: false`. The five slot Coders and `reviewer` resolve to `model: dl-new/deepseek/deepseek-v4.1-flash-1017`, `thinking: max`, `allowModelOverride: false`; `principal-engineer` resolves to `model: opencode-go/deepseek-v4.1-flash` with the same thinking and override. The five slot Coders run `mode: background` with `tools: read,bash,edit,write` and deny the subagent tools; `reviewer` runs `read,bash` and denies `edit,write`; each Coder binds to its own worktree through its definition's `cwd:` (parser-verified — see [What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce)). `extension-loader` carries no model and is `visible-to: none`; `coder` is disabled and cannot be routed.
 
 This section describes the **Pi subagent path only**. The retired VPS `deck-role` path and its per-role prompts under `/root/.config/0xdeck-agent-app/roles/` are historical (see below); they pinned `opencode-go/deepseek-v4.1-flash` at `max` while active. A delegated role must not run on an inherited default or at a lower level than its definition.
 
@@ -328,10 +335,11 @@ Follow the assigned Issue, branch and worktree. Report the PR link,
 tests actually run, and blockers to the Orchestrator. Never merge.
 ```
 
-The applied `coder-1` … `coder-5` definitions omit `cwd:` and bind the child through
-that `cd` instruction instead — the example above shows the mechanical form this
-machine has **not** applied; see
-[What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce).
+The applied `coder-1` … `coder-5` definitions carry that `cwd:` line (Phase 3,
+Issue #346) alongside the opening `cd` guard, so the example's mechanical form now
+matches the machine; see
+[What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce)
+for its limits.
 
 Use the equivalent adapter for every additional Coder slot (`coder-2` … `coder-5`) with its own worktree CWD, and for `reviewer` with the Reviewer contract and **no write mandate**. Never share a worktree or an active branch between slots. Agent definitions remain short; repeat neither the old local `GITHUB-WORKFLOW.md` nor legacy isolation instructions.
 
