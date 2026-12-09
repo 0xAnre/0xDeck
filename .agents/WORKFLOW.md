@@ -102,8 +102,7 @@ Any missing or failed check is a blocker: keep the preview, keep serving it, and
 
 - Prefer distinct task branches and Git worktrees for parallel implementers, and avoid assigning overlapping files/tasks without coordination.
 - The runtime adapter defines how many Coder slots exist and where they live; this workflow assumes no fixed slot count and hard-codes no runtime path.
-- A worktree slot may have only one active task/PR at a time; role-specific operating locations are set by the runtime adapter.
-- A slot keeps its PR until it is merged, or until the **user** explicitly places that PR on hold (`on-hold` label plus a record comment); no slot is released automatically, and a PR still in review or under a change request never frees its slot.
+- A slot has only one active task/PR at a time, and keeps that PR until the user merges it. No slot is released automatically; a PR in review, waiting or under a change request never frees its slot, and the user's hold does not release it either. Role-specific operating locations are set by the runtime adapter.
 - Before assigning a slot, verify that its worktree is clean, its branch carries no unmerged work that is not the new task, ownership is clear, and the launcher, role loading and credentials work. A worktree existing is not proof of a usable agent; a dirty, unmerged or unclear slot is a stop condition, not a cleanup target.
 - Never modify another agent's worktree or a branch owned by another task.
 - Task branches always target `main` unless the user explicitly approves a different approach.
