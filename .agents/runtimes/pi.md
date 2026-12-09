@@ -145,10 +145,11 @@ no fixed slot count; this adapter records only the Mac mechanics.
    origin/main...<task-branch>`). It does not check out another slot's branch, and a
    Coder never reviews its own PR.
 
-5. **Release only after the user's decision.** The user alone merges; agents never
-   merge or enable auto-merge. An open, held or change-requested PR keeps its slot
-   and its branch. A slot is released after a verified merge, or when the user
-   explicitly cancels the task. Post-merge housekeeping per
+5. **Release only after a verified user merge.** The user alone merges; agents never
+   merge or enable auto-merge. A slot keeps its PR and stays assigned until the user
+   merges it; review, waiting, hold or cancellation does not release it. A
+   cancellation stops the work but does not make the slot or its branch reusable,
+   and closing a PR is not an alternate release. Post-merge housekeeping per
    [WORKFLOW.md](../WORKFLOW.md) returns a released slot to `team/wt<n>`: switch only
    when the tree is clean, fast-forward only, and never delete a remote branch. If any
    step refuses, stop and report; a task branch that is not merged means the slot and
