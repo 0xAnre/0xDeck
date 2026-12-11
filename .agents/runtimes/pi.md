@@ -2,7 +2,7 @@
 
 This is a **runtime-specific** deployment guide for the agent-agnostic [workflow](../WORKFLOW.md) and [role contracts](../roles/). Pi is one possible runtime; shared role definitions **must not** depend on it.
 
-> **Current state (Issue #333): the Mac is the development machine and the VPS is production-only.** The Orchestrator works in the canonical checkout `/Users/0xanrelins/0xdeck` on the Mac; the Reviewer works there read-only by default; Coder work runs in five slot worktrees `/Users/0xanrelins/0xdeck-slots/slot-1` … `slot-5`, one per slot (see [Five Coder slots](#five-coder-slots-on-the-mac)). The VPS build/test worktrees and the `deck-role` launcher described further down are **retired**; see [The Mac is the development machine](#the-mac-is-the-development-machine-issue-333) and [Deployment](hostinger-pargali.md#production-publish-authorized-automatic). Deploy/rollback: [docs/DEPLOY.md](../../docs/DEPLOY.md).
+> **Current state (Issue #333): the Mac is the development machine and the VPS is production-only.** The Orchestrator works in the canonical checkout `/Users/0xanrelins/0xdeck` on the Mac; the Reviewer works there read-only by default; the Tester verifies in its own detached checkout `/Users/0xanrelins/0xdeck-slots/tester` (never a slot); Coder work runs in five slot worktrees `/Users/0xanrelins/0xdeck-slots/slot-1` … `slot-5`, one per slot (see [Five Coder slots](#five-coder-slots-on-the-mac) and [The Tester verification checkout](#the-tester-verification-checkout)). Every PR needs **two independent verdicts — Tester and Reviewer — on the same head** (see [Two independent verdicts](#two-independent-verdicts-tester--reviewer)). The VPS build/test worktrees and the `deck-role` launcher described further down are **retired**; see [The Mac is the development machine](#the-mac-is-the-development-machine-issue-333) and [Deployment](hostinger-pargali.md#production-publish-authorized-automatic). Deploy/rollback: [docs/DEPLOY.md](../../docs/DEPLOY.md).
 
 > This document does not configure the user's Mac by itself. Its sample paths must be checked against the actual machine. Do not treat deployment examples as permissions to edit user machines, merge PRs or trigger agents.
 
@@ -59,10 +59,10 @@ are retired.
 
 **Replacement path on the Mac:** run `pi` in the canonical checkout
 `/Users/0xanrelins/0xdeck` for Orchestrator/Reviewer work, or launch a role with
-the harness's own delegation tool (`subagent` natively, or the equivalent
-configured delegation path) using the role
-definitions in `~/.pi/agent/agents/` (`coder-1.md` … `coder-5.md`, `reviewer.md`,
-`principal-engineer.md`). The role prompts formerly loaded by `deck-role` live at
+Pi's `subagent` tool — the **only** role-launch path, see
+[Native delegation](#native-delegation-subagent-is-the-only-role-launch-path) —
+using the role definitions in `~/.pi/agent/agents/` (`coder-1.md` … `coder-5.md`,
+`tester.md`, `reviewer.md`, `principal-engineer.md`). The role prompts formerly loaded by `deck-role` live at
 `/root/.config/0xdeck-agent-app/roles/` on the VPS only; they are not portable.
 Role behaviour is defined by the shared contract — `.agents/roles/*` — not by the
 launcher, so a subagent that reads the repository contract is a valid role on the
@@ -77,13 +77,37 @@ for the Orchestrator and Reviewer, outside the slot model. If `coder` still appe
 as routable, the disable was not applied — stop and report instead of launching it,
 and never re-point it at a slot.
 
+## Native delegation: `subagent` is the only role-launch path
+
+A role launch is Pi's `subagent` tool naming an agent definition — `coder-1` … `coder-5`, `tester`, `reviewer`, or `principal-engineer` on the user's explicit request. That is the **only** path, and it is the path the [Orchestrator contract](../roles/orchestrator.md) names.
+
+- **`subagent` (native) is the role launch.** The tool resolves the definition from `~/.pi/agent/agents/`, applies its `cwd`, `model`, `thinking`, `allow-model-override: false` and tool grants, and runs the child in its own session. It is the only mechanism here that binds a role to its worktree and its pin.
+- **T3 Code's `delegate_task` is never a role launch.** It re-dispatches a generic delegate in the Orchestrator's context, so the child inherits the Orchestrator prompt and can dispatch the same role again; the role definition, its worktree and its model pin are all bypassed.
+- **`deck-role` is never a role launch.** It was the retired VPS `hc`/herdr launcher ([above](#deck-role-is-invalid-on-the-mac)): it does not exist on this Mac and its `/srv/0xdeck-wt*` slots were removed by Issue #333.
+
+Launch semantics: `subagent` returns only when the helper finishes and offers no asynchronous mode. **Launch once**, do not poll, sleep-wait or enter a second wait; stay available for the next brief instead of blocking on the child. A child started before a pin change keeps its old model — restart, do not resume, when a role must move onto its current pin.
+
+## Two independent verdicts (Tester + Reviewer)
+
+This section states the 0xDeck consequence of the workflow [Gates](../WORKFLOW.md#gates); the normative wording lives there.
+
+- Every task has **exactly two verdicts for one head**: functional verification by the **Tester** (`VERIFICATION PASS` / `VERIFICATION FAIL` / `VERIFICATION BLOCKED`) and code review by the **Reviewer**. Neither replaces the other, and the Principal Engineer is advisory, not a third verdict.
+- **A push invalidates both.** The Tester and the Reviewer each re-verify the new head; no earlier verdict is carried across a push.
+- **No self-test or self-review.** A Coder never tests or reviews its own PR.
+- **Missing, stale or wrong-head evidence from either role means NOT MERGE-READY.** So does a missing required check or missing preview evidence.
+- **The user alone merges.** Both verdicts are evidence for the user's decision, never authorization to merge.
+
+> **Superseded:** earlier revisions of this adapter said that "every PR is reviewed by a separate Reviewer before the user's merge decision", and the Reviewer was the only independent gate. That statement is history. The Reviewer is still required, but it is one of **two** independent verdicts, and its approval no longer completes the gate on its own.
+
 ## Five Coder slots on the Mac
 
 Each slot is one registered Git worktree and one Pi definition. Five slots carry
 at most five independent tasks, each with **one active PR**. A slot stays assigned
 to its task through the user's decision; a pending review, a wait or a hold does
-not release it, and a second PR is never opened from the same slot. Every PR is
-reviewed by a **separate Reviewer** before the user's merge decision.
+not release it, and a second PR is never opened from the same slot. Every PR
+gets **two independent verdicts on the same head** — the
+[Tester](#the-tester-verification-checkout) and the Reviewer — before the user's
+merge decision.
 
 | Slot | Worktree (registered in `git worktree list`) | Resident branch | Role definition |
 | --- | --- | --- | --- |
@@ -102,6 +126,38 @@ ones actually registered on the machine. The resident branches `team/wt1` …
 nothing); a slot pushes its task branch, not the resident branch. A slot sitting on
 a task branch is occupied even when that branch is level with `origin/main`; the
 resident branch is only where an idle slot waits between tasks.
+
+### The Tester verification checkout
+
+| | Value |
+| --- | --- |
+| Checkout | `/Users/0xanrelins/0xdeck-slots/tester` (registered worktree, detached HEAD) |
+| Created from | `origin/main`, detached — **never** a Coder slot |
+| Role definition | `~/.pi/agent/agents/tester.md` |
+| Tools | `read,bash` (`deny-tools: edit,write,subagent,subagent_resume,subagent_kill`) |
+| Model pin | `command-code/deepseek/deepseek-v4.1-flash`, `thinking: max` |
+
+The Tester is **not** a slot and never receives a task branch. It fetches the task branch into its own checkout and detaches to the exact SHA in its brief:
+
+```sh
+cd /Users/0xanrelins/0xdeck-slots/tester
+git fetch origin <task-branch>
+git switch --detach "$(git rev-parse FETCH_HEAD)"
+git rev-parse HEAD          # must equal the SHA in the brief
+```
+
+Build artifacts and a detached HEAD in that checkout are expected and need no cleaning; do not reset, clean or assign it to a task, and never point the Tester at a Coder worktree instead. A verdict read from a Coder's working tree is not evidence of the pushed head.
+
+### Reviewer identity
+
+The Reviewer must act as a GitHub identity different from the Coder and the user, so that its review is a recorded review instead of a self-comment. Before any `gh` command that writes to GitHub:
+
+```sh
+source ~/.config/0xdeck/reviewer/env.sh   # GitHub App 0xdeck-vps-reviewer, 1h token, contents:read + pull_requests:write
+gh pr review <number> --approve --body "..."      # or --request-changes --body "..."
+```
+
+`env.sh` sets `GH_CONFIG_DIR` and a short-lived `GH_TOKEN`; treat it as a credential and never print it, commit it or paste it into a PR, Issue or handoff. Never use the `0xAnre` credential for a review, never run `gh auth login` in that shell, and never push with this identity — it has no contents write by design. The identity is verified working on this repository (it has posted reviews here).
 
 ### Assignment and launch
 
@@ -126,9 +182,9 @@ no fixed slot count; this adapter records only the Mac mechanics.
    git -C /Users/0xanrelins/0xdeck-slots/slot-<n> switch -c <task-branch> origin/main
    ```
 
-3. **Launch the slot** with the harness's own delegation tool (`subagent` natively,
-   or the delegation tool configured for this Mac) naming the slot definition
-   `coder-1` … `coder-5`. Each definition carries the pinned model and thinking
+3. **Launch the slot** with Pi's `subagent` tool ([the only role-launch
+   path](#native-delegation-subagent-is-the-only-role-launch-path)) naming the
+   slot definition `coder-1` … `coder-5`. Each definition carries the pinned model and thinking
    level from the [model and provider split](#model-and-provider-split-decided-2026-11-12),
    denies the subagent tools, and sets
    `cwd: /Users/0xanrelins/0xdeck-slots/slot-<n>`, so a named native Pi launch
@@ -140,11 +196,20 @@ no fixed slot count; this adapter records only the Mac mechanics.
    worktree path in the task; a Coder that finds itself in another checkout stops
    and reports instead of working there.
 
-4. **Review each PR with a separate Reviewer.** `reviewer.md` is one definition
-   without a slot: it runs read-only (`tools: read,bash`, `deny-tools: edit,write`)
-   in the canonical checkout and reviews the actual diff of one PR (`git diff
-   origin/main...<task-branch>`). It does not check out another slot's branch, and a
-   Coder never reviews its own PR.
+4. **Verify and review the same head in parallel.** Launch `tester` and `reviewer`
+   in one delegation round, both with the PR link and the exact head SHA. Neither
+   replaces the other, and a Coder never performs either on its own PR.
+   - `tester` runs read-only (`tools: read,bash`) in
+     `/Users/0xanrelins/0xdeck-slots/tester`: it fetches the task branch, detaches
+     to the briefed SHA, confirms `git rev-parse HEAD`, runs the project's required
+     commands and reports a per-check result plus **one** verdict tied to that SHA
+     ([Tester checkout](#the-tester-verification-checkout)).
+   - `reviewer` is one definition without a slot: it runs read-only (`tools:
+     read,bash`, `deny-tools: edit,write`) in the canonical checkout and reviews
+     the actual diff of one PR (`git diff origin/main...<task-branch>`), using its
+     own GitHub identity ([Reviewer identity](#reviewer-identity)). It does not
+     check out another slot's branch.
+   - A new push makes both results stale: re-run both.
 
 5. **Release only after a verified user merge.** The user alone merges; agents never
    merge or enable auto-merge. A slot keeps its PR and stays assigned until the user
@@ -189,10 +254,17 @@ What that leaves unenforced:
   launcher that does not read them — a T3 thread/provider launch, a direct CLI
   invocation or `deck-role` — gets no slot CWD from this setting. Do not assume the
   binding applies there.
+- **The Tester checkout is disposable, not pristine.** `tester`'s `cwd:` binds it
+  to `/Users/0xanrelins/0xdeck-slots/tester`, and test runs may leave build
+  artifacts and a detached HEAD there. Only that checkout is affected; remove it
+  with `git worktree remove` from the canonical checkout, never by cleaning a Coder
+  slot.
 - **Tools and credentials.** Each Coder's tool set is `read,bash,edit,write`, so
   it holds the user's GitHub credentials and "never merge" / "never touch another
   slot" are contractual, as for every other role — see [Safety checks and
-  caveats](#safety-checks-and-caveats).
+  caveats](#safety-checks-and-caveats). `tester` and `reviewer` hold the same
+  credentials behind a read-only tool grant, which is a contract as well, not an
+  access control.
 
 ## Historical verified environment (2026-10-14, Mac)
 
@@ -228,7 +300,7 @@ The package supports a global `PI_ORCHESTRATOR_MODE=1`, but it removes ordinary 
 
 ## Model and provider split (decided 2026-11-12)
 
-**Only the Orchestrator follows the user's session model.** Coder, Reviewer and Principal Engineer run on fixed pinned models. This is a user decision, not a runtime default: the Codex usage limit that killed orchestrator turns was also spent by Coder/Reviewer runs that had silently inherited the Orchestrator's provider and account. The current connection for the Coder slots and the Reviewer is the user's DL.new provider; the earlier Codex split is the reason for the pin, not a current provider requirement.
+**Only the Orchestrator follows the user's session model.** Coder, Tester, Reviewer and Principal Engineer run on fixed pinned models. This is a user decision, not a runtime default: the Codex usage limit that killed orchestrator turns was also spent by Coder/Reviewer runs that had silently inherited the Orchestrator's provider and account. The earlier Codex split is the reason for the pin, not a current provider requirement; the current connection for the Coders, the Tester and the Reviewer is the user's `command-code` provider (2026-12-11).
 
 ### Why inheritance is rejected
 
@@ -236,16 +308,17 @@ The role definitions carried no `model:` key. Per the installed package referenc
 
 | Role | Provider / model | `thinking` | Launched by | Notes |
 | --- | --- | --- | --- | --- |
-| Orchestrator | user's choice (DL.new on this Mac) | user's choice | user | **Not pinned here.** |
-| Coder | `dl-new/deepseek/deepseek-v4.1-flash-1017` | `max` | Orchestrator | Implementation, commits and PR updates on its assigned branch. Covers every Coder slot (`coder-1` … `coder-5`, one per worktree). |
-| Reviewer | `dl-new/deepseek/deepseek-v4.1-flash-1017` | `max` | Orchestrator | Independent review of the actual diff; no write mandate. |
+| Orchestrator | user's choice | user's choice | user | **Not pinned here.** |
+| Coder | `command-code/deepseek/deepseek-v4.1-flash` | `low` | Orchestrator | Implementation, commits and PR updates on its assigned branch. Covers every Coder slot (`coder-1` … `coder-5`, one per worktree). |
+| Tester | `command-code/deepseek/deepseek-v4.1-flash` | `max` | Orchestrator | Independent functional verification of one PR at one commit, read-only in `/Users/0xanrelins/0xdeck-slots/tester`. |
+| Reviewer | `command-code/deepseek/deepseek-v4.1-flash` | `max` | Orchestrator | Independent review of the actual diff; no write mandate, own GitHub identity. |
 | Principal Engineer | `opencode-go/deepseek-v4.1-flash` | `max` | **user only** | On-demand; keeps its earlier pin and is unchanged by this restoration. |
 
-`thinking` uses Pi's own level keys (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; see Pi's `docs/models.md`). Pi clamps a level the selected model does not support. **Every delegated role — Coder, Reviewer and Principal Engineer — runs at `max`** (user decision, 2026-11-14). `max` is therefore not reserved for the Principal Engineer, and `high` is no longer a working level for the delegated roles; the Principal Engineer stays distinguished by being user-invoked only, not by its thinking level. The Orchestrator's model and level remain user-selected and are not pinned here.
+`thinking` uses Pi's own level keys (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; see Pi's `docs/models.md`). Pi clamps a level the selected model does not support. The split is deliberate (user decision, 2026-12-11): **Coders run at `low`** — the validated cost separation, because implementation is the highest-volume role and scoped edits against a written brief do not need a deeper level (raise it per Issue when a task is genuinely hard, recording the change) — while **Tester and Reviewer run at `max`**, where an incomplete check or a missed defect is the expensive failure. The **Principal Engineer stays at `max`** and is distinguished by being user-invoked only, not by its level. `high` is not a working level for any delegated role. The Orchestrator's model and level remain user-selected and are not pinned here.
 
 ### Hard pin, not a suggestion
 
-Every role definition also sets `allow-model-override: false` (`README.md:165`; enforced at `src/launch/policy.ts:182`, which drops a launch-time `model`/`thinking` whenever `allowModelOverride === false`). Without it, a launch could still name another model and put role work back on the Orchestrator's provider. With it, the model written in the file is the model that runs for every new launch, and a resume cannot be re-pointed at another model: it reuses the model persisted when the child was launched (`src/runtime/resume-service.ts:143`). A child started before the pin therefore keeps its old provider until it is finished or replaced by a fresh launch — restart, do not resume, when a role must move onto the pinned model. Re-enabling per-task model choice for a role is a deliberate user decision, not an Orchestrator convenience, and must be recorded rather than assumed.
+Every role definition also sets `allow-model-override: false` (`README.md:165`; enforced at `src/launch/policy.ts:182`, which drops a launch-time `model`/`thinking` whenever `allowModelOverride === false`). This applies to **every** role — Coders, Tester, Reviewer and Principal Engineer — including the `low`-level Coder pin: without it, a launch could still name another model and put role work back on the Orchestrator's provider, or quietly raise a Coder's level and erase the cost separation. With it, the model and level written in the file are what runs for every new launch, and a resume cannot be re-pointed at another model: it reuses the model persisted when the child was launched (`src/runtime/resume-service.ts:143`). A child started before the pin therefore keeps its old provider until it is finished or replaced by a fresh launch — restart, do not resume, when a role must move onto the pinned model. Re-enabling per-task model choice for a role is a deliberate user decision, not an Orchestrator convenience, and must be recorded rather than assumed.
 
 ### Provider limit or outage
 
@@ -257,7 +330,7 @@ A pinned model is a hard dependency, and that is the intended trade-off.
 
 ### Where the definitions live
 
-The role definitions live **outside the repository**, in Pi's global agent directory (`getAgentConfigDir()`, `src/agents/definitions.ts:82` — `PI_CODING_AGENT_DIR`, else `~/.pi/agent`), as `agents/{coder-1,coder-2,coder-3,coder-4,coder-5,reviewer,principal-engineer}.md` — one Coder definition per slot ([Five Coder slots](#five-coder-slots-on-the-mac)). The pre-slot `coder.md` also sits in that directory, still targets the canonical checkout, and is **disabled** (`enabled: false`, added 2026-12-07); it is not one of the five slots, it must never be launched, and it is never re-pointed at a slot — the only Coder definitions are `coder-1` … `coder-5`. These files are runtime state, not repository state:
+The role definitions live **outside the repository**, in Pi's global agent directory (`getAgentConfigDir()`, `src/agents/definitions.ts:82` — `PI_CODING_AGENT_DIR`, else `~/.pi/agent`), as `agents/{coder-1,coder-2,coder-3,coder-4,coder-5,tester,reviewer,principal-engineer}.md` — one Coder definition per slot and the Tester definition bound to its own verification checkout ([Five Coder slots](#five-coder-slots-on-the-mac), [The Tester verification checkout](#the-tester-verification-checkout)). The pre-slot `coder.md` also sits in that directory, still targets the canonical checkout, and is **disabled** (`enabled: false`, added 2026-12-07); it is not one of the five slots, it must never be launched, and it is never re-pointed at a slot — the only Coder definitions are `coder-1` … `coder-5`. These files are runtime state, not repository state:
 
 - They are not versioned with 0xDeck, and merging a documentation change here modifies no machine.
 - A change to them is recorded as **evidence in the PR** — before/after frontmatter and the package parser's resolved output — not as a diff in this repository. Do not describe a repo diff as having "pinned" the models.
@@ -271,7 +344,7 @@ The role definitions live **outside the repository**, in Pi's global agent direc
 | `~/.pi/agent/agents/reviewer.md` | `opencode-go/deepseek-v4.1-flash` | `max` | `false` |
 | `~/.pi/agent/agents/principal-engineer.md` | `opencode-go/deepseek-v4.1-flash` | `max` | `false` |
 
-> This table records the 2026-11-14 local pin and is history. The five slot Coders and the Reviewer now pin the DL.new model above; the Principal Engineer still matches this table. The hashes below remain the evidence of that change.
+> This table records the 2026-11-14 local pin and is history. The five slot Coders, the Tester and the Reviewer now pin the `command-code` model above at the levels above; the Principal Engineer still matches this table. The hashes below remain the evidence of that change.
 
 `coder.md` and `reviewer.md` previously said `thinking: high`. Each file changed on that one frontmatter line only; every other frontmatter field, the file mode and the whole prompt body are byte-for-byte identical. Backups outside the repository: `/Users/0xanrelins/pi-agent-def-backups/20261114T035823Z/coder.md` (previous sha256 `1a8e2faef65e76221ff76aed1e61d89870ae6bc162a809ef14af8b1428e1d316`, applied `d2a0f771f4b2ce76e7b94e269167981ce42f309ae6a1dd5fca88ee9c932ef87e`) and `.../reviewer.md` (previous `dc759aa89bb1d1fcb1ef153b91bd880550d456f99ed4760391348e6b22751142`, applied `2e5278dd199d5e9fffd234d6643f0e31b222c5b3dcd9b6333cb86172334e80a3`). `principal-engineer.md` was already at `max` and was not modified (`b2f638376016018e15f8798f34d89b3eb610df62afcaa21efe526fcb45f805dc`).
 
@@ -279,9 +352,30 @@ Resolution was checked at that time with the installed package's own parser (`ge
 
 `coder.md` was edited again on 2026-12-07 (Issue #339): `enabled: false` was added — before sha256 `a3b372779bb1a8019b1dac948b380e470bd087e6799479ae733366dba51c66a6`, after `37c1aa489461cbcf440b44962388ae4e72728d1a25222cc75f56cb654e799e71`, backup `/Users/0xanrelins/pi-agent-def-backups/20261207T141004Z/coder.md`. The file found before that edit did **not** match the `d2a0f771…` recorded above: its body had been rewritten after 2026-11-14 (Issue #333 moved its checkout paths) without a hash update, so those hashes describe the 2026-11-14 state only.
 
-Current applied state (verified 2026-12-09): the directory parses to **nine entries** — the five slot Coders `coder-1.md` … `coder-5.md`, `reviewer.md`, `principal-engineer.md`, the pre-slot `coder.md` and the non-routable `extension-loader.md` placeholder. A default `getEffectiveAgentDefinitions()` returns the **eight routable** entries; `{ includeDisabled: true }` returns all nine, with `coder` at `enabled: false`. The five slot Coders and `reviewer` resolve to `model: dl-new/deepseek/deepseek-v4.1-flash-1017`, `thinking: max`, `allowModelOverride: false`; `principal-engineer` resolves to `model: opencode-go/deepseek-v4.1-flash` with the same thinking and override. The five slot Coders run `mode: background` with `tools: read,bash,edit,write` and deny the subagent tools; `reviewer` runs `read,bash` and denies `edit,write`; each Coder binds to its own worktree through its definition's `cwd:` (parser-verified — see [What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce)). `extension-loader` carries no model and is `visible-to: none`; `coder` is disabled and cannot be routed.
+Current applied state (verified 2026-12-11): the directory parses to **ten entries** — the five slot Coders `coder-1.md` … `coder-5.md`, `tester.md`, `reviewer.md`, `principal-engineer.md`, the pre-slot `coder.md` and the non-routable `extension-loader.md` placeholder. A default `getEffectiveAgentDefinitions()` returns the **nine routable** entries; `{ includeDisabled: true }` returns all ten, with `coder` at `enabled: false`. The five slot Coders resolve to `model: command-code/deepseek/deepseek-v4.1-flash`, `thinking: low`, `allowModelOverride: false`; `tester` and `reviewer` resolve to the same model at `thinking: max`; `principal-engineer` resolves to `model: opencode-go/deepseek-v4.1-flash` with the same thinking and override. The five slot Coders run `mode: background` with `tools: read,bash,edit,write` and deny the subagent tools; `tester` and `reviewer` run `read,bash` and deny `edit,write`. Each Coder binds to its own worktree through its definition's `cwd:` and `tester` to `/Users/0xanrelins/0xdeck-slots/tester` (parser-verified — see [What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce)). `extension-loader` carries no model and is `visible-to: none`; `coder` is disabled and cannot be routed.
 
 This section describes the **Pi subagent path only**. The retired VPS `deck-role` path and its per-role prompts under `/root/.config/0xdeck-agent-app/roles/` are historical (see below); they pinned `opencode-go/deepseek-v4.1-flash` at `max` while active. A delegated role must not run on an inherited default or at a lower level than its definition.
+
+## T3 context optimization (Orchestrator thread start)
+
+A T3 Code Orchestrator thread can start with an enormous first request when the Pi process launches on a model whose API makes the bridge declare every T3 tool eagerly. The measured reference case: **33,342 input tokens**, of which 78,475 characters were tool schemas for **88 T3 tools**, while only about 40 T3 tool calls were ever used across 96 sessions. Two project-scoped settings fixed it; neither changes any role's model pin.
+
+1. **Project defaults in `/Users/0xanrelins/0xdeck/.pi/settings.json`.** The file is machine-local runtime state, git-excluded through `.git/info/exclude`, and not repository content:
+
+   ```json
+   {
+     "defaultProvider": "command-code",
+     "defaultModel": "deepseek/deepseek-v4.1-flash"
+   }
+   ```
+
+   T3 starts the Pi process with the *project* defaults and applies the thread model milliseconds later, so a default whose API declares every tool eagerly activates the whole catalog before the switch. Starting on the model the team actually uses avoids it. Measured effect: first request **33,342 → 11,386 input tokens (−65.9 %)** and declared T3 tools **88 → 3**, with every tool still reachable on demand.
+
+2. **Trust the project folder.** Project settings, including the file above, are ignored unless the folder is trusted, and a T3/RPC session cannot answer a trust prompt (`defaultProjectTrust` is `ask`). `/Users/0xanrelins/0xdeck` is recorded as `true` in `~/.pi/agent/trust.json` (verified 2026-12-11). Without that entry the defaults are silently discarded and the thread starts on the global default instead.
+
+**Verify rather than assume:** read the first assistant record's `usage.input` in the session JSONL. If it is close to the tool-schema total rather than to your system prompt, the thread started on the wrong model or the folder is untrusted.
+
+This is a context and cost optimization for the Orchestrator thread only. It relaxes no [Gates](../WORKFLOW.md#gates) and changes no role pin.
 
 ## Target ownership: shared contract vs Pi adapter
 
@@ -291,7 +385,8 @@ This section describes the **Pi subagent path only**. The retired VPS `deck-role
 | `.agents/WORKFLOW.md` — state transitions & handoffs | Pi child definitions in `~/.pi/agent/agents/` (the historical team workspace used `~/pi-0xdeck-team/.pi/agents/`) |
 | `.agents/roles/orchestrator.md` | Parent Pi session model/tools/launcher |
 | `.agents/roles/coder.md` | Coder slot CWDs and agent launch metadata (all configured slots; paths stay in the adapter) |
-| `.agents/roles/reviewer.md` | Reviewer runs read-only in the canonical checkout (`tools: read,bash`) |
+| `.agents/roles/tester.md` | Tester verification checkout `/Users/0xanrelins/0xdeck-slots/tester` and the `tester` definition (`read,bash`, never a slot) |
+| `.agents/roles/reviewer.md` | Reviewer runs read-only in the canonical checkout (`tools: read,bash`) with its own GitHub App identity (`~/.config/0xdeck/reviewer/env.sh`) |
 | `.agents/roles/principal-engineer.md` | Optional agent selected by user; **do not** auto-register a trigger |
 
 No copying of long workflow or role prompts into child definitions. The adapter points each session to the appropriate shared documents.
