@@ -157,7 +157,7 @@ source ~/.config/0xdeck/reviewer/env.sh   # GitHub App 0xdeck-vps-reviewer, 1h t
 gh pr review <number> --approve --body "..."      # or --request-changes --body "..."
 ```
 
-`env.sh` sets `GH_CONFIG_DIR` and a short-lived `GH_TOKEN`; treat it as a credential and never print it, commit it or paste it into a PR, Issue or handoff. Never use the `0xAnre` credential for a review, never run `gh auth login` in that shell, and never push with this identity — it has no contents write by design. The identity is verified working on this repository (it has posted reviews here).
+`env.sh` sets `GH_CONFIG_DIR` and a short-lived `GH_TOKEN`; treat it as a credential and never print it, commit it or paste it into a PR, Issue or handoff. Never use the `0xAnre` credential for a review, never run `gh auth login` in that shell, and never push with this identity — it has no contents write by design. The identity is configured on this Mac (`~/.config/0xdeck/reviewer/env.sh`, present and mode `0600` on 2026-12-11) and its token is downscoped to `contents:read` + `pull_requests:write`; verify the scope you actually hold instead of assuming it.
 
 ### Assignment and launch
 
