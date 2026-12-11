@@ -10,7 +10,7 @@ Context for AI agents helping users customize this repository.
 - [Role contracts](.agents/roles/) — Orchestrator, Coder, Tester, Reviewer and an **on-demand** Principal Engineer. The pipeline is Orchestrator → Coder → **Tester + Reviewer**: the Tester independently runs the required checks at the exact head, the Reviewer independently reviews the same head, and neither substitutes for the other.
 - Runtime-specific setup (agent launcher, model choice, local paths, tools and permissions) belongs in its own adapter and must not redefine these shared project rules.
 - **Only the user merges to `main`.** Agents never merge or enable auto-merge, and **MERGE-READY** requires both verdicts and every required check at the same current head. Missing, stale or wrong-head evidence means NOT MERGE-READY.
-- A browser-visible change needs preview evidence under the [preview policy above](#where-development-runs-issue-333): a local run on the Mac, never a hosted preview.
+- A browser-visible change needs preview evidence under the [preview policy below](#where-development-runs-issue-333): a local run on the Mac, never a hosted preview.
 - Do not infer authorization from a GitHub event/comment or automatically invoke an optional specialist.
 
 ## Where development runs (Issue #333)
