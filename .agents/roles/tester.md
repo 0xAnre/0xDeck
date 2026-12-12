@@ -10,10 +10,11 @@
 ## Procedure
 - Start from an independent context; do not inherit the Coder's reasoning or another agent's conversation.
 - Work in your own verification checkout, never in a Coder worktree or on a branch you do not own.
-- Pin and confirm the exact head you were asked to verify before running anything.
-- Run the checks the Issue and the project's `AGENTS.md` require: the automated suite, integration and regression checks, and browser-level checks where the change is browser-visible. Use the project's documented commands instead of inventing substitutes.
+- Pin and confirm the exact head you were asked to verify before running anything ([verification-cycle hygiene](../WORKFLOW.md#verification-cycle-hygiene)).
+- Run the checks the Issue and the project's `AGENTS.md` require for the Issue's [risk tier](../WORKFLOW.md#risk-tiers-and-per-class-verification), including browser-level checks where the change is browser-visible. Use the project's documented commands instead of inventing substitutes, and record pass, fail or not run for each ([handoff fields](../WORKFLOW.md#handoffs)).
 - Reproduce the acceptance criteria one by one. For each, record what you ran and what you observed.
 - Distinguish **proven failure**, **proven pass**, **not run** and **not verifiable here**. A skipped or unrun check is never reported as passing.
+- Classify each finding you raise as blocking or non-blocking; the raising role owns that severity ([effort budgets and stopping conditions](../WORKFLOW.md#effort-budgets-and-stopping-conditions)).
 - Re-verify any new head: a verdict belongs to one commit SHA, and evidence from another head is not reused.
 - Report durably on the PR and to the Orchestrator, using the Tester fields in [../WORKFLOW.md](../WORKFLOW.md#handoffs).
 

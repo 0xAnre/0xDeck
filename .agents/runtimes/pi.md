@@ -58,9 +58,9 @@ no longer exist (Issue #333 removed them), so even on the VPS those three slots
 are retired.
 
 **Replacement path on the Mac:** run `pi` in the canonical checkout
-`/Users/0xanrelins/0xdeck` for Orchestrator/Reviewer work, or launch a role with
-Pi's `subagent` tool — the **only** role-launch path, see
-[Native delegation](#native-delegation-subagent-is-the-only-role-launch-path) —
+`/Users/0xanrelins/0xdeck` for Orchestrator/Reviewer work, or launch a role in the
+selected delegation mode — `t3` (asynchronous) on this machine, see
+[Delegation modes](#delegation-modes) —
 using the role definitions in `~/.pi/agent/agents/` (`coder-1.md` … `coder-5.md`,
 `tester.md`, `reviewer.md`, `principal-engineer.md`). The role prompts formerly loaded by `deck-role` live at
 `/root/.config/0xdeck-agent-app/roles/` on the VPS only; they are not portable.
@@ -77,12 +77,49 @@ for the Orchestrator and Reviewer, outside the slot model. If `coder` still appe
 as routable, the disable was not applied — stop and report instead of launching it,
 and never re-point it at a slot.
 
-## Native delegation: `subagent` is the only role-launch path
+## Delegation modes
 
-A role launch is Pi's `subagent` tool naming an agent definition — `coder-1` … `coder-5`, `tester`, `reviewer`, or `principal-engineer` on the user's explicit request. That is the **only** path, and it is the path the [Orchestrator contract](../roles/orchestrator.md) names.
+Two delegation modes exist. 0xDeck has selected **`t3` (asynchronous)**; `subagent` stays the default and the fallback. The selected mode is recorded on the task Issue and repeated in every role brief, and it is the path the [Orchestrator contract](../roles/orchestrator.md) names. **The machine's provider instances, not a generated file, are the isolation boundary in `t3` mode.**
 
-- **`subagent` (native) is the role launch.** The tool resolves the definition from `~/.pi/agent/agents/`, applies its `cwd`, `model`, `thinking`, `allow-model-override: false` and tool grants, and runs the child in its own session. It is the only mechanism here that binds a role to its worktree and its pin.
-- **T3 Code's `delegate_task` is never a role launch.** It re-dispatches a generic delegate in the Orchestrator's context, so the child inherits the Orchestrator prompt and can dispatch the same role again; the role definition, its worktree and its model pin are all bypassed.
+### `t3` (selected on this machine, asynchronous)
+
+The Orchestrator starts each role with T3 Code's `delegate_task` and does not wait for it:
+
+| `delegate_task` field | Value |
+| --- | --- |
+| `mode` | `async` |
+| `target.providerInstanceId` | the role's own instance: `pi_0xdeck_coder_<n>`, `pi_0xdeck_tester`, `pi_0xdeck_reviewer` |
+| `isolation` | `shared` — every role already has its own checkout, so no extra worktree is created |
+
+- **Async, no-wait protocol.** An async call returns immediately with a "do not wait or poll" status. The Orchestrator never waits on the call, never polls, never checks a child's status and never re-enters a wait: a completion wakes it, and it dispatches the next task into a free slot at once. T3's Pi driver launches `["--mode","rpc", …launchArgs]`, and an RPC-mode parent cannot receive a later steer, so an awaited launch would block the Orchestrator for the child's whole lifetime.
+- **One launch per role per head.** Do not launch the same role twice for one head, and do not start a replacement while a child for that head runs. A push invalidates both verdicts, so the Tester and the Reviewer are each launched again for the new head.
+- **`cwd:` frontmatter is not applied.** The child starts in the parent's checkout. The brief must therefore require a first command that `cd`s to the role's own directory — `cd /Users/0xanrelins/0xdeck-slots/slot-<n>` for a Coder, `cd /Users/0xanrelins/0xdeck-slots/tester` for the Tester, `cd /Users/0xanrelins/0xdeck` for the Reviewer — plus a stop-and-report if the child finds itself anywhere else.
+- **`allow-model-override` and `thinking` frontmatter are not applied either.** The model and reasoning-level pin is carried by the instance's `launchArgs` and repeated in `target`; the pin table in [Model and provider split](#model-and-provider-split-decided-2026-11-12) is unchanged and still the authoritative split.
+- **The instances are machine-local runtime state** in `~/.t3/userdata/settings.json`. No repository change writes them and no verification attests to them; a missing or disabled instance fails the launch instead of falling back to another model or to the Orchestrator's instance.
+
+Instance inventory:
+
+| Instance | `launchArgs` |
+| --- | --- |
+| `pi_0xdeck_coder_1` … `pi_0xdeck_coder_5` | `--tools read,bash,edit,write --exclude-tools 'mcp__*' --model command-code/deepseek/deepseek-v4.1-flash --thinking low --append-system-prompt /Users/0xanrelins/.pi/agent/agents/coder-<n>.md` |
+| `pi_0xdeck_tester` | `--tools read,bash --exclude-tools 'mcp__*' --model command-code/deepseek/deepseek-v4.1-flash --thinking max --append-system-prompt /Users/0xanrelins/.pi/agent/agents/tester.md` |
+| `pi_0xdeck_reviewer` | `--tools read,bash --exclude-tools 'mcp__*' --model command-code/deepseek/deepseek-v4.1-flash --thinking max --append-system-prompt /Users/0xanrelins/.pi/agent/agents/reviewer.md` |
+| `pi_0xdeck_orchestrator` | pre-existing, unchanged: `--append-system-prompt /Users/0xanrelins/.pi/0xdeck-orchestrator.md` plus the machine/user brief |
+
+Each entry is `{driver, displayName, enabled, config}` with `driver: "pi"` and `config` holding `binaryPath` (`/Users/0xanrelins/.local/bin/pi`) and `launchArgs`. Both `config` fields are **strings**: `launchArgs` is one trimmed string the driver tokenizes into arguments, so an array is not the accepted shape.
+
+0xDeck's role definitions live in `~/.pi/agent/agents/`, not in a project `.pi/agents/` — that is why every `--append-system-prompt` path above points into the user directory, so a role child finds its definition without depending on the checkout it starts in.
+
+Two properties of those flags carry the role model:
+
+- **`--append-system-prompt <role definition>`** gives the child its own role definition instead of the Orchestrator prompt. A child started on the Orchestrator instance would inherit the Orchestrator prompt and re-dispatch the same role.
+- **`--tools …` with `--exclude-tools 'mcp__*'`** leaves no agent-launching tool in the child's declared tool surface at launch, so the configured surface cannot delegate again.
+
+Honest limit: those flags bound the declared tool surface at launch, and that is all they do — they are **not** access control. Credentials are still shared by every role (one Mac user, one `gh` auth), so "never merge", "never touch another slot" and "never push to `main`" stay contractual.
+
+### `subagent` (default and fallback)
+
+- **`subagent` (native) is the fallback role launch.** The tool resolves the definition from `~/.pi/agent/agents/`, applies its `cwd`, `model`, `thinking`, `allow-model-override: false` and tool grants, and runs the child in its own session. It is the only mechanism here that binds a role to its worktree and its pin from frontmatter.
 - **`deck-role` is never a role launch.** It was the retired VPS `hc`/herdr launcher ([above](#deck-role-is-invalid-on-the-mac)): it does not exist on this Mac and its `/srv/0xdeck-wt*` slots were removed by Issue #333.
 
 Launch semantics: `subagent` returns only when the helper finishes and offers no asynchronous mode. **Launch once**, do not poll, sleep-wait or enter a second wait; stay available for the next brief instead of blocking on the child. A child started before a pin change keeps its old model — restart, do not resume, when a role must move onto its current pin.
@@ -182,34 +219,38 @@ no fixed slot count; this adapter records only the Mac mechanics.
    git -C /Users/0xanrelins/0xdeck-slots/slot-<n> switch -c <task-branch> origin/main
    ```
 
-3. **Launch the slot** with Pi's `subagent` tool ([the only role-launch
-   path](#native-delegation-subagent-is-the-only-role-launch-path)) naming the
-   slot definition `coder-1` … `coder-5`. Each definition carries the pinned model and thinking
+3. **Launch the slot in the selected delegation mode** ([Delegation modes](#delegation-modes)).
+
+   - `t3` (selected): call `delegate_task` with `mode: async`, `target.providerInstanceId` set to the free slot's instance (`pi_0xdeck_coder_<n>`) and `isolation: shared`. The instance appends that slot's definition, but only the appended body applies — its `cwd:` line does not — so the brief must name the slot and the absolute worktree path, require `cd /Users/0xanrelins/0xdeck-slots/slot-<n>` as the first command, and tell the child to stop and report if it finds itself elsewhere. Do not wait for the response beyond noting that it started.
+   - `subagent` (fallback): launch the slot definition `coder-1` … `coder-5` with Pi's `subagent` tool. Each definition carries the pinned model and thinking
    level from the [model and provider split](#model-and-provider-split-decided-2026-11-12),
    denies the subagent tools, and sets
    `cwd: /Users/0xanrelins/0xdeck-slots/slot-<n>`, so a named native Pi launch
    starts the child in its own worktree. Its opening instructions (`cd
    /Users/0xanrelins/0xdeck-slots/slot-<n> && <command>`) keep every later command
-   there as a guard. The launch cwd now comes from the definition — see [What the
-   slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce) for
-   the limits that remain. The Orchestrator names the slot and passes the absolute
-   worktree path in the task; a Coder that finds itself in another checkout stops
-   and reports instead of working there.
+   there as a guard. The launch cwd then comes from the definition.
+
+   Either way, see [What the slot definitions do not enforce](#what-the-slot-definitions-do-not-enforce) for the limits that remain: the Orchestrator names the slot and passes the absolute worktree path in the task, and a Coder that finds itself in another checkout stops and reports instead of working there.
 
 4. **Verify and review the same head in parallel.** Launch `tester` and `reviewer`
-   in one delegation round, both with the PR link and the exact head SHA. Neither
-   replaces the other, and a Coder never performs either on its own PR.
+   in one delegation round, both with the PR link and the exact head SHA. In `t3`
+   mode both are async and neither waits on the other. Neither role replaces the
+   other, and a Coder never performs either on its own PR.
    - `tester` runs read-only (`tools: read,bash`) in
-     `/Users/0xanrelins/0xdeck-slots/tester`: it fetches the task branch, detaches
+     `/Users/0xanrelins/0xdeck-slots/tester`, not in the canonical checkout: it
+     fetches the task branch, detaches
      to the briefed SHA, confirms `git rev-parse HEAD`, runs the project's required
      commands and reports a per-check result plus **one** verdict tied to that SHA
-     ([Tester checkout](#the-tester-verification-checkout)).
+     ([Tester checkout](#the-tester-verification-checkout)). A `t3` child starts in
+     the parent's checkout, so its brief must require `cd
+     /Users/0xanrelins/0xdeck-slots/tester` as its first command and a
+     stop-and-report if it finds itself elsewhere.
    - `reviewer` is one definition without a slot: it runs read-only (`tools:
      read,bash`, `deny-tools: edit,write`) in the canonical checkout and reviews
      the actual diff of one PR (`git diff origin/main...<task-branch>`), using its
      own GitHub identity ([Reviewer identity](#reviewer-identity)). It does not
      check out another slot's branch.
-   - A new push makes both results stale: re-run both.
+   - A new push makes both results stale: launch both again for the new head.
 
 5. **Release only after a verified user merge.** The user alone merges; agents never
    merge or enable auto-merge. A slot keeps its PR and stays assigned until the user
@@ -249,11 +290,15 @@ What that leaves unenforced:
   drops a caller's `cwd`, so a `subagent` launch of `coder-<n>` actually uses the
   definition. The binding is a default, not a constraint: a child can still `cd`
   elsewhere.
+- **In `t3` mode `cwd:` is not applied at all.** The instance appends the
+  definition's body only, and a `t3` child starts in the parent's checkout, so
+  the brief's absolute path plus its first `cd` are the only movement. Check the
+  child's reported `pwd` instead of assuming the definition bound it.
 - **Other launch paths.** The definitions in `~/.pi/agent/agents/` are runtime
   state, not repository state: merging this document changes no machine, and a
-  launcher that does not read them — a T3 thread/provider launch, a direct CLI
-  invocation or `deck-role` — gets no slot CWD from this setting. Do not assume the
-  binding applies there.
+  launcher that does not read them — a `subagent` launch from another checkout, a
+  direct CLI invocation or `deck-role` — gets no slot CWD from this setting. Do not
+  assume the binding applies there.
 - **The Tester checkout is disposable, not pristine.** `tester`'s `cwd:` binds it
   to `/Users/0xanrelins/0xdeck-slots/tester`, and test runs may leave build
   artifacts and a detached HEAD there. Only that checkout is affected; remove it
@@ -263,8 +308,9 @@ What that leaves unenforced:
   it holds the user's GitHub credentials and "never merge" / "never touch another
   slot" are contractual, as for every other role — see [Safety checks and
   caveats](#safety-checks-and-caveats). `tester` and `reviewer` hold the same
-  credentials behind a read-only tool grant, which is a contract as well, not an
-  access control.
+  credentials behind a read-only tool grant; under `t3` that grant is the instance
+  `--tools read,bash --exclude-tools 'mcp__*'` allowlist. Both bound a declared tool
+  surface, and neither is an access control.
 
 ## Historical verified environment (2026-10-14, Mac)
 
@@ -358,7 +404,7 @@ This section describes the **Pi subagent path only**. The retired VPS `deck-role
 
 ## T3 context optimization (Orchestrator thread start)
 
-A T3 Code Orchestrator thread can start with an enormous first request when the Pi process launches on a model whose API makes the bridge declare every T3 tool eagerly. The measured reference case: **33,342 input tokens**, of which 78,475 characters were tool schemas for **88 T3 tools**, while only about 40 T3 tool calls were ever used across 96 sessions. Two project-scoped settings fixed it; neither changes any role's model pin.
+A T3 Code Orchestrator thread can start with an enormous first request when the Pi process launches on a model whose API makes the bridge declare every T3 tool eagerly. The measured reference case: **33,342 input tokens**, of which 78,475 characters were tool schemas for **88 T3 tools**, while only about 40 T3 tool calls were ever used across 96 sessions. Two project-scoped settings fixed it; neither changes any role's model pin. The same file also carries the [compaction block](#context-compaction-project-settings), which keeps a long Orchestrator thread summarising instead of overflowing, and the Orchestrator prompt `/Users/0xanrelins/.pi/0xdeck-orchestrator.md` carries the matching change: it no longer claims `subagent` is the only delegation path, and it points at the selected [delegation mode](#delegation-modes).
 
 1. **Project defaults in `/Users/0xanrelins/0xdeck/.pi/settings.json`.** The file is machine-local runtime state, git-excluded through `.git/info/exclude`, and not repository content:
 
@@ -375,7 +421,39 @@ A T3 Code Orchestrator thread can start with an enormous first request when the 
 
 **Verify rather than assume:** read the first assistant record's `usage.input` in the session JSONL. If it is close to the tool-schema total rather than to your system prompt, the thread started on the wrong model or the folder is untrusted.
 
-This is a context and cost optimization for the Orchestrator thread only. It relaxes no [Gates](../WORKFLOW.md#gates) and changes no role pin.
+This is a context and cost optimization for sessions rooted at the canonical checkout — the Orchestrator thread and the role children started from it. It relaxes no [Gates](../WORKFLOW.md#gates) and changes no role pin.
+
+## Context compaction (project settings)
+
+Pi's automatic compaction is configured per project in `<project>/.pi/settings.json`, separately from the user-level `~/.pi/agent/settings.json`. In 0xDeck that is `/Users/0xanrelins/0xdeck/.pi/settings.json`: machine-local runtime state, not repository content. 0xDeck keeps it untracked through `.git/info/exclude`, so the slot worktrees and the Tester checkout do not inherit it. The installer never writes it.
+
+The trigger is `contextTokens > contextWindow - reserveTokens`. Three rules follow:
+
+- **`reserveTokens` must stay strictly below the model's declared `contextWindow`.** Pi assumes `128000` for a model whose provider configuration declares no window, so a reserve at or above the window makes compaction fire on essentially every turn.
+- **Compute the reserve from the declared window.** Use `contextWindow - 100000` for a window of at least `128000`: `28000` on the assumed `128000` default, `900000` only on a declared 1,000,000-token window. For a smaller window a negative reserve is invalid; use a positive reserve that leaves working room, for example half the window. Never copy a reserve onto a model whose window you have not checked.
+- **The `modelOverrides` key must be the exact `provider/model` id** that the provider configuration uses. A key that does not match is silently ignored and compaction falls back to the built-in default, so a wrong key looks like a working setting.
+
+`keepRecentTokens: 20000` is the default and selects how much recent history survives summarization; do not lower it. Never disable auto-compaction.
+
+Applied on this machine (verified 2026-12-11) — key `command-code/deepseek/deepseek-v4.1-flash`, `reserveTokens: 900000`, `keepRecentTokens: 20000`, `enabled: true`, computed from that model's declared 1,000,000-token window:
+
+```json
+{
+  "compaction": {
+    "enabled": true,
+    "keepRecentTokens": 20000,
+    "modelOverrides": {
+      "command-code/deepseek/deepseek-v4.1-flash": { "reserveTokens": 900000 }
+    }
+  }
+}
+```
+
+Project settings are read from `<cwd>/.pi/settings.json`, and the folder must be trusted for the block to apply ([above](#t3-context-optimization-orchestrator-thread-start)). The block therefore covers sessions rooted at the canonical checkout: the Orchestrator, the Reviewer, and every `t3` role child, which starts in the parent's checkout because `cwd:` is not applied in that mode. A `subagent` child started in a slot worktree inherits it only if that worktree carries the file, and it does not.
+
+Compaction keeps a summary, not the transcript. Keep the active task state — branch, head SHA, both verdicts, the remaining fix-round budget, blockers — on the Issue/PR instead of only in the conversation, and record a short handoff note before a long session.
+
+Editing this file is a runtime change, not a repository diff: back it up and record the backup path, the before/after SHA-256 and the applied block as evidence on the Issue/PR. Do not change user-level Pi settings, another project's settings, provider credentials, role definitions or the role pins.
 
 ## Target ownership: shared contract vs Pi adapter
 
