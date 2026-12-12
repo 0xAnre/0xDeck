@@ -33,36 +33,50 @@ These five invariants and the MERGE-READY definition are stated normatively here
 
 **MERGE-READY** requires both independent verdicts and every required check (including preview evidence when required) to pass for the **same current head**. The user alone decides whether and when to merge.
 
+### Risk tiers and per-class verification
+
+Every Issue names exactly one risk tier. The tier selects **which project checks are required**; it never changes the invariants above — the project's required checks, both independent verdicts at the current head and the MERGE-READY rule apply to all three tiers.
+
+| Tier | Applies when | Required commands | Not required |
+| --- | --- | --- | --- |
+| `docs-only` | Only Markdown, workflow instructions or other non-executable text changes; no executable behaviour, schema, contract or data changes | `git diff --check`; the static checks the project defines for non-executable text; plus any targeted assertion the Issue names, such as a mirror `cmp` loop or link check | dependency install, build, serve, browser preview |
+| `code` | Executable code, scripts, tests or configuration the project runs | the commands `AGENTS.md` lists for executable code: its static and lint checks, unit suite, and build or syntax checks | full-dataset scans, rebuilds, sync or environment operations |
+| `data-contract` | Schemas, contracts, generated data artifacts or hashes, or an explicitly assigned data change | the `code` set plus the data or contract verification commands `AGENTS.md` lists, scoped to the affected partition | full-dataset scans or rebuilds without an explicit assignment |
+
+**Delta-scoped re-verification (docs-only pushes only).** A `docs-only` push that changes a file no project check asserts byte-for-byte may be re-verified delta-scoped: the roles re-run the required checks the edit could affect, and record which earlier results were carried forward from the previous head and why the edit cannot reach them. A carried-forward result is a record of an unchanged check, never evidence for the new head: both verdicts are still produced for the current head, and no verdict may rely on a check that was not run at the current head. Any check that asserts byte-invariance, shape or content of an edited file must be re-run in full for the new head. Delta scoping never applies to `code` or `data-contract` pushes.
+
 ## Default lifecycle
 
-1. **Request and scope.** The user requests a development change. The Orchestrator prepares a GitHub Issue for implementation tasks with context, scope, out-of-scope, acceptance criteria, verification expectations and whether a browser preview is required. Research-only discussion need not create an implementation Issue. Before scoping a new task, the Orchestrator performs [post-merge housekeeping](#post-merge-housekeeping-before-each-new-task).
+1. **Request and scope.** The user requests a development change. The Orchestrator prepares a GitHub Issue for implementation tasks with context, scope, out-of-scope, acceptance criteria, a [risk tier](#risk-tiers-and-per-class-verification), the verification expectations that tier requires, the expected effort, and whether a browser preview is required. Research-only discussion need not create an implementation Issue. Before scoping a new task, the Orchestrator performs [post-merge housekeeping](#post-merge-housekeeping-before-each-new-task).
 2. **Assign.** The Orchestrator chooses an available Coder context and, when applicable, a clean worktree. A task starts from current `<base>`; dependencies on unmerged work are surfaced instead of silently stacking branches.
 3. **Implement.** The Coder follows the Issue, reads the relevant project docs, writes/updates the unit tests the change needs, runs the basic implementation checks, and commits to **its assigned task branch**. The Coder opens **one active PR for the task** targeting `<base>`. The PR description must include `Closes #<issue-number>` for the task Issue. For browser-visible work, the Coder also produces and verifies the preview evidence defined below.
-4. **Test and review (independent, in parallel).** After implementation, the Orchestrator dispatches **two separate roles against the same head**:
+4. **Test and review (independent, in parallel).** After implementation, the Orchestrator dispatches **two separate roles against the same head**. When the runtime supports asynchronous launches, it starts both without waiting and does not poll; a completion wakes it. Otherwise it launches both in one round and waits for both.
 
-   - A **Tester** context, in its own verification checkout, fetches the task branch, pins the exact head SHA and reproduces the Issue's acceptance criteria with the required automated, integration, regression and browser checks. It reports the exact commands, per-check results, failures, limitations and the tested SHA, and one verification verdict for that SHA.
+   - A **Tester** context, in its own verification checkout, fetches the task branch, pins the exact head SHA and reproduces the Issue's acceptance criteria with the checks its [risk tier](#risk-tiers-and-per-class-verification) requires, reporting the fields in [Handoffs](#handoffs).
    - A **Reviewer** context independently reads the Issue, the PR diff, call sites, tests and claimed verification, and judges correctness, architecture, maintainability, security and risk. It verifies preview evidence for browser-visible work at the reviewed head.
 
-   Both may run at the same time on the same head; [Gates](#gates) defines their independence. Findings must be actionable; style preferences alone should not generate implementation churn.
-5. **Fix, retest and re-review.** The Coder addresses accepted findings from either role on the **same branch and PR**. Both roles re-verify each new head under [Gates](#gates). An unresolved technical disagreement or repeated unsuccessful iteration is a blocker for the user, not a reason to open a replacement PR or loop forever.
-6. **Ready for user decision.** The Orchestrator reports preview evidence when required, summarizes acceptance criteria, tests actually run, unverified areas, the **Tester verdict**, the **Reviewer verdict** and remaining risks, and states exactly one conclusion — **MERGE-READY** or **NOT MERGE-READY** — as defined in [Gates](#gates).
+   Both may run at the same time on the same head; [Gates](#gates) defines their independence. Findings must be actionable.
+5. **Fix, retest and re-review.** The Coder addresses accepted findings from either role on the **same branch and PR**, within the single fix round defined by [effort budgets and stopping conditions](#effort-budgets-and-stopping-conditions). An unresolved technical disagreement is a blocker for the user, not a reason to open a replacement PR or loop forever.
+6. **Ready for user decision.** The Orchestrator reports preview evidence when required, summarizes acceptance criteria, tests actually run, unverified areas, the **Tester verdict**, the **Reviewer verdict** and remaining risks, and states exactly one conclusion — **MERGE-READY** or **NOT MERGE-READY** — as defined in [Gates](#gates). Reporting format: [Reporting](#reporting).
 7. **Close or cancel.** After an externally verified user merge, the Orchestrator may clean up the assigned worktree and task branch as permitted and retire that task's hosted preview artifacts and route, under [post-merge preview cleanup](#post-merge-preview-cleanup-mandatory). Cancellation stops all further dispatch and pushes for that task and keeps its preview until the user explicitly asks for its cleanup — a cancelled task is terminal but is not a cleanup approval. Reopen or restart only on explicit user instruction.
 
-**One Issue / one PR** is the default for a concrete implementation task; splitting a major task requires a clearly recorded decision. Every implementation PR must contain `Closes #<issue-number>` for its task Issue so that merging closes it; use `Refs #<issue-number>` only for tracking/reference Issues that must stay open. Never close a tracking or migration Issue with `Closes #...` in an intermediate PR.
+**One Issue / one PR** is the default for a concrete implementation task; splitting a major task requires the split decision the user records on the Issue ([scope control](#scope-control)). Every implementation PR must contain `Closes #<issue-number>` for its task Issue so that merging closes it; use `Refs #<issue-number>` only for tracking/reference Issues that must stay open. Never close a tracking or migration Issue with `Closes #...` in an intermediate PR.
 
 ## Handoffs
 
 Briefs are self-contained: each role receives everything it needs in its own brief and inherits nothing from the sender's conversation. GitHub Issue, PR and review records remain the durable source of task state, and direct agent-to-agent messages never replace the record of significant decisions, verification and blockers.
 
-| Direction | Required fields | Evidence rule |
-| --- | --- | --- |
-| **Orchestrator → Coder** | Issue link/number; objective; scope and exclusions; acceptance criteria; expected checks; branch/worktree assignment; dependencies; stop conditions | Self-contained: the child has none of the Orchestrator's conversation |
-| **Coder → Orchestrator** | Issue and PR links; branch and head commit; implementation summary; exact checks run and results; tests added; unresolved risks; blockers | Browser-visible work adds the preview evidence fields below |
-| **Orchestrator → Tester** | Issue, PR, task branch and exact head SHA; acceptance criteria; required checks; verification checkout; preview evidence when applicable | Fresh context; never the Coder's private reasoning and never the Reviewer's reasoning or verdict. |
-| **Orchestrator → Reviewer** | Issue, PR and head SHA; acceptance criteria; testing claims; preview evidence when applicable | Fresh context; never the Coder's reasoning and never the Tester's reasoning or verdict |
-| **Tester → Orchestrator and PR** | Tested branch and full SHA; exactly one verdict (VERIFICATION PASS / VERIFICATION FAIL / VERIFICATION BLOCKED); every check's exact command and result (pass / fail / not run); failures with reproducible detail; limitations, unverified areas and blocked tooling; acceptance criteria exercised through the preview for browser-visible work | A verdict belongs to one SHA actually tested; never a verdict for another head |
-| **Reviewer → Orchestrator and PR** | Verdict and evidence; for every defect severity, file/line or precise location, user impact and suggested correction; proven problems separated from questions and unverified risks; preview/head correspondence, acceptance criteria exercised through the preview and limitations for browser-visible work | Approval never substitutes for the user's merge decision |
-| **Orchestrator → User** | PR link; verified preview evidence when required; Tester verdict; Reviewer verdict; test evidence; unresolved risks; exactly one MERGE-READY or NOT MERGE-READY; exact user action needed | Missing, stale, unverified or wrong-head preview evidence is judged by [Gates](#gates), which defines when the evidence yields NOT MERGE-READY |
+**Canonical brief field list** — every Orchestrator → role brief carries: Issue link or number; objective in one or two sentences; scope and exclusions; acceptance criteria; risk tier and required checks; branch, worktree and exact head SHA where one exists; dependencies; expected effort and fix rounds; stop conditions. **Omit any field the Issue already states and link the Issue instead of restating it.**
+
+| Handoff | What it adds beyond the brief or the Issue |
+| --- | --- |
+| Orchestrator → Coder, Tester, Reviewer | exactly the canonical brief field list; fresh context, never another role's reasoning or verdict |
+| Coder → Orchestrator and PR | branch and full head SHA; implementation summary; exact checks run and results; tests added; unresolved risks; blockers; preview evidence when the work is browser-visible |
+| Tester → Orchestrator and PR | tested branch and full head SHA; exactly one verdict (VERIFICATION PASS / VERIFICATION FAIL / VERIFICATION BLOCKED); every check's exact command and result (pass / fail / not run); failures with reproducible detail; limitations and unverified areas |
+| Reviewer → Orchestrator and PR | verdict and evidence; for each defect its severity, precise location, user impact and suggested correction; proven problems separated from questions and unverified risks; head correspondence and limitations |
+| Orchestrator → User | PR link; preview evidence when required; both verdicts; test evidence; unresolved risks; exactly one MERGE-READY or NOT MERGE-READY; the exact user action needed |
+
+A verdict belongs to the one SHA actually tested; missing, stale, unverified or wrong-head evidence is judged by [Gates](#gates).
 
 Preview evidence fields for browser-visible work: a hosted preview records its URL, deployed head SHA, checks performed, result, loaded JS/CSS origin and integrity evidence, verification time or run reference, and retention, cleanup and expiry owner; this project's local preview records the branch and head SHA, exact local commands and ports, the checks actually run at that head, the browser-relevant acceptance criteria exercised, and who ran it; preview N/A requires a concrete docs-only or non-browser reason, and "not needed" alone is insufficient.
 
@@ -112,7 +126,7 @@ Any missing or failed check is a blocker: keep the preview, keep serving it, and
 - Prefer distinct task branches and Git worktrees for parallel implementers, and avoid assigning overlapping files/tasks without coordination.
 - The runtime adapter defines how many Coder slots exist and where they live; this workflow assumes no fixed slot count and hard-codes no runtime path.
 - A slot has one active task/PR at a time and keeps that PR until the user merges it. No slot is released automatically; a PR in review, waiting or under a change request never frees its slot, and a user hold does not release it either.
-- Before assigning a slot, verify that its worktree is clean, its branch carries no unmerged work that is not the new task, ownership is clear, and the launcher, role loading and credentials work. A worktree existing is not proof of a usable agent; a dirty, unmerged or unclear slot is a stop condition, not a cleanup target.
+- Before assigning a slot, verify that its worktree is clean, its branch carries no unmerged work that is not the new task, ownership is clear, and the launcher, role loading and credentials work. A worktree existing is not proof of a usable agent; a dirty, unmerged or unclear slot is a blocker ([pre-authorized actions](#pre-authorized-actions)), not a cleanup target.
 - Never modify another agent's worktree or a branch owned by another task. The Tester verifies in its own checkout; a verdict read from a Coder's working tree is not evidence of the pushed head.
 - The Tester and the Reviewer may work on the same PR head simultaneously: they are independent roles with separate checkouts and separate inputs. Neither approves on the other's behalf, and neither frees or occupies a Coder slot.
 - Task branches always target `<base>` unless the user explicitly approves a different approach.
@@ -121,10 +135,10 @@ Any missing or failed check is a blocker: keep the preview, keep serving it, and
 
 Before starting a new task, the Orchestrator performs post-merge housekeeping so implementation begins from a clean, current base. The concrete commands and locations belong to the runtime adapter.
 
-**Before any cleanup step:** if a working tree is dirty, a branch is unmerged, or ownership/status is unclear, stop and report the conflict. Never discard uncommitted or unmerged work.
+**Before any cleanup step:** if a working tree is dirty, a branch is unmerged, or ownership/status is unclear, report the conflict instead of resolving it. Never discard uncommitted or unmerged work.
 
 1. **Detect previously merged work.** Identify pull requests already merged and local task branches already contained in `origin/<base>`, including worktrees still checked out on those branches.
-2. **Synchronize canonical `<base>`.** Bring it up to date with `origin/<base>` using fast-forward only. Never force or rewrite history; if it cannot fast-forward, stop and report instead of resolving it.
+2. **Synchronize canonical `<base>`.** Bring it up to date with `origin/<base>` using fast-forward only. Never force or rewrite history; if it cannot fast-forward, report the conflict as a blocker ([pre-authorized actions](#pre-authorized-actions)) instead of resolving it.
 3. **Prepare every configured Coder worktree** from the latest `<base>` only when it is clean and its branch ownership is clear; never reset a worktree with uncommitted or unmerged work.
 4. **Remove obsolete merged local branches.** Delete a local branch only after verifying it is merged into `origin/<base>` and is not checked out in any worktree.
 5. **Retire merged task previews** when one was published, per [post-merge preview cleanup](#post-merge-preview-cleanup-mandatory). With no hosted preview, record that instead of skipping the step silently.
@@ -134,19 +148,58 @@ Remote head-branch deletion is controlled by GitHub's `delete_branch_on_merge` r
 ## Cancellation and blockers
 
 - **Cancellation is terminal.** On a user cancel, stop dispatch, pushes and new PR activity for that task, record the state on the Issue/PR, and leave the branch, PR and any preview in place. Cancellation does not release the slot, does not delete the branch, and is not cleanup approval.
-- **Blockers are escalated, not absorbed.** A dependency on unmerged work, an unavailable pinned model or provider, a dirty or unowned worktree, a failing required check that is not caused by the task, or a technical disagreement after a failed fix round is a blocker: report it with the failing evidence and ask the user to decide.
+- **Blockers are escalated, not absorbed.** A dependency on unmerged work, an unavailable pinned model or provider, a dirty or unowned worktree, a failing required check that is not caused by the task, or a technical disagreement after the single fix round is a blocker: report it with the failing evidence and ask the user to decide.
 - **Never route around a blocker** by switching provider or model silently, opening a replacement PR, skipping required review, or temporarily weakening a check.
 - Reopen or restart a cancelled task only on explicit user instruction, and say what state it is being restarted from.
 
+## Effort budgets and stopping conditions
+
+The Issue records the expected role launches and the number of fix rounds it allows. A task that needs more stops and escalates instead of continuing.
+
+- **One consolidated fix round.** Collect every actionable finding from the Tester and the Reviewer into a single fix round on the same branch and PR. No second fix round without an explicit user decision.
+- **No cosmetic churn.** Do not fix cosmetic, style-only or non-blocking findings on an otherwise valid head; record them as notes for a later task. A fix round contains only findings the raising role marked blocking, that is, findings that block merge or break an acceptance criterion.
+- **The raising role sets the severity.** The Tester or the Reviewer that raises a finding classifies it as blocking or non-blocking, and the Coder does not reclassify it. A Coder may not unilaterally discharge a finding that either verdict role marked blocking: an unresolved disagreement is a user escalation ([cancellation and blockers](#cancellation-and-blockers)), not a Coder decision.
+- **The fix names its cause.** A fix commit message names the failing check or the finding it addresses.
+- **Escalate instead of looping.** A blocker that survives the fix round, a repeated unsuccessful iteration or an unbounded investigation is reported with the failing evidence and one concrete decision request.
+- **Evaluation tasks stop early.** An evaluation or research task stops at the effort budget the Issue records; if none is recorded, the default is five candidates or one million tokens, whichever comes first. It reports the shortlist with the open question.
+
+## Verification-cycle hygiene
+
+- **De-duplicate before launching.** A verification launch is identified by `(PR, head SHA, role)`. When a verdict for that triple already exists, that role is not launched again for the same head.
+- **A body-only fix needs no push.** Editing a PR title, description or comment does not change the head SHA, so both verdicts stand and neither role is relaunched; record the correction on the PR.
+- **Round three is a user decision.** A second re-verification of the same PR (a third verification cycle) requires an explicit user decision; state what remains unresolved and why another cycle would settle it.
+
+## Scope control
+
+- **No silent scope growth.** Never expand implementation scope without explicit user approval; propose the addition on the Issue and wait for the decision.
+- **Report the diff honestly.** The PR body states the files actually changed against the expected file list in the Issue, and the reviewable line count excluding generated, vendored or lock output.
+- **Split before growing.** A change that touches more than 10 unique reviewable files or more than 400 net reviewable lines needs a split decision the user records on the Issue before implementation continues: disjoint file ownership, separate branches and separate PRs, no stacking. Count unique files only, excluding generated, vendored or lock output and byte-identical mirrors of an already-counted file, and state the count in the PR body. An Issue whose own expected file list already exceeds the threshold carries that recorded decision.
+
+## Batching and parallelism
+
+- **Batch independent operations.** Make independent tool calls in one turn and never repeat a command whose result is already in context.
+- **One read per file per session.** Read a file once; re-read only the changed region after editing it.
+- **Independent changes run in parallel.** Changes with non-overlapping file ownership run in parallel across the available Coder slots. Dependent changes — one needs the other's merged or published result — run sequentially and start only after the dependency lands.
+
+## Reporting
+
+- **One consolidated report per task.** Each role reports once when its work is done and appends corrections to that report rather than narrating progress.
+- **One report per completion batch.** The Orchestrator summarizes a batch of completions in a single report instead of narrating every wake-up.
+- **Link, do not restate.** Point at the Issue, PR or review that holds the detail.
+
+### Pre-authorized actions
+
+Within the assignment an agent acts without asking: read and inspect what the task needs; run the checks its tier requires. If it owns the implementation, it may edit the files its Issue owns, commit and push on its own task branch, and open and update the task PR. If it owns dispatch, it may launch the verification roles the Issue requires — always both the Tester and the Reviewer, as [Gates](#gates) requires. A read-only Tester or Reviewer never edits, commits or pushes. Nothing else is pre-authorized. These always require the user: merging or enabling auto-merge; any destructive or irreversible operation, including deleting data or branches it does not own; production or live-service access; handling credentials or secrets; and changing scope, base branch, risk tier or acceptance criteria. Anything outside this list is a blocker to report with evidence, not permission to continue.
+
+Before any potentially destructive action, verify branch/PR ownership and live task status; a closed or cancelled task is terminal until explicitly restarted.
+
 ## Verification and safety
 
-- Follow the project's Verification section (see `AGENTS.md`). Record whether each check passed, failed or was not run.
-- The Tester reports the exact command and result for every check, tied to one commit SHA.
+- Follow the project's Verification section (see `AGENTS.md`) for the commands, and the [risk tier](#risk-tiers-and-per-class-verification) for which of them are required.
 - **Automated tests are not manual UI testing.** If browser validation is required but not performed, say so instead of claiming the feature works end-to-end.
-- Before any potentially destructive action, verify branch/PR ownership and live task status; closed or cancelled tasks are terminal until explicitly restarted.
 - The Tester and the Reviewer should use read-only tools wherever possible. Technical enforcement of read-only access must be reviewed separately from the prose instruction.
 - Never expose tokens, credentials or private configuration in PRs and agent handoffs.
 
 ## Policy decisions deliberately left open
 
-These require explicit user discussion before they become mandatory controls: a fixed review iteration cap, when a separate review may be skipped, whether every tiny change needs its own Issue, and the concrete agent launcher/trigger mechanism. The user may also request Principal Engineer input at any stage.
+These require explicit user discussion before they become mandatory controls: whether every tiny change needs its own Issue, and the concrete agent launcher/trigger mechanism. The review iteration cap, the single consolidated fix round and the requirement that no separate review may be skipped are already decided above ([effort budgets and stopping conditions](#effort-budgets-and-stopping-conditions), [Gates](#gates)) and are not open. The user may also request Principal Engineer input at any stage.

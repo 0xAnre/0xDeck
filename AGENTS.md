@@ -277,6 +277,8 @@ with no swap and shares the box with production and the trading stack.
 
 Use these for checks after changes. **Do not start dev servers** (`npm run dev`, `uvicorn`) unless the user explicitly asks — manual UI verification needs both (57341 proxies `/api` to 57342).
 
+Each Issue names its risk tier; the tier selects which of these commands are required. The per-tier matrix and the docs-only delta-scoped rule live in [.agents/WORKFLOW.md](.agents/WORKFLOW.md#risk-tiers-and-per-class-verification).
+
 ```bash
 # frontend (repo root)
 npm run build
