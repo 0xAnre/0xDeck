@@ -266,6 +266,21 @@ this script `BACKEND_SHA` is empty, so the script restarts once and records it.
   never `git reset` it blindly.
 - The collectors, `deck-gate` and `caddy` are not restarted by a deploy.
 
+## Backend CPU limit
+
+The backend may use at most one of the host's two cores, so load on the public
+liquidation routes cannot starve the trading services. A deploy does not install
+this; do it once:
+
+```bash
+sudo install -D -m 0644 /srv/0xdeck/scripts/deploy/0xdeck-backend-limits.conf \
+  /etc/systemd/system/0xdeck-backend.service.d/limits.conf
+sudo systemctl daemon-reload
+systemctl show 0xdeck-backend -p CPUQuotaPerSecUSec   # 1s
+```
+
+To undo it, delete that file and run `daemon-reload` again.
+
 ## Verification checklist
 
 ```bash
