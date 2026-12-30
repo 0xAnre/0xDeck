@@ -6,7 +6,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from . import APP_VERSION, config, datasets
@@ -25,6 +25,7 @@ from .market.providers import (
     MarketDataProvider,
     relay_for_channel,
 )
+from .rate_limit import limit_liquidation_requests
 from .ws import is_valid_channel, ws_manager
 
 @asynccontextmanager
@@ -428,7 +429,10 @@ def get_binance_usdm_btcusdt_klines_volume_profile(
     return _binance_volume_profile(start_time, end_time)
 
 
-@app.get(LIQUIDATIONS_HISTORY_PATH)
+@app.get(
+    LIQUIDATIONS_HISTORY_PATH,
+    dependencies=[Depends(limit_liquidation_requests)],
+)
 def get_binance_usdm_btcusdt_liquidations_history(
     before: int | None = None,
     before_id: str | None = None,
@@ -440,7 +444,10 @@ def get_binance_usdm_btcusdt_liquidations_history(
     )
 
 
-@app.get(LIQUIDATIONS_BUCKETS_PATH)
+@app.get(
+    LIQUIDATIONS_BUCKETS_PATH,
+    dependencies=[Depends(limit_liquidation_requests)],
+)
 def get_binance_usdm_btcusdt_liquidations_buckets(
     interval: str,
     from_ms: int = Query(alias="from"),
